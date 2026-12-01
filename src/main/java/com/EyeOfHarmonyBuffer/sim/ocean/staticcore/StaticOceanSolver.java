@@ -963,6 +963,8 @@ public final class StaticOceanSolver {
                             st.iceFraction[js] = Math.min(1.0, Math.max(0.0, iceMean[js])
                                     / com.EyeOfHarmonyBuffer.sim.atmos.Radiation.H_ICE_REF);
                         }
+                        // A-2: annual-mean writeback must keep the definition a>0 <=> h>0.
+                        if (st.iceThickness[js] <= 1.0e-9) { st.iceThickness[js] = 0.0; st.iceFraction[js] = 0.0; }
                     }
                 // Annual-mean T/S/h must be re-diagnosed before the next year.
                 AdvectionDiffusionSolver.convectiveAdjust(grid, st);
@@ -1018,6 +1020,8 @@ public final class StaticOceanSolver {
                     st.iceFraction[js] = Math.min(1.0, Math.max(0.0, iceMean[js])
                             / com.EyeOfHarmonyBuffer.sim.atmos.Radiation.H_ICE_REF);
                 }
+                // A-2: same guard on the final annual-mean writeback.
+                if (st.iceThickness[js] <= 1.0e-9) { st.iceThickness[js] = 0.0; st.iceFraction[js] = 0.0; }
                 for (int k = 0; k < nz; k++) {
                     int q = st.idx(i, j, k);
                     st.t[q] = tMean[q];

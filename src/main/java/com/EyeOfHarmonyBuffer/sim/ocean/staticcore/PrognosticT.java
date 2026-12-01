@@ -117,7 +117,32 @@ public final class PrognosticT {
                     final double cosJ = DeepBudget.ON ? Math.max(0.05, g.cosLat(j)) : 1.0;
                     for (int k = 0; k < nz; k++) {
                         int q = st.idx(i, j, k);
-                        if (k == 0) { tn[q] = surfaceT[js]; continue; }
+                        if (k == 0) {
+                            // 2026-12-02 (S7 / F2): cell 0 participates (no SST Dirichlet).
+                            // The surface layer then conserves heat like every other layer.
+                            double t0 = st.t[q];
+                            double tw0 = g.isWet(i - 1, j, 0) ? st.t[st.idx(i - 1, j, 0)] : t0;
+                            double te0 = g.isWet(i + 1, j, 0) ? st.t[st.idx(i + 1, j, 0)] : t0;
+                            double ts0 = g.isWet(i, j - 1, 0) ? st.t[st.idx(i, j - 1, 0)] : t0;
+                            double tnn0 = g.isWet(i, j + 1, 0) ? st.t[st.idx(i, j + 1, 0)] : t0;
+                            double aj0 = g.cellAreaM2(j);
+                            double an0 = 0.5 * (aj0 + g.cellAreaM2(Math.min(g.ny - 1, j + 1)));
+                            double as0 = 0.5 * (aj0 + g.cellAreaM2(Math.max(0, j - 1)));
+                            double kh0 = AdvectionDiffusionSolver.khAt(g, 0);
+                            double lapH0 = kh0 * ((aj0 * (te0 - t0) / g.dx - aj0 * (t0 - tw0) / g.dx) / (aj0 * g.dx)
+                                               + (an0 * (tnn0 - t0) / g.dy - as0 * (t0 - ts0) / g.dy) / (aj0 * g.dy));
+                            double lapZ0 = 0.0;
+                            if (1 < g.wetLayers[g.idx(i, j)]) {
+                                double t1 = st.t[st.idx(i, j, 1)];
+                                double km = 0.5 * (AdvectionDiffusionSolver.kvAt(g, st, i, j, 0)
+                                                 + AdvectionDiffusionSolver.kvAt(g, st, i, j, 1));
+                                double dzm = 0.5 * (g.dz[0] + g.dz[1]);
+                                lapZ0 = km * (t1 - t0) / (dzm * g.dz[0]);
+                            }
+                            tn[q] = t0 + dt * (-adv[q] + lapH0 + lapZ0
+                                    + (src == null ? 0.0 : src[q]) + redi[q]);
+                            continue;
+                        }
                         double t = st.t[q], dz = g.dz[k];
                         double tw = g.isWet(i - 1, j, k) ? st.t[st.idx(i - 1, j, k)] : t;
                         double te = g.isWet(i + 1, j, k) ? st.t[st.idx(i + 1, j, k)] : t;
@@ -126,11 +151,31 @@ public final class PrognosticT {
                         double tup = st.t[st.idx(i, j, k - 1)];
                         // A3: below the seabed -> zero gradient (dry cells do not participate).
                         double tdn = (k + 1 < g.wetLayers[g.idx(i, j)]) ? st.t[st.idx(i, j, k + 1)] : t;
-                        double lapH = AdvectionDiffusionSolver.khAt(g, k)
-                                * ((tw + te - 2.0 * t) / (g.dx * g.dx)
-                                 + (ts + tnn - 2.0 * t) / (g.dy * g.dy));
+                        // 2026-12-02 (S7 / F3): horizontal diffusion on FACE AREAS.
+                        double aj = g.cellAreaM2(j);
+                        double an = 0.5 * (aj + g.cellAreaM2(Math.min(g.ny - 1, j + 1)));
+                        double as = 0.5 * (aj + g.cellAreaM2(Math.max(0, j - 1)));
+                        double khk = AdvectionDiffusionSolver.khAt(g, k);
+                        double lapH = khk * ((aj * (te - t) / g.dx - aj * (t - tw) / g.dx) / (aj * g.dx)
+                                           + (an * (tnn - t) / g.dy - as * (t - ts) / g.dy) / (aj * g.dy));
+                        // 2026-12-02 (S7 / F1): vertical diffusion in FLUX form (shared face flux).
+                        double lapZ;
+                        {
+                            double kC = AdvectionDiffusionSolver.kvAt(g, st, i, j, k);
+                            double fTop = 0.0, fBot = 0.0;
+                            if (k > 0) {
+                                double kUp = AdvectionDiffusionSolver.kvAt(g, st, i, j, k - 1);
+                                double km = 0.5 * (kC + kUp), dzm = 0.5 * (dz + g.dz[k - 1]);
+                                fTop = km * (tup - t) / dzm;
+                            }
+                            if (k + 1 < g.wetLayers[g.idx(i, j)]) {
+                                double kDn = AdvectionDiffusionSolver.kvAt(g, st, i, j, k + 1);
+                                double km = 0.5 * (kC + kDn), dzm = 0.5 * (dz + g.dz[k + 1]);
+                                fBot = km * (t - tdn) / dzm;
+                            }
+                            lapZ = (fTop - fBot) / dz;
+                        }
                         double cv = AdvectionDiffusionSolver.kvAt(g, st, i, j, k) / (dz * dz);
-                        double lapZ = cv * (tup + tdn - 2.0 * t);
                         // ★ 2026-11-17（P3 第 5 步，回退）：面式 KPP 扩散**不能**用显式步。
                         //   实测（NKPPPROD）：Kt~0.3 m²/s、dz=50 m、dt=8.6e4 s ⟹ dt·Kt/dz² ≈ 10 ≫ 1
                         //   ⟹ 全部湿格 NaN。现有 cflSteps 只算平流，不含扩散。

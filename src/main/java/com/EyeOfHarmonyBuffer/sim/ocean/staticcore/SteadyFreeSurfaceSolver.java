@@ -30,6 +30,8 @@ public final class SteadyFreeSurfaceSolver {
     public static final double T_REF = 288.0;
     public static final double S_REF = 35.0;
     public static final double SOR = 0.2;
+    /** DIAG (scratch only): skip adding the eta-driven velocity, to test whether it breaks 3D divergence. */
+    public static boolean DIAG_NO_ETA_VEL = false;
 
     public static final class Result {
         public final int iterations;
@@ -49,48 +51,122 @@ public final class SteadyFreeSurfaceSolver {
         for (double z : g.dz) hTotal += z;
         double[] src = new double[nx * ny];
         double mean = 0.0;
+        double areaSum = 0.0;
         int n = 0;
         for (int j = 1; j < ny - 1; j++) {
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
                 int uE = st.idx(i + 1, j, 0), uW = st.idx(i - 1, j, 0);
                 int vN = st.idx(i, j + 1, 0), vS = st.idx(i, j - 1, 0);
-                double div = (st.u[uE] - st.u[uW]) / (2.0 * dx)
-                           + (st.v[vN] - st.v[vS]) / (2.0 * dy);
+                // REP-METRIC: spherical divergence.
+                double cj = Math.max(1.0e-6, g.cosLat(j));
+                double cn = (j == ny - 2) ? 0.0 : 0.5 * (g.cosLat(j) + g.cosLat(j + 1));
+                double cs = (j == 1) ? 0.0 : 0.5 * (g.cosLat(j) + g.cosLat(j - 1));
+                double div = (st.u[uE] - st.u[uW]) / (2.0 * dx * cj)
+                           + (cn * st.v[vN] - cs * st.v[vS]) / (2.0 * dy * cj);
                 double fw = AdvectionDiffusionSolver.effectiveFreshwaterKgM2S(f, st, i, j, theta);
                 src[j * nx + i] = fw / (RHO * hTotal) - div;
-                mean += src[j * nx + i];
-                n++;
+                double ar = g.cellAreaM2(j);
+                mean += ar * src[j * nx + i];
+                n += 1;
+                areaSum += ar;
             }
         }
-        if (n > 0) mean /= n;
+        if (areaSum > 0) mean /= areaSum;
         // 周期 x 的泊松可解性：去掉源的平均。
         for (int j = 1; j < ny - 1; j++)
             for (int i = 0; i < nx; i++)
                 if (g.isWet(i, j)) src[j * nx + i] -= mean;
 
         double[] phi = new double[nx * ny];
-        double res = 0.0;
-        int it = 0;
-        for (; it < 50000; it++) {
-            res = 0.0;
-            for (int j = 1; j < ny - 1; j++) {
-                for (int i = 0; i < nx; i++) {
-                    if (!g.isWet(i, j)) { phi[j * nx + i] = 0.0; continue; }
-                    double w = phi[j * nx + ((i - 1 + nx) % nx)];
-                    double e = phi[j * nx + ((i + 1) % nx)];
-                    double s = phi[(j - 1) * nx + i];
-                    double nn = phi[(j + 1) * nx + i];
-                    double target = 0.25 * (w + e + s + nn - dx * dx * src[j * nx + i]);
-                    double old = phi[j * nx + i];
-                    double nv = old + SOR * (target - old);
-                    phi[j * nx + i] = nv;
-                    double d = Math.abs(nv - old);
-                    if (d > res) res = d;
-                }
-            }
-            if (res < 1.0e-10) break;
+        // ★ 2026-11-29（S2）：自由面泊松换 PCG —— 球面算子 + 面积加权内积 + 对角预条件。
+        //   原 SOR 在球面算子上 5000 次只到 res≈1.4e-2，到不了 1e-6，更到不了 1e-10。
+        double[] rr = new double[nx * ny], zz = new double[nx * ny];
+        double[] pp = new double[nx * ny], ap = new double[nx * ny];
+        double[] aw = new double[ny], bw = new double[ny];
+        double[] cnw = new double[ny], csw = new double[ny];
+        double[] areaW = new double[ny], diagW = new double[ny];
+        for (int j = 0; j < ny; j++) {
+            double cj = Math.max(1.0e-6, g.cosLat(j));
+            cnw[j] = (j == ny - 2) ? 0.0 : 0.5 * (g.cosLat(j) + g.cosLat(Math.min(ny - 1, j + 1)));
+            csw[j] = (j == 1) ? 0.0 : 0.5 * (g.cosLat(j) + g.cosLat(Math.max(0, j - 1)));
+            aw[j] = 1.0 / (dx * dx * cj * cj);
+            bw[j] = 1.0 / (dy * dy * cj);
+            areaW[j] = g.cellAreaM2(j);
+            diagW[j] = 2.0 * aw[j] + bw[j] * (cnw[j] + csw[j]);
         }
+        double b2 = 0.0;
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++) {
+                int c = j * nx + i;
+                if (!g.isWet(i, j)) { phi[c] = 0.0; rr[c] = 0.0; continue; }
+                rr[c] = src[c];
+                b2 += areaW[j] * rr[c] * rr[c];
+            }
+        double rz = 0.0;
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++) {
+                int c = j * nx + i;
+                if (!g.isWet(i, j)) continue;
+                zz[c] = rr[c] / diagW[j];
+                pp[c] = zz[c];
+                rz += areaW[j] * rr[c] * zz[c];
+            }
+        int it = 0;
+        double rel = 1.0;
+        double b2s = Math.max(1.0e-300, b2);
+        for (; it < 2000; it++) {
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    int c = j * nx + i;
+                    if (!g.isWet(i, j)) { ap[c] = 0.0; continue; }
+                    double wv = pp[j * nx + ((i - 1 + nx) % nx)];
+                    double ev = pp[j * nx + ((i + 1) % nx)];
+                    double sv = pp[(j - 1) * nx + i];
+                    double nv = pp[(j + 1) * nx + i];
+                    ap[c] = aw[j] * (2.0 * pp[c] - ev - wv)
+                          + bw[j] * ((cnw[j] + csw[j]) * pp[c] - cnw[j] * nv - csw[j] * sv);
+                }
+            double pap = 0.0;
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int c = j * nx + i;
+                    pap += areaW[j] * pp[c] * ap[c];
+                }
+            if (Math.abs(pap) < 1.0e-300) break;
+            double alpha = rz / pap;
+            double rn2 = 0.0;
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int c = j * nx + i;
+                    phi[c] += alpha * pp[c];
+                    rr[c] -= alpha * ap[c];
+                    rn2 += areaW[j] * rr[c] * rr[c];
+                }
+            rel = Math.sqrt(rn2 / b2s);
+            if (rel < 1.0e-10) break;
+            double rzN = 0.0;
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int c = j * nx + i;
+                    zz[c] = rr[c] / diagW[j];
+                    rzN += areaW[j] * rr[c] * zz[c];
+                }
+            double beta = rzN / rz;
+            rz = rzN;
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int c = j * nx + i;
+                    pp[c] = zz[c] + beta * pp[c];
+                }
+        }
+        double res = rel;
+        System.out.println("FS_DBG cg it=" + it + " rel=" + rel);
+        System.out.flush();
         double etaMin = 1e30, etaMax = -1e30;
         double etaSum = 0.0; int etaN = 0;
         for (int j = 1; j < ny - 1; j++) {
@@ -109,8 +185,10 @@ public final class SteadyFreeSurfaceSolver {
                 double dv = (phi[g.idx(i, j + 1)] - phi[g.idx(i, j - 1)]) / (2.0 * dy);
                 for (int k = 0; k < g.nz; k++) {
                     int qq = st.idx(i, j, k);
-                    st.u[qq] += du;
-                    st.v[qq] += dv;
+                    if (!DIAG_NO_ETA_VEL) {
+                        st.u[qq] += du;
+                        st.v[qq] += dv;
+                    }
                 }
             }
         }

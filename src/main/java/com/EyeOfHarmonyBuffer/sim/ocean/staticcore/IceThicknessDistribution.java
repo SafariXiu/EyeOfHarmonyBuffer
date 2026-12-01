@@ -19,6 +19,8 @@ public final class IceThicknessDistribution {
     public static final int NCAT = 5;
     public static final double[] BOUNDS = {0.0, 0.1, 0.3, 0.7, 1.5, Double.POSITIVE_INFINITY};
     public static final double EPS = 1.0e-12;
+    /** A-1: minimum thickness of new frazil ice [m] (CICE ice_therm_itd.F90: hfrazilmin = 0.05). */
+    public static final double H_FRAZIL_MIN = 0.05;
 
     public final double[][] area;    // [cat][js]
     public final double[][] volume;  // [cat][js]
@@ -127,8 +129,12 @@ public final class IceThicknessDistribution {
         if (!(dm > 0.0)) return 0.0;
         double open = Math.max(0.0, 1.0 - totalArea(js));
         if (open <= EPS) return 0.0;
-        // Route B: frazil fills the open-water area; no H_ICE_REF reference thickness.
-        area[0][js] += open;
+        // A-1 (2026-12-02): area grows continuously with the volume created:
+        //   dA = dm / H_FRAZIL_MIN  (capped by the open-water fraction), as in CICE
+        //   ai0new = min(aice0, vi0new/hfrazilmin). The old code filled the whole
+        //   open-water area at once, making the year map discontinuous.
+        double dA = Math.min(open, dm / H_FRAZIL_MIN);
+        area[0][js] += dA;
         volume[0][js] += dm;
         return dm;
     }

@@ -184,6 +184,20 @@ public final class AdvectionDiffusionSolver {
      * ⚠ 这会改全部高纬气候 ⟹ 旧验收基线（本就未重钉）不再可比；回滚 = 两行改回 false。
      */
     public static boolean ICE_STATE_V2 = true;
+
+    /**
+     * A-1 (2026-12-02): minimum thickness of NEW FRAZIL ice [m].
+     * Source: CICE/Icepack ice_therm_itd.F90: hfrazilmin = 0.05_dbl_kind
+     * ("min thickness of new frazil ice (m)"), used as hi0new = max(V/open, hfrazilmin)
+     * and ai0new = min(open, V/hfrazilmin). This is NOT the ITD category bound.
+     */
+    public static final double H_FRAZIL_MIN = 0.05;
+
+    /** A-1: continuous area from grid-mean ice volume; 0 when there is no ice. */
+    static double iceAreaFromVolume(double v) {
+        if (!(v > 0.0)) return 0.0;
+        return Math.min(1.0, v / H_FRAZIL_MIN);
+    }
     /** 雪热力/雪源/雪融（Stage B）。 */
     public static boolean SNOW_ON = false;
     /** 侧向融化（Stage C，CICE/Icepack 公式）。 */
@@ -359,7 +373,13 @@ public final class AdvectionDiffusionSolver {
             // 1.16e-06 while faceDiv reported 5.5e-23 for the same state).
             double wT = (k > 0) ? st.wF[st.idx(i, j, k - 1)] : VelocityProjection.surfW(i, j, g.nx);
             double wB = st.wF[q];
-            return (uE - uW) / dx + (vN - vS) / dy + (wT - wB) / dz;
+            // 2026-12-02 (S7 / B): divU must use the SAME metric weights as divFlux, otherwise
+            // the ADVECTIVE_FORM correction (-T*divU) is not the divergence of the advective flux
+            // and the scheme stops conserving heat (+300 W/m2 in a zero-flux run).
+            double cjU = Math.max(1.0e-6, g.cosLat(j));
+            double cnU = 0.5 * (g.cosLat(j) + g.cosLat(Math.min(g.ny - 1, j + 1)));
+            double csU = 0.5 * (g.cosLat(j) + g.cosLat(Math.max(0, j - 1)));
+            return (uE - uW) / (dx * cjU) + (cnU * vN - csU * vS) / (dy * cjU) + (wT - wB) / dz;
         }
         double u = st.u[q], v = st.v[q], w = st.w[q];
         double fe = g.isWet(i + 1, j, k) ? u : 0.0;
@@ -403,7 +423,14 @@ public final class AdvectionDiffusionSolver {
                 double wB = st.wF[q];
                 fb = wB * (wB >= 0.0 ? fld[st.idx(i, j, k + 1)] : fld[q]);
             }
-            return (fe - fw) / dx + (fn - fs) / dy + (ft - fb) / dz;
+            // 2026-12-02 (S7 / B): pole faces are ghost boundaries -> zero tracer flux.
+            if (j == 1) fs = 0.0;
+            if (j == g.ny - 2) fn = 0.0;
+            // 2026-12-02 (S7 / B): spherical metric in the tracer divergence.
+            double cjF = Math.max(1.0e-6, g.cosLat(j));
+            double cnF = 0.5 * (g.cosLat(j) + g.cosLat(Math.min(g.ny - 1, j + 1)));
+            double csF = 0.5 * (g.cosLat(j) + g.cosLat(Math.max(0, j - 1)));
+            return (fe - fw) / (dx * cjF) + (fn * cnF - fs * csF) / (dy * cjF) + (ft - fb) / dz;
         }
         double u = st.u[q], v = st.v[q], w = st.w[q];
         double fe, fw, fn, fs, ft, fb;
@@ -431,7 +458,12 @@ public final class AdvectionDiffusionSolver {
             double wb = st.w[qb];
             fb = wb >= 0.0 ? wb * fld[qb] : wb * fld[q];
         } else fb = 0.0;
-        return (fe - fw) / dx + (fn - fs) / dy + (ft - fb) / dz;
+        // 2026-12-02 (S7 / B): meridional faces carry cos(phi); x length stays dx here
+        // (matches VelocityProjection.v2HDiv; the C-grid branch keeps dx*cos for both).
+        double cjN = Math.max(1.0e-6, g.cosLat(j));
+        double cnN = 0.5 * (g.cosLat(j) + g.cosLat(Math.min(g.ny - 1, j + 1)));
+        double csN = 0.5 * (g.cosLat(j) + g.cosLat(Math.max(0, j - 1)));
+        return (fe - fw) / dx + (fn * cnN - fs * csN) / (dy * cjN) + (ft - fb) / dz;
     }
 
     /**
@@ -1120,7 +1152,8 @@ public final class AdvectionDiffusionSolver {
                 } else if (st.iceThickness[j * nx + i] > 0.0
                         && st.iceFraction[j * nx + i] <= 0.0) {
                     // V2 面积是预报量；只有“有体积但面积为 0”的旧状态/新冰才补初值。
-                    st.iceFraction[j * nx + i] = 1.0;   // 2026-11-28：有体积即铺满（去掉 H_ICE_REF 面积闭合，A0-①）
+                    // A-1: 补初值也必须连续（不能一次铺满）。
+                    st.iceFraction[j * nx + i] = iceAreaFromVolume(st.iceThickness[j * nx + i]);
                 }
             }
         double res = 0.0;
@@ -1233,7 +1266,9 @@ public final class AdvectionDiffusionSolver {
                                     / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
                             st.iceThickness[js] = hi + grow;
                             if (ICE_STATE_V2) {
-                                st.iceFraction[js] = 1.0;   // 2026-11-28：冻结即铺满
+                                // A-1: 面积随体积连续增长（h >= H_FRAZIL_MIN 后才封顶）。
+                                st.iceFraction[js] = Math.max(st.iceFraction[js],
+                                        iceAreaFromVolume(st.iceThickness[js]));
                             }
                             LAST_SURF_FREEZE_M += grow;
                             t0f = tfHere;
@@ -1461,7 +1496,7 @@ public final class AdvectionDiffusionSolver {
                         double h0 = st.iceThickness[js];
                         double melted = Math.min(h0, capM);
                         st.iceThickness[js] = h0 - melted;
-                        if (ICE_STATE_V2 && st.iceThickness[js] <= 0.0) {
+                        if (ICE_STATE_V2 && st.iceThickness[js] <= 1.0e-9) {
                             st.iceFraction[js] = 0.0;
                             if (SNOW_ON && st.snowThickness[js] > 0.0) {
                                 st.snowMeltFlux[js] += st.snowThickness[js]
@@ -1595,7 +1630,7 @@ public final class AdvectionDiffusionSolver {
                                     st.meltPondDepth[js] = 0.0;
                                 }
                             }
-                            if (ICE_STATE_V2 && st.iceThickness[js] <= 0.0) {
+                            if (ICE_STATE_V2 && st.iceThickness[js] <= 1.0e-9) {
                                 st.iceFraction[js] = 0.0;
                                 if (SNOW_ON && st.snowThickness[js] > 0.0) {
                                     st.snowMeltFlux[js] += st.snowThickness[js]
@@ -1641,7 +1676,8 @@ public final class AdvectionDiffusionSolver {
                                         / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
                                 st.iceThickness[js] += deficit;
                                 if (ICE_STATE_V2) {
-                                    st.iceFraction[js] = 1.0;   // 2026-11-28：过冷冻结即铺满
+                                    st.iceFraction[js] = Math.max(st.iceFraction[js],
+                                            iceAreaFromVolume(st.iceThickness[js]));
                                 }
                             }
                             tbar = tf;
@@ -1654,7 +1690,8 @@ public final class AdvectionDiffusionSolver {
                             if (!Double.isFinite(dIce)) dIce = 0.0;
                             st.iceThickness[js] = dIce;
                             if (ICE_STATE_V2) {
-                                st.iceFraction[js] = 1.0;   // 2026-11-28：新冰即铺满（无 h0）
+                                // A-1: 新冰面积 = V / H_FRAZIL_MIN（CICE 面积律）。
+                                st.iceFraction[js] = iceAreaFromVolume(dIce);
                             }
                             tbar = tf;
                         }
@@ -1663,7 +1700,7 @@ public final class AdvectionDiffusionSolver {
                     if (LATERAL_MELT_ON && st.iceThickness[js] > 1.0e-6) {
                         double aLat = ICE_STATE_V2 ? Math.max(0.0, st.iceFraction[js]) : 1.0;
                         if (aLat <= 1.0e-9) {
-                            aLat = 1.0;   // 2026-11-28：有体积即铺满
+                            aLat = iceAreaFromVolume(st.iceThickness[js]);   // A-1
                         }
                         double dT = Math.max(0.0, tbarBeforeIce - tf);
                         LAST_LATERAL_DT_MAX = Math.max(LAST_LATERAL_DT_MAX, dT);
@@ -1765,14 +1802,14 @@ public final class AdvectionDiffusionSolver {
                     if (!ICE_STATE_V2) {
                         st.iceFraction[js] = 1.0;   // 2026-11-28：修复即铺满
                     } else if (st.iceThickness[js] > 0.0 && st.iceFraction[js] <= 0.0) {
-                        st.iceFraction[js] = 1.0;   // 2026-11-28：修复即铺满
+                        st.iceFraction[js] = iceAreaFromVolume(st.iceThickness[js]);   // A-1
                     }
                     // ★ 2026-11-02 实测否决：全水柱 T 钳到 Tf + 按差额结冰 + 冰盐通量，
                     // 会形成 冰盐→S→密度→T→更多冰 的正反馈：T 冲到 467.9 K、内部冰 3.8e5 m、
                     // 盐 corr 2.26、clamp 3.5e4。已回退；正确做法需要与表面边界/brine 一起设计。
                 }
             // ★ 2026-11-11：每季混合层/冰步之后做一次对流调整（默认关 ⟹ 空操作）。
-            convectiveAdjust(g, st);
+            convectiveMix(g, st, AdvectionDiffusionSolver.SEASON_SECONDS);
             // ★ 2026-11-12：对流掺上来的热量先融冰（见 meltIceFromSurfaceHeat 的说明）。
             meltIceFromSurfaceHeat(g, st, dt);
             // D2c：EVP 冰动力（默认关；未接输运前只更新 iceU/iceV/sig）。
@@ -1883,7 +1920,7 @@ public final class AdvectionDiffusionSolver {
      * <p>关掉（=false）仍与改动前逐位相同。
      */
     public static boolean CONVECT_ADJUST_ON = Boolean.parseBoolean(
-            System.getProperty("eoh.convect", "true"));   // A/B hook: -Deoh.convect=false
+            System.getProperty("eoh.convect", "false"));   // S7: block merge replaced by convectiveMix
     /** 诊断：上一次调用合并过的格点数 / 温度调整量之和 [K]。 */
     public static int LAST_CONV_CELLS = 0;
     public static double LAST_CONV_DT = 0.0;
@@ -2160,7 +2197,7 @@ public final class AdvectionDiffusionSolver {
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
                 int js = j * nx + i;
-                if (st.iceFraction[js] <= 1.0e-9 || st.iceThickness[js] <= 0.0) {
+                if (st.iceFraction[js] <= 1.0e-9 || st.iceThickness[js] <= 1.0e-9) {
                     if (st.snowThickness[js] > 0.0) {
                         st.snowMeltFlux[js] += st.snowThickness[js]
                                 * OceanConstants.RHO_SNOW / dt;
@@ -2208,6 +2245,14 @@ public final class AdvectionDiffusionSolver {
                         / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
                 double melted = Math.min(hi, capM);
                 st.iceThickness[js] = hi - melted;
+                // A-2 (2026-12-02): volume reaching zero must zero the AREA too.
+                // Definition a>0 <=> h>0. This routine runs before transportIce, so transport
+                // normally cleans it; but when transport is off (or a probe samples before
+                // transport) the a>0,h=0 state is baked into the annual mean (measured 661 cells).
+                if (ICE_STATE_V2 && st.iceThickness[js] <= 1.0e-9) {
+                    st.iceThickness[js] = 0.0;
+                    st.iceFraction[js] = 0.0;
+                }
                 // ★ 2026-11-14（C1）：融冰淡水必须回到海洋（旧版只改冰厚、不记淡水 = 质量汇）。
                 if (melted > 0.0 && dtSeconds > 0.0)
                     st.iceSaltFlux[js] += OceanConstants.RHO_ICE * melted / dtSeconds;
@@ -2226,6 +2271,45 @@ public final class AdvectionDiffusionSolver {
                 }
                 LAST_BASAL_MELT_M += melted;
             }
+        }
+    }
+
+    /**
+     * 2026-12-02 (S7 / K1-b): pairwise convective mixing with a finite rate, replacing the
+     * instantaneous block merge. Only two adjacent cells exchange, proportional to their density
+     * difference, so the map depends continuously on the state. The rate uses TAU_CONV (1 h).
+     */
+    public static boolean CONVECT_MIX_ON = true;
+    public static int CONVECT_MIX_PASSES = 2;
+    public static double TAU_CONV = 3600.0;   // s, convective mixing timescale (hours)
+
+    public static void convectiveMix(OceanGrid g, OceanState st, double dtSeconds) {
+        if (!CONVECT_MIX_ON) return;
+        int nx = g.nx, ny = g.ny;
+        double phi = 1.0 - Math.exp(-dtSeconds / Math.max(1.0, TAU_CONV));
+        LAST_CONV_CELLS = 0;
+        LAST_CONV_DT = 0.0;
+        for (int pass = 0; pass < CONVECT_MIX_PASSES; pass++) {
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int wl = g.wetLayers[g.idx(i, j)];
+                    for (int k = 0; k + 1 < wl; k++) {
+                        int qa = st.idx(i, j, k), qb = st.idx(i, j, k + 1);
+                        double ra = 1027.8 * (1.0 - Thermohaline.ALPHA * (st.t[qa] - 285.0)
+                                + Thermohaline.BETA * (st.s[qa] - 35.0));
+                        double rb = 1027.8 * (1.0 - Thermohaline.ALPHA * (st.t[qb] - 285.0)
+                                + Thermohaline.BETA * (st.s[qb] - 35.0));
+                        if (ra <= rb) continue;
+                        double da = g.dz[k], db = g.dz[k + 1];
+                        double f = phi * db / (da + db);
+                        double dT = st.t[qb] - st.t[qa];
+                        st.t[qa] += f * dT;
+                        st.t[qb] -= phi * da / (da + db) * dT;
+                        LAST_CONV_DT += Math.abs(f * dT);
+                        LAST_CONV_CELLS++;
+                    }
+                }
         }
     }
 
@@ -2863,7 +2947,7 @@ public final class AdvectionDiffusionSolver {
         //   实测 -53.75° 的格一个季节冻 7.1 m（3 年 28.8 m，且与冰输运开关无关）。
         //   这里按已有的参考厚度 H_ICE_REF 补面积（不新增常数），只在不自洽时才生效。
         if (V > 1.0e-9 && a <= 1.0e-9) {
-            a = 1.0;   // 2026-11-28：V>0 即铺满（去掉 h0 面积闭合）
+            a = iceAreaFromVolume(V);   // A-1: 连续补初值
         }
         double T = tbar;
         for (int s = 0; s < n; s++) {
@@ -2913,7 +2997,7 @@ public final class AdvectionDiffusionSolver {
                 double dm = (tf - Tn) * capM / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
                 V += dm;
                 if (ICE_CAP_ON && V > OceanConstants.ICE_MAX) V = OceanConstants.ICE_MAX;
-                a = 1.0;   // 2026-11-28：冻结即铺满
+                a = Math.max(a, iceAreaFromVolume(V));   // A-1: 连续增长
                 lastCplFreezeM += dm;
                 T = tf;
             } else if (Tn > tf && V > 1.0e-9) {
