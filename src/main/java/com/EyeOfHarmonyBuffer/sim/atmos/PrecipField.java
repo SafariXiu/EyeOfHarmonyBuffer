@@ -3271,36 +3271,7 @@ public final class PrecipField {
      * ⟹ 回滚只能回到 {@code 1}，回不到旧湖。
      */
     public static int LAKE_SOURCE = 2;   // ★ 默认：isLakePeek（不建瓦片）
-
-    /**
-     * **候选 S-1（设计冻结 §251）：浅对流地板。**
-     *
-     * <p>⚠ <b>§533 修正（P1-10）</b>：本条曾写「{@code false}（默认）」，但**实际默认已是 {@code true}**
- * （见 :1611，2026-09-17 落地：① 0.0%→99.5%、⑤ 海洋地板 0.00→1.12，§252）。
-     *
-     * <p>为什么需要它：{@code precip()} 里那行 {@code if (wEff <= 0) return 0.0} 把
-     * 「深对流触发条件」误当成了「降水存在条件」。真实副热带海洋**从不停止降水**
-     * （GPCP+ETOPO1 实测 20~62.5N 海洋 JJA 最小值 = <b>1.84 mm/day</b>），
-     * 而模型在 25~40 度海洋夏季 **98~100% 的格点是精确的 0**。
-     * §245~§250 已逐条排除：调涡动参数（§247.4）、防空转（§245.5）、
-     * {@code max(0,E+MFC)}（§244.5）、水汽松弛（§248.3）—— **保留 max(0,上升) 的任何形式都无法填这条地板**。
-     *
-     * <pre>
-     *   P_sh = ALPHA_SH * E_sh / rho_w
-     *   E_sh = rho_a * cdOf(kappa) * |V|_eff * max(0, (1-kappa)*qSat(T_sfc) - q)
-     *   |V|_eff = sqrt(|V|^2 + V_GUST^2)
-     *   P    = max(P_原有, P_sh)      ← **地板，不是加法**
-     * </pre>
-     *
-     * <p>四个选择：① {@code (1-kappa)} = 湿表面分数（浅对流是湿表面现象，纯海洋 1 / 纯内陆 0，零阈值连续）；
-     * ② {@code max(0, ...)} 自动把陆地上的地板关掉（陆地 q 本来就高），**不需要分支**；
-     * ③ {@code max} 而不是加法 —— 加法会把**已经太湿**的中纬 45 度海洋推得更湿；
-     * ④ {@code V_GUST} 取 L-3 的 QTCM 值 4 m/s。
-     */
-    // ★★ 2026-11-13（P3）：与 QE 收支闭合配套，**默认关闭**。地板是无条件下界、不看收支，
-    //   是「降水与柱收支脱钩」的直接来源（审计第三遍）。关掉它，降水才由 QE 闭合给出。
-    //   -Deoh.shallowfloor=true 可恢复旧行为（逐位回到 §252 的口径）。
-    public static boolean SHALLOW_FLOOR = Boolean.parseBoolean(System.getProperty("eoh.shallowfloor", "false"));   // 2026-09-17 落地：① 0.0%->99.5%、⑤ 海洋地板 0.00->1.12（§252）
+    // 2026-12-01 删除：SHALLOW_FLOOR（浅对流实验 2026-11-13 已结案，声明后全仓零读取）
     /**
      * ★★★★★ §772：浅对流地板是否受 {@code BLQ_THETA_E}（**深对流**判据）门控。
      *
@@ -3323,32 +3294,7 @@ public final class PrecipField {
     // （字段本体已于 2026-10-16 删除：见上方 §772 的 category error 记录。）
     /** 浅对流效率（由判据①的观测锚反解；见 §251.2）。 */
     public static double ALPHA_SH = 0.40;
-
-    /**
-     * ⚠ 2026-11-12 更正（约定 4：历史段落必须自证是历史）：下面这句的「默认 false」已过期 —— **当前字段行 = true**。
-     * **浅对流降水改用【凝结量 x 对流速度尺度】**（冻结 §655/§656；（历史）默认 **false** ⇒ 逐位不变）。
-     *
-     * <p><b>为什么换</b>（§638 确证的反常）：旧形式 `pSh = ALPHA_SH * rho*Cd*|V|*max(0, (1-k)*qSat(T_s) - q) / rho_w`
-     * 与 `q` **反比** ⇒ 「边界层越湿 ⇒ 降水越少」，且它在 `q -> qSat(T_s)`（**饱和**）时归零 ——
-     * 而饱和的湿边界层恰恰最有利于对流，方向是反的。P968 实测：152/152 个海洋样本上随 `q` 递减，
-     * 最坏相对下降 **100%**。
-     *
-     * <p><b>新形式</b>：
-     * <pre>    q_c = max(0, q - qSat(tTh))          // tTh = T_s - GAMMA*H_BL（模型既有的节流层构造）
-     *     P_c = ALPHA_COND * precip(q_c, wStarK(T_s, qSat(T_s), q, ...))</pre>
-     * `q_c` 是边界层空气被抬升到节流层后**能凝结出来的量**；`w_*` 是 Deardorff 对流速度尺度
-     * （AMS Glossary 定义式，§639 核证）。**两个零点在相反的两端**：旧形式在「湿」端归零（反的），
-     * 新形式在「干」端归零（对的 —— 抬升都不饱和就不凝结）。
-     *
-     * <p>P969 实测（152 个海洋样本，`q` 从 0 扫到 `qSat(T_s)`）：`P_c` **152/152 严格非递减，
-     * 最坏相对下降 0.000e+00**（逐位单调），对比旧形式的最坏下降 **100%**。
-     *
-     * <p><b>⚠ 常数 `ALPHA_COND` 是【标定】，不是推导来的</b>（§656）：形式由物理给定，常数反解自
-     * **GPCP + ETOPO1，20~62.5N 海洋，JJA，带内最小 = 1.84 mm/day**。反解值 `1.84/9.4274 = 0.195`。
-     * **限度（写死）**：只锚了**一个统计量、一个季节**；冬季未锚；陆地向未测；`tTh` 沿用
-     * {@code BLQ_GATE} 的环境递减率近似，不是真抬升凝结高度。
-     */
-    public static boolean SHALLOW_CONDENSATE = true;   // §679 A/B 臂 B（§677 文献形式）
+    // 2026-12-01 删除：SHALLOW_CONDENSATE（浅对流实验 2026-11-13 已结案，声明后全仓零读取）
 
     /**
      * 新形式的标定常数（倍率，作用在 {@link #precip} 的 `EPS_C` 上）。见 {@link #SHALLOW_CONDENSATE}。
@@ -3917,50 +3863,9 @@ public static double wTerrain(int x, int z, long seed, int cell, double u, doubl
         if (!SPLIT_ASCENT) return wBase + wLoc;
         return Math.max(0.0, wBase) + Math.max(0.0, wLoc);
     }
-
-    /**
-     * §7147 **下沉封顶（默认关）** —— 用【有出处】的混合层深度闭式给浅对流地板封顶。
-     *
-     * <p><b>为什么</b>（§7143 定位到行）：地板 `pFloor` 的自变量只有 `tSfcF / q / lat / k / vEff`，
-     * **不读 `wEff` / `wBase` / `divU`**，却以 `if (pFloor > p) p = pFloor;` 无条件覆盖
-     * ⇒ 模型在强下沉处（撒哈拉、副热带海洋）照样下雨。Betts (2004) 第 26 页明说海洋平衡是
-     * 「balance of radiative cooling, **subsidence** and surface fluxes」—— 三项，模型只实现了一项。
-     *
-     * <p><b>形式与出处</b>：`dz_i/dt = w_e + W_LS(z_i) = 0`（Eq.131，Lilly 1968 框架，
-     * 经 CSU PBL 讲义 p.137-138 转述）与夹卷闭合 `w_e/w_* = A * Ri_*^(-1)`
-     * （Eq.136，**Lilly (1968), QJRMS 94, 292-309**；`Ri_*` 定义见 Deardorff 1980, BLM 18, 495-527；
-     * `P=N` 原始假设见 Ball 1960, QJRMS 86, 483-494）。取零阶跳变 `dTheta = Gamma_eff * z_i` 后联立得
-     * <pre>    z_i = w_* * ( A * Theta0 / (g * D * Gamma_eff) )^(1/3)</pre>
-     * `D = divU`（模型自己的散度）、`Gamma_eff = GAMMA - gammaMoist`（模型自己的两条减率）、
-     * `w_*` 用既有的 {@link #wStarK}。**全程 O(1)：无循环、无迭代、无新缓存。**
-     *
-     * <p>⚠ <b>`ENTRAIN_A` 是【新引入的自由参数】，不得靠调它转绿</b>（§7146 §四）：取文献常用值 0.2；
-     * 若必须改它才能过门，视为失败（与 §686 判死的「1000 m 单点巧合」同类）。
-     *
-     * ⚠ 2026-11-12 更正（约定 4：历史段落必须自证是历史）：下面这句的「默认 false」已过期 —— **当前字段行 = true**。
-     * <p>⚠ <b>（历史）默认 false ⇒ {@link #zCtEff} 不被调用 ⇒ 生产逐位不变（这是本开关的验收条件）。</b>
-     */
-    // ★★ 2026-11-13（用户批准）：回退为 **false**。依据：待裁决清单:118「由 §7149 判为 P1 否证，两者都保持默认关」
-    //   + 撤回注记:1657 + 本会话 A/B（NSWITCHAB：12 点表层 T/最冷月 T/降水与关闭时**逐位相同**）。
-    //   否证 + 无效应 ⟹ 不该在生产开着。
-    public static boolean SHALLOW_FLOOR_ZI_LIMIT = false;
-
-    // ★ 2026-10-16 清理：此处原有开关 SHALLOW_FLOOR_FLUX_DRIVEN（地板速度尺度改用浮力通量），
-    //   **已删除**：Held & Soden 形式要求该量是速度 [m/s]，用三次方是**量纲错误**；
-    //   实测也更差（内带 2.280/1.840 对观测 2.54/3.17）。理由留在调用点注释里。
-
-    /** ★ 2026-10-16（goal-3355454e）：**地板乘空气-海面季节因子** {@link ZonalTables#shallowAsf}。
-     * ⚠ 2026-11-12 更正（约定 4）：下面这句的「默认 false」已过期 —— **当前字段行 = true**。
-     *  <p>（历史）默认 false ⟹ 逐位不变。
-     *  <p>依据（一手）：南大洋浅对流季节循环由低层稳定度与「冷空气平流到暖海面」控制，冬季最强 ——
-     *  Alinejadtabrizi et al. (2024), npj Clim. Atmos. Sci. 7(1) 76, DOI 10.1038/s41612-024-00625-1；
-     *  Lang et al. (2022), ACP 22(3) 2135-2152。因子表由本仓 NCEP R1 + COBE-SST2 月平均算出
-     *  （见 {@link ZonalTables#SHALLOW_ASF_SH} 的口径与警告）。 */
-    public static boolean SHALLOW_FLOOR_ASF = true;   // A/B
-
-    /** ★ 2026-10-16（goal-3355454e）：地板再乘**低层稳定度因子** {@link ZonalTables#shallowLts}。
-     *  <p>默认 false ⟹ 逐位不变。依据同一篇文献：夏季 LTS 更高（更稳定）⟹ 浅对流更弱。 */
-    public static boolean SHALLOW_FLOOR_LTS = true;   // A/B
+    // 2026-12-01 删除：SHALLOW_FLOOR_ZI_LIMIT（浅对流实验 2026-11-13 已结案，声明后全仓零读取）
+    // 2026-12-01 删除：SHALLOW_FLOOR_ASF（浅对流实验 2026-11-13 已结案，声明后全仓零读取）
+    // 2026-12-01 删除：SHALLOW_FLOOR_LTS（浅对流实验 2026-11-13 已结案，声明后全仓零读取）
 
     /** 夹卷常数 `A`（Lilly 1968）。⚠ 新自由参数，见 {@link #SHALLOW_FLOOR_ZI_LIMIT}。 */
     public static double ENTRAIN_A = 0.2;

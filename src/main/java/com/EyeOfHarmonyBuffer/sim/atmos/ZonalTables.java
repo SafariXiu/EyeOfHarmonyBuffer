@@ -615,7 +615,7 @@ public final class ZonalTables {
 
     /** @deprecated 已无物理含义（洋面表删除）；历史探针仍会读写它。 */
     @Deprecated
-    public static boolean SEA_ONLY_UZM = true;
+    public static final boolean SEA_ONLY_UZM = true;
 
     /** 5 度间隔表的线性插值（|lat|，超界取端点）。 */
     public static double interp5(double[] tab, double latDeg) {

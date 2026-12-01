@@ -108,7 +108,10 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         double u = uv[0], v = uv[1];
         // 2026-11-20（D1b）：沃克项在 Atmosphere.windAt 里加（这里不再重复，避免双计）。
         double wind = Math.hypot(u, v);
-        double chv = Radiation.bulkCoeff(0.0, wind);
+        // 2026-12-01（用户裁决：不再 A/B，物理直接落地）：海洋强迫的风速含天气尺度涡动风。
+        double latRad = WorldContract.latOf(z);
+        double windEff = Math.hypot(wind, Atmosphere.eddyWindSpeed10m(latRad, theta));
+        double chv = Radiation.bulkCoeff(0.0, windEff);
         if (ATMOS_ABL_1D_ON) {
             AtmosphereBoundaryLayer1D c = ablFor(x, z, theta);
             if (c != null && Double.isFinite(c.theta[0])) {
@@ -120,7 +123,8 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
                 u = c.u[0];
                 v = c.v[0];
                 wind = Math.hypot(u, v);
-                chv = Radiation.bulkCoeff(0.0, wind);
+                windEff = Math.hypot(wind, Atmosphere.eddyWindSpeed10m(latRad, theta));
+                chv = Radiation.bulkCoeff(0.0, windEff);
             }
         }
         // 2026-11-20（第③步）：云量由本世界降水给出（默认关 ⟹ cf=0 ⟹ 逐位不变）
@@ -132,7 +136,7 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
                 cf = p / (p + Math.max(1.0e-6, pm));
             }
         }
-        double[] a = new double[]{ta, qa, chv, wind, u, v, cf};
+        double[] a = new double[]{ta, qa, chv, windEff, u, v, cf};
         if (!Atmosphere.EQ_WALKER_ON && !AdvectionDiffusionSolver.D3_ICE_ATMOS_ON
                 && !ATMOS_ABL_1D_ON) {
             if (ATMO.size() > 200000) ATMO.clear();
@@ -146,7 +150,11 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
     @Override public void clearMemo() { ATMO.clear(); }
 
     private double[] tau(int x, int z, double theta) {
-        return Atmosphere.windStress(x, z, seed, cell, theta, gradStep);
+        // 2026-12-01：用含涡动风的 |U_eff|（atmo 的 a[3]）乘平均风方向。
+        double[] a = atmo(x, z, theta);
+        double cd = Atmosphere.cdOf(Atmosphere.kappaMemo(x, z, seed, cell));
+        double k = Atmosphere.RHO_AIR * cd * a[3];
+        return new double[]{k * a[4], k * a[5]};
     }
 
     @Override public double windStressX(int x, int z, double theta) {
@@ -173,7 +181,7 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         //   Radiation.albedo(false,...) 的 FDD 气候态海冰反照率（272 K 给 0.633）。
         double alb = Radiation.ALB_SEA;
         double asr = Radiation.absSolarSurface(lat, dec, alb);
-        return Radiation.components(sstK, asr, at[0], at[1], at[2], 1.0)[0];
+        return Radiation.components(sstK, asr, at[0], at[1], at[2], 1.0, Math.toDegrees(lat))[0];
     }
 
     @Override public double netHeatFluxWm2(int x, int z, double theta, double sstK) {
@@ -246,9 +254,9 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         if (Radiation.CLOUD_ON) {
             asr *= (1.0 - at[6] * Radiation.CLOUD_DA);
             // 云的**下行长波**增量（正值=加热地表）
-            return Radiation.residual(sstK, asr, ta, qa, chv, 1.0) + at[6] * Radiation.CLOUD_DLW;
+            return Radiation.residual(sstK, asr, ta, qa, chv, 1.0, Math.toDegrees(lat)) + at[6] * Radiation.CLOUD_DLW;
         }
-        return Radiation.residual(sstK, asr, ta, qa, chv, 1.0);
+        return Radiation.residual(sstK, asr, ta, qa, chv, 1.0, Math.toDegrees(lat));
     }
 
     /**
@@ -265,7 +273,7 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         double aIce = Radiation.seaIceAlbedo(lat, sstK, Radiation.iceThicknessM(lat));
         double alb = aOcean + iceFraction * (aIce - aOcean);
         double asr = Radiation.absSolarSurface(lat, dec, alb);
-        return Radiation.components(sstK, asr, ta, qa, chv, 1.0);
+        return Radiation.components(sstK, asr, ta, qa, chv, 1.0, Math.toDegrees(lat));
     }
 
     @Override public double[] airState(int x, int z, double theta) {

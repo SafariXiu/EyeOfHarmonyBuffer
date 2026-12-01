@@ -555,34 +555,46 @@ public final class ClimlabEBM {
     public static double vcolOlr(double tsK) { return vcolOlr(tsK, Double.NaN); }
 
     /** 同上；{@code latDeg}=NaN 用常量云（A/B 臂），否则按自算剖面取 (C, LWP)。 */
+    /**
+     * ★★★ 2026-11-29（守恒修复）：**把「与 TOA 完全同一套」的云配置套到任意一根柱上**。
+     *
+     * <p>为什么必须有：`vcolOlr`（TOA）带云、`Radiation.components`（地表）不带云 ⟹
+     * 云的长波**只在 TOA 记账、地表没记** ⟹ 整柱凭空少 0.2–19.4 W/m²（实测 `ICE37_OLR`）。
+     * 这正是「换 EBM 后 TOA 不闭合（五种子 N = +0.84…−10.46）」的量级来源。
+     *
+     * <p>云量/云水/吸收系数/云层全部走**同一份定义**（本方法），两侧调用 ⟹ 记账必然一致。
+     *
+     * @return 是否真的加了云（调用方据此设置 `VerticalColumn.CLOUD_LW_ON`）
+     */
+    public static boolean applyCloud(VerticalColumn vc, double latDeg) {
+        boolean useProfile = EBM_CLOUD_PROFILE_ON && CLOUD_FRAC_19 != null && !Double.isNaN(latDeg);
+        double cFrac = useProfile ? interp19(CLOUD_FRAC_19, latDeg) : EBM_CLOUD_FRAC;
+        double cLwp = useProfile ? interp19(CLOUD_LWP_19, latDeg) : EBM_CLOUD_LWP_KG_M2;
+        boolean cloud = (EBM_CLOUD_LW_ON || SELF_RADIATION_ON) && cFrac > 0.0 && cLwp > 0.0;
+        if (!cloud) { vc.cloudLayer = -1; return false; }
+        double zc = PrecipField.Z_CT_COND;
+        int kBest = 0;
+        double dz = Double.MAX_VALUE;
+        for (int k = 0; k < VerticalColumn.N; k++) {
+            double d = Math.abs(vc.z[k] - zc);
+            if (d < dz) { dz = d; kBest = k; }
+        }
+        vc.cloudLayer = kBest;
+        vc.cloudFrac = cFrac;
+        vc.cloudLwpKgM2 = cLwp;
+        vc.cloudKappaM2Kg = CLOUD_KAPPA_LW;
+        return true;
+    }
+
     public static double vcolOlr(double tsK, double latDeg) {
         double qa = PrecipField.RH_SEA * PrecipField.qSat(tsK);
         VerticalColumn vc = TL_VCOL.get();
         vc.init(tsK, qa, 1.0, 0.0);
-        boolean useProfile = EBM_CLOUD_PROFILE_ON && CLOUD_FRAC_19 != null && !Double.isNaN(latDeg);
-        double cFrac = useProfile ? interp19(CLOUD_FRAC_19, latDeg) : EBM_CLOUD_FRAC;
-        double cLwp = useProfile ? interp19(CLOUD_LWP_19, latDeg) : EBM_CLOUD_LWP_KG_M2;
-        boolean cloud = (EBM_CLOUD_LW_ON || SELF_RADIATION_ON)
-                && cFrac > 0.0 && cLwp > 0.0;
+        boolean cloud = applyCloud(vc, latDeg);
         // ★ 2026-11-18（NIDEM 真因）：这里**不再**临时开关 KM_WELLMIXED_ON。
         //   旧写法只还原开关、不还原 K_M/K_W 这两个【派生系数】⟹ 一次物理求解之后
         //   K_M 永久留在 6.1e-5，之后所有辐射（含 mmPerDay）都跟着变。
         //   现在 K_M/K_W 由 buildSelfRadiationState() 在世界状态里统一设定（见那里的顺序）。
-        if (cloud) {
-            double zc = PrecipField.Z_CT_COND;
-            int kBest = 0;
-            double dz = Double.MAX_VALUE;
-            for (int k = 0; k < VerticalColumn.N; k++) {
-                double d = Math.abs(vc.z[k] - zc);
-                if (d < dz) { dz = d; kBest = k; }
-            }
-            vc.cloudLayer = kBest;
-            vc.cloudFrac = cFrac;
-            vc.cloudLwpKgM2 = cLwp;
-            vc.cloudKappaM2Kg = CLOUD_KAPPA_LW;
-        } else {
-            vc.cloudLayer = -1;
-        }
         boolean saved = VerticalColumn.CLOUD_LW_ON;
         VerticalColumn.CLOUD_LW_ON = cloud;
         try {

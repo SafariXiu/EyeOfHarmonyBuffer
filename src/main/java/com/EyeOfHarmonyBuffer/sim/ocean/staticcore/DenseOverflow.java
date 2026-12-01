@@ -28,8 +28,7 @@ import com.EyeOfHarmonyBuffer.sim.world.WorldContract;
 public final class DenseOverflow {
     private DenseOverflow() {}
 
-    /** 总开关。默认 false。 */
-    public static boolean ON = false;
+    // 2026-12-01（用户裁决：不再做 A/B）：溢流是唯一路径，不再设 ON 开关。
 
     /** C&amp;G (1999) 底部摩擦耗散率 [s^-1]；MOM5 注释 "suggest overflow_mu=10^-4"。 */
     static final double MU = 1.0e-4;
@@ -49,12 +48,12 @@ public final class DenseOverflow {
         return RHO0 * (1.0 - Thermohaline.ALPHA * (t - 285.0) + Thermohaline.BETA * (s - 35.0));
     }
 
-    /** 在给定时间步内施加一次溢流。ON=false 时立即返回（零副作用）。 */
+    /** 在给定时间步内施加一次溢流（2026-12-01 起为唯一路径，不再设开关）。 */
     public static void apply(OceanGrid g, OceanState st, double dt) {
         LAST_FLUX_KGS = 0.0;
         LAST_FACES = 0;
         LAST_MAX_SPEED = 0.0;
-        if (!ON || !(dt > 0.0)) return;
+        if (!(dt > 0.0)) return;
         int nx = g.nx, ny = g.ny;
         int n3 = nx * ny * g.nz;
         double[] dT = new double[n3];

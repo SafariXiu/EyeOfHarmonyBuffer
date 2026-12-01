@@ -25,10 +25,8 @@ public final class OceanField {
     public static boolean ENERGY_SST_ON = true;
     /** OHT 缩放（研究诊断；3D 的 OHT 由 BaroclinicFlow 内部算）。 */
     public static double OHT_SCALE = 1.0;
-    /** 已退役：3D 生产不再使用 2D 表层温度缓存。 */
-    public static final boolean OHT_T2D_ON = false;
-    /** 已退役：3D provider 只给年平异常；保留字段供 SimClimate 指纹读取。 */
-    public static final boolean PHASE_SEASONAL = false;
+    // 2026-12-01 删除：OHT_T2D_ON（已退役，全仓零读取）
+    // 2026-12-01 删除：PHASE_SEASONAL（全仓零读取；旧 CALIBERS 行描述的消费者已不存在）
 
     /** 2.5D 行数（诊断/兼容字段；3D 不用）。 */
     public static final int ROWS = 128;

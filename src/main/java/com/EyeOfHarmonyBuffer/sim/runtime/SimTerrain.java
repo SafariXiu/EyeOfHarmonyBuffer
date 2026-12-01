@@ -560,17 +560,13 @@ public final class SimTerrain {
      */
     public static boolean ERO_EXTRA_SLOPE_MOD = true;
 
-    /**
-     * <b>坡度采样的半宽（block）。</b>取侵蚀输入的 cell 尺度（{@code 0.105 x ERO_UNIT}），
-     * 即「侵蚀滤镜自己看见的那个坡度」—— 自洽，不是新旋钮。
-     */
-    public static double EXTRA_SLOPE_HALF = 0.105 * TerrainComposer.ERO_UNIT;
+    // 2026-12-01 删除：EXTRA_SLOPE_HALF（派生量，全仓零读取）
 
     /**
      * <b>坡度掩膜的上下阈值。</b>掩膜 = smoothstep(LO, HI, 坡度)，坡度单位 m/m。
      *
      * <p><b>§7739 标定依据</b>（P1399 实测，20 km 窗口 10000 点）：
-     * cell 尺度（{@code EXTRA_SLOPE_HALF = 105} 格）上的坡度分布
+     * cell 尺度（105 格）上的坡度分布
      * <b>均值 0.97，96% 的点 &gt; 0.75</b> —— 也就是说初版的 0.35/0.75 让掩膜<b>几乎处处饱和</b>
      * （均值 0.9704）⟹ 等于没调制 ⚠。
      *

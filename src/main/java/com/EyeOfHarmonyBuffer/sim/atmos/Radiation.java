@@ -587,6 +587,18 @@ public final class Radiation {
      */
     /** [Qsw, Qlw, Qsen, Qlat]，均为 W/m²；Qnet = Qsw - Qlw - Qsen - Qlat。 */
     public static double[] components(double ts, double absSolar, double ta, double qa, double chv, double beta) {
+        return components(ts, absSolar, ta, qa, chv, beta, Double.NaN);
+    }
+
+    /**
+     * ★★★ 2026-11-29（守恒修复）：带**纬度**的版本 —— 柱里会加上**与 TOA 完全相同**的那套云。
+     *
+     * <p>为什么：`ClimlabEBM.vcolOlr`（TOA）带云、这里原来不带 ⟹ 云长波只在 TOA 记账，
+     * 整柱凭空少 0.2–19.4 W/m²（实测 `ICE37_OLR`）。云的定义只有一处：{@link ClimlabEBM#applyCloud}。
+     * <p>传 NaN ⟹ 不加云（旧口径，逐位不变）。
+     */
+    public static double[] components(double ts, double absSolar, double ta, double qa, double chv, double beta,
+                                      double latDeg) {
         // ★★★★★★★ §7432：长波改用【逐层灰体】（VerticalColumn），替代原来的单点 EPS*SIGMA*ts^4。
         //   物理：地表能量平衡里的长波项是【净】损失 = sigma*Ts^4 - L_down，
         //        而 L_down（大气向下长波）必须由【大气廓线的辐射传输】给出。
@@ -601,7 +613,16 @@ public final class Radiation {
         //   ⟹ lwDown 暴涨 ⟹ 净长波几乎不随 ts 变 ⟹ **地表失去辐射阻尼**（≈5.5 W/m²/K 消失）。
         //   后果：海表只能靠湍流/输运平衡，卡在比空气高 13 K，且海气耦合收敛极慢（§4.39/§4.40）。
         vc.init(RAD_LW_PROFILE_FROM_AIR ? ta : ts, qa, beta, 0.0);
-        double lwDown = vc.lwDown();
+        // ★★★ 2026-11-29：把**与 TOA 完全同一套**的云加进地表柱（守恒：云两侧都有账）。
+        boolean savedCloudLw = VerticalColumn.CLOUD_LW_ON;
+        boolean hasLat = !Double.isNaN(latDeg);
+        double lwDown;
+        if (hasLat) {
+            VerticalColumn.CLOUD_LW_ON = ClimlabEBM.applyCloud(vc, latDeg);
+            try { lwDown = vc.lwDown(); } finally { VerticalColumn.CLOUD_LW_ON = savedCloudLw; }
+        } else {
+            lwDown = vc.lwDown();
+        }
         double lwNet = SIGMA * ts * ts * ts * ts - lwDown;
         double h = chv * CP * (ts - ta);
         double le = beta * chv * LV * Math.max(0.0, PrecipField.qSat(ts) - qa);
@@ -609,7 +630,13 @@ public final class Radiation {
     }
 
     public static double residual(double ts, double absSolar, double ta, double qa, double chv, double beta) {
-        double[] c = components(ts, absSolar, ta, qa, chv, beta);
+        return residual(ts, absSolar, ta, qa, chv, beta, Double.NaN);
+    }
+
+    /** 带纬度的残差（柱内会带与 TOA 同一套云）；NaN ⟹ 不加云（旧口径逐位不变）。 */
+    public static double residual(double ts, double absSolar, double ta, double qa, double chv, double beta,
+                                  double latDeg) {
+        double[] c = components(ts, absSolar, ta, qa, chv, beta, latDeg);
         return c[0] - c[1] - c[2] - c[3];
     }
 

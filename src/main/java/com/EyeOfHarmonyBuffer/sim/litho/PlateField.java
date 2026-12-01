@@ -98,7 +98,7 @@ public final class PlateField {
      * 而 {@code P900.java:51-56} 用反射读这些 {@code public static boolean} 字段。
      * 写法一改，WORLD 维度整条消失（= 20 门验收 fail-closed 起不来）。
      */
-    public static boolean WORLD_IS_TALOS = true;
+    public static final boolean WORLD_IS_TALOS = true;
 
     // ==================== 度量钩子（生产恒 null） ====================
 

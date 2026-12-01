@@ -564,8 +564,6 @@ public final class SimClimate {
         //   按条件折入 ⇒ 默认 false 时指纹与历史【完全一致】。
         if (ClimlabEBM.EBM_PHYS_LW) h = h * 31 + 0x7A162L;
         // ★ 2026-10-20：EBM 的 OHT 来源（观测表 vs 内生海洋）。默认 false ⟹ 指纹不变。
-        // ★ 2026-10-20：天气尺度涡动风参数化（默认 false ⟹ 指纹不变）。
-        if (Atmosphere.EDDY_WIND) h = h * 31 + 0x7A164L;
         h = h * 31 + (StationaryWave.STATIONARY_WAVE_ON ? 1 : 0);   // ★ S2（§393）
         h = h * 31 + (AIRT_SEALEVEL ? 1 : 0);   // D8-b 的 A/B 开关（改了结果 ⇒ 必须进指纹）
         // §216.7：海陆年均对比进不进 p'。默认 false 时 p' 解析不变，但**打开时会变** ⇒ 必须进指纹。
@@ -641,20 +639,14 @@ public final class SimClimate {
         // ★ 2026-10-16（goal-8b827fd3）：空气口径是否尊重桶状态 ⟹ 会改结果 ⟹ 进指纹 ✓
         h = h * 31 + (PrecipField.Q_AIR_ANCHOR_BETA ? 1 : 0);
         h = h * 31 + (PrecipField.Q_FROM_WATER ? 1 : 0);   // ★ §7497 水系接线（湖/湿地 beta=1）
-        // 候选 S-1（§251）：浅对流地板。改了结果 ⇒ 必须进指纹（D58）。
-        h = h * 31 + (PrecipField.SHALLOW_FLOOR ? 1 : 0);
 
         // ★ 2026-10-16（goal-3355454e）：地板速度尺度口径（wStarK vs 浮力通量）⟹ 进指纹 ✓
         // ★ 2026-10-16 清理：原折入 SHALLOW_FLOOR_FLUX_DRIVEN（已删除，量纲错误）
         // ★ 2026-10-16（goal-3355454e）：浅对流云顶是否动力学化（zCtEff，Lilly 1968）⟹ 会改结果 ⟹ 必须进指纹 ✓
-        h = h * 31 + (PrecipField.SHALLOW_FLOOR_ZI_LIMIT ? 1 : 0);
 
         // ★ 2026-10-16（goal-3355454e）：地板是否乘空气-海面季节因子 ⟹ 进指纹 ✓
-        h = h * 31 + (PrecipField.SHALLOW_FLOOR_ASF ? 1 : 0);
 
         // ★ 2026-10-16（goal-3355454e）：地板是否乘低层稳定度因子 ⟹ 进指纹 ✓
-        h = h * 31 + (PrecipField.SHALLOW_FLOOR_LTS ? 1 : 0);
-        if (PrecipField.SHALLOW_CONDENSATE) h = h * 31 + 0x7A139L;   // §655 浅对流凝结形式
         // §264/§267 的 ZONAL_SL_FROM_TABLE / COL_WATER_FROM_TABLE 已删（2026-11-22 去地球表），
         // 两位指纹永久空出；地球月表臂不再存在。
         // §268：涡动闭合补成完整通量散度。改了结果 ⇒ 必须进指纹（D58）。
@@ -792,9 +784,6 @@ public final class SimClimate {
         // 为什么必须有这一位：打开后解出来的 SST' 真的变了，而 OceanField 自己的
         // configStamp 只清它自己的 ANOM/SPAN/BAND 缓存，**清不掉 SimClimate 的瓦片**
         // ⇒ 瓦片会拿旧 SST' 继续算（这正是 D58 抓到的那个缺陷的形状）。
-        if (OceanField.PHASE_SEASONAL) {
-            h = h * 31 + 0x7A11DL;
-        }
         // §444 水汽源：按条件折入 ⇒ 关闭时指纹与历史完全一致。
         if (PrecipField.Q_FROM_SOURCE) {
             h = h * 31 + 0x7A11CL;

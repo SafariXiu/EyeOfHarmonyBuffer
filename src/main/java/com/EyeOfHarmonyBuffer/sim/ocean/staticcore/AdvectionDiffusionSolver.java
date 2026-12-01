@@ -1194,8 +1194,9 @@ public final class AdvectionDiffusionSolver {
                     double zb = zc + 0.5 * g.dz[kb];
                     double delta = Math.max(0.5 * g.dz[kb], zb - h);
                     double tb = st.t[st.idx(i, j, kb)];
-                    // 混合层底的扩散通量用【深层】扩散率（层下就是 KV_DEEP 的 regime）。
-                    double qEff = q - RHO0 * CP_SEA * KV_DEEP * (ts - tb) / delta;
+                    // 2026-12-01（用户裁决：删 qEff、不留开关）：深层扩散已在内部算子做，
+                    // 这里再减一次就是重复扣（2026-11-30 诊断的结论）；表面更新直接用 q。
+                    double qEff = q;
                     double dtS = Math.min(dt, 0.5 * h * delta / KV_DEEP);
                     // ★ 2026-11-09（阶段 3 / A2）/ ★ 2026-11-17（F1 修正）：表面通量加到【顶层格】，再由混合层平均。
                     //   capH = ρc_p·h 是**混合层**的热容面密度（隐式因子 denom 必须用它）；

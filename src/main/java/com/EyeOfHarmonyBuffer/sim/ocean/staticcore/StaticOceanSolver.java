@@ -683,9 +683,8 @@ public final class StaticOceanSolver {
                     sBudget = sR.residual;
                     // ★ 2026-11-18（S4）：密度水沿坡下沉（Campin & Goosse 1999）。
                     //   必须在 T/S 都更新之后、且用当季时长；ON=false 时这段是零副作用。
-                    if (DenseOverflow.ON) {
-                        DenseOverflow.apply(grid, st, AdvectionDiffusionSolver.SEASON_SECONDS);
-                    }
+                    // 2026-12-01（用户裁决：不再做 A/B）：溢流是唯一路径。
+                    DenseOverflow.apply(grid, st, AdvectionDiffusionSolver.SEASON_SECONDS);
                     if (DEBUG_FINITE) { String b = firstNonFinite(grid, st); if (b != null) System.out.println("NONFINITE_STAGE S yr=" + yr + " si=" + si + " " + b); }
                     // ★ 2026-11-03（stage 3 步序）：盐度改变了 S ⟹ 表层 Tf 变了，重钳。
                     if (AdvectionDiffusionSolver.FREEZE_SURFACE_ON) {

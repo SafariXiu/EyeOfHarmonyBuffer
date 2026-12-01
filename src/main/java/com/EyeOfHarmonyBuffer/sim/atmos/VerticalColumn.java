@@ -145,6 +145,10 @@ public final class VerticalColumn {
      * （`NAWBCM3`：T_mean=274.3 K）。**这是把假设换成测量**（A0-⑤），不是调参。
      */
     public static boolean W_REF_FROM_WORLD = true;
+    /** ★ 2026-11-30（诊断臂）：把 W_REF 钉回设计值 {@link #W_REF_DESIGN}（默认关）。 */
+    public static boolean W_REF_FORCE_DESIGN = false;
+    /** 设计值：参考柱水汽量 [kg/m²]（物理量级，见 {@link #W_REF} 的 javadoc）。 */
+    public static final double W_REF_DESIGN = 50.0;
 
     /**
      * 按【本世界】重算 `W_REF`：19 纬（2.5…87.5，每 5°）× 4 季的 `PrecipField.columnWater`
@@ -301,7 +305,17 @@ public final class VerticalColumn {
     // ---- 云短波（研究臂；默认关） ----
     /** 云短波开关。默认 false；与 CLOUD_LW_ON 独立，便于 A/B。 */
     public static boolean CLOUD_SW_ON = false;
-    /** 云方案替换 ALPHA_ATM 时的晴空/气溶胶反射率；测试输入，出处待核对。 */
+    /**
+     * ★★★ 2026-11-29：**已废止，保留字段只为不破坏旧探针**（生产路径不再读它）。
+     *
+     * <p>为什么废止：`ALPHA_ATM = 0.21` 是**全天空平均**的大气反射，已经包含了云的贡献。
+     * 云被显式解析后，正确做法是让云的 rc **替换**掉大气项里属于它的那一份
+     * （即 `alphaAtm = ALPHA_ATM − rc`），从而**保持总行星反照率不变**（0.29，与 P1088 标定一致）。
+     *
+     * <p>实测三种写法：旧值 0.0 ⟹ 云净 +20.5 W/m²；取 0.06 ⟹ +14.3；
+     * 取 ALPHA_ATM − rc ⟹ +2.6。前两者都会把标定好的行星反照率改掉（云不再替换，而是叠加在旧口径上），
+     * 后者才守住「总反照率 = 0.29」这条已验证的事实。
+     */
     public static double CLOUD_ALPHA_CLEAR = 0.0;
     /** 云滴有效半径 [m] / 不对称因子；首版输入，出处待核对（Martin 1994 / Slingo 1989）。 */
     public double cloudReM = 10.0e-6, cloudAsym = 0.85;
@@ -435,7 +449,12 @@ public final class VerticalColumn {
         double rc = cloudSwR();
         boolean cloudSw = CLOUD_SW_ON && rc > 0.0;
         double alphaAtm = Radiation.ATM_REFLECT ? Radiation.ALPHA_ATM : 0.0;
-        if (cloudSw) alphaAtm = Math.max(0.0, Math.min(1.0, CLOUD_ALPHA_CLEAR));
+        // ★★★ 2026-11-29（口径修正）：`ALPHA_ATM = 0.21` 是**全天空平均**的大气反射（含云）。
+        //   云被显式解析后，大气这一项只该保留**晴空**部分（Rayleigh + 气溶胶 ≈ 0.06），
+        //   云按 rc 再叠加 —— 这样「云的总行星反照率随云量上升」才成立（云才净冷却，与地球一致）。
+        //   旧值 0.0 让云短波完全消失 ⟹ 云净加热 +20 W/m²（实测）；
+        //   「alphaAtm − rc」的守恒写法又让云短波中性 ⟹ 云仍净加热 +2.6。两者都不对。
+        if (cloudSw) alphaAtm = Math.max(0.0, Math.min(1.0, alphaAtm - rc));
         sDn[0] = S0 * mu * (1.0 - alphaAtm);
         for (int k = 0; k < N; k++) {
             double trSw = Math.exp(-(tauSwOf(P_EDG[k + 1]) - tauSwOf(P_EDG[k])));
@@ -514,7 +533,12 @@ public final class VerticalColumn {
         double rc = cloudSwR();
         boolean cloudSw = CLOUD_SW_ON && rc > 0.0;
         double alphaAtm = Radiation.ATM_REFLECT ? Radiation.ALPHA_ATM : 0.0;
-        if (cloudSw) alphaAtm = Math.max(0.0, Math.min(1.0, CLOUD_ALPHA_CLEAR));
+        // ★★★ 2026-11-29（口径修正）：`ALPHA_ATM = 0.21` 是**全天空平均**的大气反射（含云）。
+        //   云被显式解析后，大气这一项只该保留**晴空**部分（Rayleigh + 气溶胶 ≈ 0.06），
+        //   云按 rc 再叠加 —— 这样「云的总行星反照率随云量上升」才成立（云才净冷却，与地球一致）。
+        //   旧值 0.0 让云短波完全消失 ⟹ 云净加热 +20 W/m²（实测）；
+        //   「alphaAtm − rc」的守恒写法又让云短波中性 ⟹ 云仍净加热 +2.6。两者都不对。
+        if (cloudSw) alphaAtm = Math.max(0.0, Math.min(1.0, alphaAtm - rc));
         sDn[0] = S0 * mu * (1.0 - alphaAtm);
         // ★ 2026-11-14（1b 审计）：**不再除以 mu**。本柱的 cosZenith 是【日平均】insolation/S0，
         //   几何路径（1/mu）已经包含在日平均里；再除一次 mu 等于重复计算太阳高度角
@@ -618,6 +642,19 @@ public final class VerticalColumn {
         //     （288 K 浅对流 / 312 K 深对流）⇒ 给上层温度结构引入强 Ts 依赖 ⇒ 扭曲 ∂OLR/∂Ts。
         //   ⇒ 撤回，但【保留】另一处独立改动：对流顶 p_T 改用导出的 LNB（消掉猜的 200 K 常数）。
         return tRef;
+    }
+
+    /**
+     * ★★★ 2026-11-30（打断循环）：**用本柱自己的 T 廓线**算出的参考柱水汽（kg/m²）。
+     *
+     * <p>为什么必须这样：原来柱的湿度取自 `PrecipField.columnWater`，而它依赖 `zonalSlTemp`
+     * ⟹ **旧解析气候** ⟹ 新大气的水汽由旧气候给定（P3 一换气候就自相矛盾）。
+     * 改成由柱自己的 T + 模型自己的 RH 闭合（Betts & Miller）导出，才谈得上本世界自洽。
+     */
+    public double qRefColumnWater() {
+        double s = 0.0;
+        for (int k = 0; k < N; k++) s += MASS[k] * qRef(k);
+        return s;
     }
 
     /** Betts & Miller 湿度参考廓线：RH 在 (950,550,200) hPa 上取 (RH_B,RH_M,RH_T)。 */
@@ -787,6 +824,35 @@ public final class VerticalColumn {
         }
         tSfc = 0.5 * (lo + hi);
         lastSfcResid = sfcNet(tSfc);
+    }
+
+    /**
+     * ★★★ 2026-11-30：**给定柱水汽总量的 RCE**（「湿度由气候给」的正确做法）。
+     *
+     * <p>为什么需要：单柱 RCE 会把水汽降水掉（比气候干 2–5 倍）；而用单步 `step()` 推进又
+     * **不收敛** ⟹ 实测 `(asr−olr) − surfNet` 逐带差 50–335 W/m²（`lastToaResidual`）。
+     *
+     * <p>做法：每步 `step()` 之后把 `q` **按比例钉回** `cwvTarget`（不覆盖形状），
+     * 迭代到 `|dH/dt| < tol`。收敛时柱既满足收支闭合，又保有气候给的湿度总量。
+     *
+     * @return 实际用掉的子步数
+     */
+    public int solveAtmosphereFixedQ(double cwvTarget, double dt, double cosZenith, double tTopK,
+                                     double tol, int maxSteps) {
+        int used = 0;
+        for (; used < maxSteps; used++) {
+            step(dt, cosZenith, tTopK);
+            double W = cwv();
+            if (W > 1.0e-9 && cwvTarget > 0.0) {
+                double fac = cwvTarget / W;
+                for (int k = 0; k < N; k++) q[k] *= fac;
+                // ★★ 守恒：钉回水汽必须付潜热（按「从表层蒸发」记账），否则柱凭空得能。
+                //   实测不记账时 (asr−olr) − surfNet 逐带差 50–344 W/m²。
+                t[N - 1] -= Radiation.LV * (cwvTarget - W) / (MASS[N - 1] * Radiation.CP);
+            }
+            if (Math.abs(dHdtMeasured) < tol) { used++; break; }
+        }
+        return used;
     }
 
     /** 表面净通量 [W/m²]（含 qExtraWm2）——供时间步进/诊断用。 */

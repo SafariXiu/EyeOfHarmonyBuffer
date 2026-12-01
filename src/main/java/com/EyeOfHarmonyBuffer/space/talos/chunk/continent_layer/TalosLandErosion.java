@@ -677,18 +677,7 @@ public final class TalosLandErosion {
 
     /** 已废弃：旧常数幅度会撕裂窄河，保留仅为兼容。 */
     public static volatile double MEANDER_AMP_OLD = 20.0;
-    /**
-     * ★ 段内横向蜿蜒幅度【相对河宽】的比例（0 到 0.5）。
-     *
-     * <p>实测（[134]）：用常数幅度（旧 {@link #MEANDER_AMP} = 20 格）时，
-     * acc=3 的支流只有 1.7 格宽，一旦偏移为负就会让 <b>de 恒为正 ⟹ 河道消失</b>，
-     * 而偏移为正时又胀到 40 格。因为符号逐格翻转、鼓出逐段起伏，
-     * 河道每 1000 格就消失又出现一次 —— 正是用户报的现象。
-     *
-     * <p>改成比例后：河宽 1.7 格 ⟹ 偏移 ±0.4 格；河宽 60 格 ⟹ 偏移 ±15 格。
-     * <b>任何河宽下都不会消失，也不会胀。</b>
-     */
-    public static volatile double MEANDER_FRAC_UNUSED = 0.25;   // 已被 MEANDER_AMP 取代
+    // 2026-12-01 删除：MEANDER_FRAC_UNUSED（已被 MEANDER_AMP 取代，全仓零读取）
 
     // ==================== 河深 ====================
 

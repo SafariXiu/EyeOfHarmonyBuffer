@@ -267,9 +267,6 @@ public final class Atmosphere {
         // ★ 2026-11-20（用户裁决 D1）：**外生纬向平均风表不再进风场**（原 UZM_TABLE_ON 臂已删除）。
         //   本世界的纬向平均风必须由模型自己的气压场 / Hadley 环流给出；
         //   外生表只保留在 PrecipField 的 stormGate（850 hPa 纬向风）里，待 D1c 一并自算。
-        // ★ 2026-10-20（EDDY_WIND）：**故意不在这里加**。P442 测的是纬向平均 τx 的 curl 符号，
-        //   纬向均匀的涡动风会在其经向梯度处翻转 curl（60/65° 实测 FAIL）。
-        //   EDDY_WIND 只作用于【海洋强迫】（OceanForcing / 海洋 τx），不改大气风场 ⟹ 门中性。
         // §451：纬向平均【经向】风的等价项 —— 与 u_zm 平行地加进来（而不是让 pzRef 通过 Ekman 分母放大 14 倍）。
         if (PZREF_VZ_MODE >= 1) v += vZmAt(Math.toDegrees(latRad));
         double sp = Math.hypot(u, v);
@@ -359,6 +356,22 @@ public final class Atmosphere {
         double sp = Math.hypot(uv[0], uv[1]);
         double k = RHO_AIR * cd * sp;
         return new double[]{k * uv[0], k * uv[1]};
+    }
+
+    /**
+     * ★ 2026-12-01（用户裁决：不再 A/B，物理直接落地）：天气尺度涡动风的 10 m 风速 [m/s]。
+     *
+     * <p>只用于**海洋强迫**（`DiagnosticSeaSurfaceForcing` 的 chv 与 windStressX/Z），
+     * **不进** {@link #wind} 的大气风场 —— 与 2026-10-20 的设计一致（P442 的 τx curl 门不受影响）。
+     *
+     * <p>|lat| &lt; 15° 时热成风奇异，返回 0（该区间由 Held–Hou 支配）；非有限值也返回 0。
+     * 标定常数见 {@link ThermalWind#EDDY_SAT}（按中纬 τ≈0.1 Pa，不是可调参数）。
+     */
+    public static double eddyWindSpeed10m(double latRad, double theta) {
+        if (Math.abs(Math.toDegrees(latRad)) < 15.0) return 0.0;
+        double[] e = ThermalWind.eddyWind(latRad, theta);
+        double u10 = e[1];
+        return Double.isFinite(u10) && u10 > 0.0 ? u10 : 0.0;
     }
 
     public static double p2(double s) { return 0.5 * (3.0 * s * s - 1.0); }
@@ -1627,16 +1640,7 @@ public final class Atmosphere {
      */
     public static boolean PZREF_IN_V = true;
 
-    /**
-     * ★★★★★ **2026-10-20（用户裁决）：EDDY_WIND —— 天气尺度涡动风参数化。默认 false。**
-     *
-     * <p>⚠ 只作用于**海洋强迫**（{@link com.EyeOfHarmonyBuffer.sim.ocean.OceanForcing} 的 chv 与
-     * 海洋 τx），**不进** {@link #wind} 的大气风场：P442 测纬向平均 τx 的 curl 符号，
-     * 纬向均匀的涡动风会在 60/65° 翻转 curl（实测 ON 时 pass=8/fail=4）。
-     * <p>含**显式标定** {@link ThermalWind#EDDY_SAT}（按中纬 τ≈0.1 Pa 标定，非物理常数）。
-     * <p>进 {@code SimClimate.configStamp()}（按条件折入 ⟹ 默认关时指纹不变）。
-     */
-    public static boolean EDDY_WIND = false;   // ★ 2026-10-20 ON A/B: pass=8/fail=4 (P442 sign gate) ⟹ 回退默认关
+    // 2026-12-01 删除：EDDY_WIND（旧涡动风参数化已被 ThermalWind.u850 自算取代；全仓零读取）
 
     public static boolean COAST_WIND_ON = false;   // 裁决：继续修诊断，不用参数化（§52.2）
     /** 沿岸风速幅值（m/s），由观测的 0.09 Pa 反推。 */

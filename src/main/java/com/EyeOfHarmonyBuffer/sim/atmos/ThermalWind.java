@@ -133,6 +133,12 @@ public final class ThermalWind {
      *   u*    = sqrt([M_y]/(ρ_a C_D))       （Held & Hoskins 1985 拖曳平衡）
      *   τ     = ρ_a u*^2；u10 由 Charnock + 对数廓线
      * </pre>
+     *
+     * <p><b>★ 2026-12-01（用户裁决：不再 A/B，物理直接落地）</b>：已接入**海洋强迫**——
+     * `DiagnosticSeaSurfaceForcing` 的 chv 用 `Atmosphere.eddyWindSpeed10m` 加到风速上，
+     * `windStressX/Z` 用同一 |U_eff| 乘平均风方向；**不改大气风场**（P442 的 τx curl 门不受影响）。
+     * EDDY_SAT 按中纬 τ≈0.1 Pa 标定，不是可调参数。
+     *
      * @return {u_star, u10, tau, M_y}（m/s, m/s, Pa, Pa）
      */
     public static double[] eddyWind(double latRad, double theta) {
