@@ -14,13 +14,24 @@ public final class OceanConstants {
 
     /** 参考海水密度 kg/m^3（与 AdvectionDiffusionSolver.RHO0 同值）。 */
     public static final double RHO_REF = 1027.8;
-    /** 海水定压比热 J/(kg K)（与 AdvectionDiffusionSolver.CP_SEA 同值）。 */
+    /**
+     * 海水定压比热 J/(kg K)（与 AdvectionDiffusionSolver.CP_SEA 同值）。
+     * UNESCO 1983 多项式（S=35、T≈0 °C、p=0 附近 ≈3985；20 °C ≈3993）。
+     * 见 工作目录/长期/水与冰的比热-文献取值-2026-12-02.md。
+     */
     public static final double C_OCEAN = 3985.0;
     /** 混合层厚度 m。 */
     public static final double H_MIXED = 50.0;
 
     /** 冰的热传导率 W/m/K（Semtner 1976）。 */
     public static final double K_ICE = 2.0;
+    /**
+     * 纯冰的比热容 J/(kg K)。物理性质：0 °C 附近 ≈2.0–2.1e3，随温度下降（-30 °C ≈1.9e3）。
+     * 来源：Engineering Toolbox "Ice - Thermal Properties"；Petrenko & Whitworth, Physics of Ice。
+     * 注意：海冰=冰+卤水，有效比热更高；本模型未解析卤水焓 ⟹ 用纯冰值是已记录的简化。
+     * 2026-12-02 用户批准登记（A1-②：常数须有外部出处）。
+     */
+    public static final double C_ICE = 2.1e3;
     /** 冰密度 kg/m^3。 */
     public static final double RHO_ICE = 917.0;
     /** 熔化潜热 J/kg。 */

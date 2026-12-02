@@ -159,7 +159,10 @@ public final class AirSeaCoupling {
                     int i = indexX(g, x), j = indexZ(g, z);
                     if (!g.isWet(i, j)) return 0.0;
                     int js = j * g.nx + i;
-                    return relT[js] - Atmosphere.seaSurfaceTemp(refLatOf(g, j), 0.0);
+                    // 2026-12-02（P1-1）：距平必须相对【大气实际用的基温】oceanBaseK（EBM），
+                    // 而不是 seaSurfaceTemp（ZonalTables 地球表）——两者差 ~8 K，
+                    // 用错基 ⟹ 耦合环"收敛"了但大气仍比海洋冷 8 K。
+                    return relT[js] - Atmosphere.oceanBaseK(refLatOf(g, j));
                 }
                 @Override public double anomalyAt(int x, int z, double th) { return anomalyAt(x, z); }
             };

@@ -604,7 +604,8 @@ public final class AdvectionDiffusionSolver {
      * <p>打开后：`deficit = ρ·cp·h·(tf − tbar)/(ρ_ice·L)` 加进冰厚，再 `tbar = tf`
      * （全部用既有常数，无新参数）。
      */
-    public static boolean ML_FREEZE_CONSERVATIVE = false;
+    // 2026-12-02（A3-④，用户裁决）：守恒分支是唯一路径，开关已删除。
+    // 旧 false 分支（水被加热到冰点但不结冰）会凭空造 +42 W/m²，已删。
     /**
      * ★ 2026-11-18（第 11 轮）：**冰长大时，水必须失掉同额潜热**。
      *
@@ -616,7 +617,7 @@ public final class AdvectionDiffusionSolver {
      * 冰底导热也只出现在冰面能量平衡里，从未施加到水温。
      * 这条改动就是补那个"只进不出"。
      */
-    public static boolean ICE_GROWTH_COOLS_WATER = false;
+    // 2026-12-02（A3-④）：开关已删除；冰增长扣水潜热是无条件物理（见 :1660）。
     // ★★ 2026-11-28（标准物理重构，A3-④）：原来的两个开关
     //   `ICE_BASE_CONDUCTION_TO_WATER` 与 `ICE_SURFACE_MELT_ON` **已删除**。
     //   原因：它们是「修 bug 的回退位」——正确行为就是物理本身，不该留开关（A3-④）。
@@ -652,7 +653,7 @@ public final class AdvectionDiffusionSolver {
      * `solveWithFreezing` 在 `else if` 分支里根本不执行**；表面通量按季度一次性把表层冷下去，
      * 直到季末混合层才钳回冰点并"补冻"。
      */
-    public static boolean SURFACE_FREEZE_ON_COLD = false;
+    // 2026-12-02（A3-④）：开关已删除；冷侧过冷结冰是无条件物理（见 :1272）。
     /** 诊断：冷侧冻结累计冰厚 [m]。 */
     public static double LAST_SURF_FREEZE_M = 0.0;
     /**
@@ -1250,6 +1251,13 @@ public final class AdvectionDiffusionSolver {
                     // ★ 2026-11-17（F1 L1）：应交付热量；以及"相变前"的顶层温度（冰融格点不参与闭合）。
                     double expectJ = (Double.isFinite(denom) && denom > 0.1)
                             ? dtS * qEff / denom : dtS * qEff;
+                    if (QAPP_DIAG) {
+                        double ar = g.cellAreaM2(j);
+                        QAPP_SUM_J += expectJ * ar;
+                        QRAW_SUM_J += q * dtS * ar;
+                        QSW_SUM_J += qsw0 * dtS * ar;
+                        QSWTOP_SUM_J += qswLayer(qsw0, g.dz, 0) * dtS * ar;
+                    }
                     double t0fRaw = t0f;
                     // ★★ 2026-11-12（#2 残余的根因）：这一支**在 ML 冰步之后**又按净通量加热表层，
                     //   而它完全不看冰 —— 于是季末快照里出现「冰 1.6 m、表层 275.2 K」（NICEDYN 实测）。
@@ -1261,14 +1269,15 @@ public final class AdvectionDiffusionSolver {
                         // ★ 2026-11-19（冰缘不稳）：**冷侧对称**——表层被表面通量冷到冰点以下时，
                         //   超出部分必须结冰把潜热还回来，而不是留到季末再一次性钳制（那会造成
                         //   4–6 K 的过冷、冰厚在 0↔1.7 m 之间摆动）。上方 warm 侧已有对称实现。
-                        if (SURFACE_FREEZE_ON_COLD && hi > 1.0e-6 && t0f < tfHere) {
+                        if (hi > 1.0e-6 && t0f < tfHere) {   // A3-④：冷侧过冷必须结冰，无条件
                             double grow = RHO0 * CP_SEA * dzEff * (tfHere - t0f)
                                     / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
                             st.iceThickness[js] = hi + grow;
                             if (ICE_STATE_V2) {
-                                // A-1: 面积随体积连续增长（h >= H_FRAZIL_MIN 后才封顶）。
-                                st.iceFraction[js] = Math.max(st.iceFraction[js],
-                                        iceAreaFromVolume(st.iceThickness[js]));
+                                // A-1: area grows with the NEW volume only (CICE: ai0new = dV/hfrazilmin).
+                                // Thickening existing ice does not spread it.
+                                st.iceFraction[js] = Math.min(1.0, st.iceFraction[js]
+                                        + Math.max(0.0, grow) / H_FRAZIL_MIN);
                             }
                             LAST_SURF_FREEZE_M += grow;
                             t0f = tfHere;
@@ -1648,13 +1657,11 @@ public final class AdvectionDiffusionSolver {
                                 lastIceBaseSinkK += dSink * Math.max(0.05, g.cosLat(j));
                                 tbar -= dSink;
                             }
-                            if (ICE_GROWTH_COOLS_WATER) {
-                                double dH = st.iceThickness[js] - iceNow;   // >0 = 冰长大
-                                if (dH > 0.0) {
-                                    // 冰是水冻出来的 ⟹ 水里必须失掉同额潜热（否则潜热只进不出）
-                                    tbar -= dH * OceanConstants.RHO_ICE * OceanConstants.L_FUSION
-                                            / (RHO0 * CP_SEA * Math.max(g.dz[0], hNew));
-                                }
+                            double dH = st.iceThickness[js] - iceNow;   // >0 = 冰长大
+                            if (dH > 0.0) {
+                                // A3-④：冰是水冻出来的 ⟹ 水里必须失掉同额潜热（无条件）。
+                                tbar -= dH * OceanConstants.RHO_ICE * OceanConstants.L_FUSION
+                                        / (RHO0 * CP_SEA * Math.max(g.dz[0], hNew));
                             }
                             if (SUBCOOL_TRACE) {
                                 lastIceCells++;
@@ -1670,16 +1677,18 @@ public final class AdvectionDiffusionSolver {
                             }
                             lastMlTfK += (tf - tbar) * hNew * Math.max(0.05, g.cosLat(j));
                             lastMlTfN++;
-                            if (ML_FREEZE_CONSERVATIVE && tbar < tf) {
+                            if (tbar < tf) {
+                                // A3-④：过冷必须由结冰潜热支付；没有"免费加热"分支。
                                 // 过冷：冰必须长出来，潜热才付得起这次升温（与上方的 capM 融冰对称）
                                 double deficit = RHO0 * CP_SEA * hNew * (tf - tbar)
                                         / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
                                 st.iceThickness[js] += deficit;
                                 if (ICE_STATE_V2) {
-                                    st.iceFraction[js] = Math.max(st.iceFraction[js],
-                                            iceAreaFromVolume(st.iceThickness[js]));
+                                    st.iceFraction[js] = Math.min(1.0, st.iceFraction[js]
+                                            + Math.max(0.0, deficit) / H_FRAZIL_MIN);
                                 }
                             }
+                            if (QAPP_DIAG) QTF_SUM_J += RHO0 * CP_SEA * Math.max(1.0, hNew) * (tf - tbar) * g.cellAreaM2(j);
                             tbar = tf;
                         } else if (!PHASE2 && tbar < tf) {
                             // 无冰且过冷：开放水面通量形成初始冰；子步保证只核化薄冰。
@@ -1693,6 +1702,7 @@ public final class AdvectionDiffusionSolver {
                                 // A-1: 新冰面积 = V / H_FRAZIL_MIN（CICE 面积律）。
                                 st.iceFraction[js] = iceAreaFromVolume(dIce);
                             }
+                            if (QAPP_DIAG) QTF_SUM_J += RHO0 * CP_SEA * Math.max(1.0, hNew) * (tf - tbar) * g.cellAreaM2(j);
                             tbar = tf;
                         }
                     }
@@ -2578,6 +2588,13 @@ public final class AdvectionDiffusionSolver {
             System.getProperty("eoh.icebasal", "true"));
     /** 累计底部融化量（m，诊断）。 */
     public static double LAST_BASAL_MELT_M = 0.0;
+    /**
+     * 诊断（默认关）：表面步**实际交付**的热量积分（QAPP_SUM_J，J）与
+     * 原始有效通量积分（QRAW_SUM_J = q·dtS·area，J）。用于对 DSF 的 netHeatFlux 与
+     * 海洋实际吸热（FDIFF）之间的 ~12 W/m² 差。默认 false ⟹ 逐位不变。
+     */
+    public static boolean QAPP_DIAG = false;
+    public static double QAPP_SUM_J = 0.0, QRAW_SUM_J = 0.0, QSW_SUM_J = 0.0, QSWTOP_SUM_J = 0.0, QCOUP_SUM_J = 0.0, QTF_SUM_J = 0.0;
     /** 累计表面融冰量（m，诊断；#4 B；last* 前缀不进 A7 数值表）。 */
     public static double LAST_SURFACE_MELT_M = 0.0;
     public static boolean ICE_TRACE = false;
@@ -2981,6 +2998,7 @@ public final class AdvectionDiffusionSolver {
                 }
             }
             double qW = (1.0 - a) * qOpen - a * qCond;
+            if (QAPP_DIAG) QCOUP_SUM_J += qW * dtSub * g.cellAreaM2(j);
             addBandFlux(g, j, qW);
             addBandSw(g, j, f.shortwaveWm2(x, z, theta, T));
             addBandComp(g, j, f.surfaceFluxComponents(x, z, theta, T, a));
@@ -2997,7 +3015,7 @@ public final class AdvectionDiffusionSolver {
                 double dm = (tf - Tn) * capM / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
                 V += dm;
                 if (ICE_CAP_ON && V > OceanConstants.ICE_MAX) V = OceanConstants.ICE_MAX;
-                a = Math.max(a, iceAreaFromVolume(V));   // A-1: 连续增长
+                a = Math.min(1.0, a + dm / H_FRAZIL_MIN);   // A-1: 只按新增体积增长面积
                 lastCplFreezeM += dm;
                 T = tf;
             } else if (Tn > tf && V > 1.0e-9) {
