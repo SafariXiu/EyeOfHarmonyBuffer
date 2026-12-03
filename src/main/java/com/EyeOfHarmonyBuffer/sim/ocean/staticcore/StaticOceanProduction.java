@@ -159,8 +159,6 @@ public final class StaticOceanProduction {
         h = h * 31 + (StaticOceanSolver.PROGNOSTIC_S_ON ? 1 : 0);
         h = h * 31 + StaticOceanSolver.SEASONAL_N;
         h = h * 31 + StaticOceanSolver.SEASONAL_YEARS;
-        h = h * 31 + (StaticOceanSolver.FP_SOLVER_ON ? 1 : 0);
-        h = h * 31 + Double.doubleToLongBits(StaticOceanSolver.FP_RELAX);
         h = h * 31 + Double.doubleToLongBits(StaticOceanSolver.SEASONAL_CONV_K);
         // 2026-11-20（用户裁决）：自旋判据直接决定解到第几年 ⟹ 必须进缓存键。
         h = h * 31 + StaticOceanSolver.SEASONAL_CONV_MODE;

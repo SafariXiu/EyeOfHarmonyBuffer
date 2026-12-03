@@ -311,20 +311,6 @@ public final class StaticOceanSolver {
     /** ★ 2026-11-09：年际 max|dS|。 */
     public static double LAST_MAX_DS = 0.0;
 
-    /**
-     * ★ 2026-11-09（按用户裁决）：把外层年循环当成**不动点迭代**来解，而不是"跑很多年"。
-     *
-     * <p>为什么要这个：本类的外层是
-     * 稳态动量 -> 30 天示踪平流 -> 稳态动量 -> ...，本质是 Picard 迭代。
-     * 我们只需要一个**稳定解**（算一次、缓存、世界直接用），所以判据应该是
-     * "映射残差是否降到零"，而不是"跑了几年"。
-     *
-     * <p>FP_SOLVER_ON=true 时：每年把年平均 T/S 与上一年做**欠松弛**
-     * (1-lambda)*prev + lambda*mean，lambda 自适应；并打印/记录残差序列。
-     * 默认 false = 逐位不变。
-     */
-    public static boolean FP_SOLVER_ON = false;
-    public static double FP_RELAX = 0.5;
     public static double LAST_RESID_T = 0.0, LAST_RESID_S = 0.0;
     /** 最近一年的全球热含量相对变化（{@link #SEASONAL_CONV_MODE}=1 时用）。 */
     public static double LAST_CONV_REL = Double.NaN;
@@ -334,9 +320,6 @@ public final class StaticOceanSolver {
     /** Diagnostic annual-map hooks; null = production cold start. */
     public static OceanState INITIAL_STATE_OVERRIDE = null;
     public static OceanState LAST_STATE = null;
-    /** 每年残差序列（T），长度 = 实际跑的年数。 */
-    public static final java.util.ArrayList<Double> FP_RESID_T = new java.util.ArrayList<>();
-    public static final java.util.ArrayList<Double> FP_RESID_S = new java.util.ArrayList<>();
     /** 逐年年平均 T（气候平均门用；每项长度 n3）。 */
     public static final java.util.ArrayList<double[]> YEAR_T_MEAN = new java.util.ArrayList<>();
     /** Per-year trace of PrognosticT terms at PrognosticT.TRACE_Q (diagnostic). */
@@ -345,6 +328,52 @@ public final class StaticOceanSolver {
     public static final java.util.ArrayList<Double> YEAR_HEAT = new java.util.ArrayList<>();
     public static final java.util.ArrayList<Double> YEAR_SALT = new java.util.ArrayList<>();
     public static final java.util.ArrayList<Double> YEAR_ICE = new java.util.ArrayList<>();
+    /**
+     * ★ 2026-12-02（P0-7 D，诊断臂，默认关）：冰量账本。
+     *
+     * <p>生产路径的每一次 {@code solve} 都是**一年**一次（{@code AirSeaCoupling} 逐年调用），
+     * 而每次 solve 结束时会把状态写成年平均（{@link #SEASONAL_YEARS} 之外的收尾循环）。
+     * 那一步**不是物理通量**，所以冰的收支必须把「年内物理」与「年均写回」分开记：
+     * <pre>
+     *   physics = PRE - START     （这一年的物理过程净造冰/融冰）
+     *   reset   = MEAN - PRE      （年末把冰换成 4 季年平均时的增减）
+     * </pre>
+     * <p>口径与 {@link #YEAR_ICE} 相同：Σ h_ice·cos(lat)，湿格、j=1..ny-2。只读，不改任何物理量。
+     */
+    public static boolean DIAG_ICE_LEDGER = false;
+    /** 每次 solve 的年初冰量 [m]（cos 加权厚和）。 */
+    public static final java.util.ArrayList<Double> LEDGER_ICE_START = new java.util.ArrayList<>();
+    /** 每次 solve 的年末、年平均**之前**的冰量 [m]。 */
+    public static final java.util.ArrayList<Double> LEDGER_ICE_PRE = new java.util.ArrayList<>();
+    /** 每次 solve 的 4 季年平均冰量 [m]（= 写回状态的冰量）。 */
+    public static final java.util.ArrayList<Double> LEDGER_ICE_MEAN = new java.util.ArrayList<>();
+
+    /** 每次 solve 结束时的分项计数器快照（与 {@link AdvectionDiffusionSolver} 的 LAST_* 一一对应）。 */
+    public static final java.util.ArrayList<double[]> LEDGER_ICE_TERMS = new java.util.ArrayList<>();
+
+    /** 记一笔分项快照（只在 DIAG_ICE_LEDGER 打开时被调用）。 */
+    static void snapshotTerms() {
+        LEDGER_ICE_TERMS.add(new double[]{
+                AdvectionDiffusionSolver.LAST_SURF_FREEZE_M,
+                AdvectionDiffusionSolver.LAST_CONDUCTION_GROW_M,
+                AdvectionDiffusionSolver.LAST_DEFICIT_GROW_M,
+                AdvectionDiffusionSolver.LAST_NUCLEATION_M,
+                AdvectionDiffusionSolver.LAST_SNOW_ICE_KG / 917.0,
+                AdvectionDiffusionSolver.LAST_SURFACE_MELT_M,
+                AdvectionDiffusionSolver.LAST_BASAL_MELT_M,
+                AdvectionDiffusionSolver.LAST_CLAMP_MELT_M,
+                AdvectionDiffusionSolver.LAST_LATERAL_MELT_KG / 917.0
+        });
+    }
+
+    /** cos 加权冰厚和 [m]（与 {@link #YEAR_ICE} 同口径：湿格、j=1..ny-2）。 */
+    public static double iceTilde(OceanGrid grid, OceanState st) {
+        double s = 0.0;
+        for (int j = 1; j < grid.ny - 1; j++)
+            for (int i = 0; i < grid.nx; i++)
+                if (grid.isWet(i, j)) s += st.iceThickness[j * grid.nx + i] * Math.max(0.05, grid.cosLat(j));
+        return s;
+    }
     /** 逐年上层（z<2000 m）与深层（z>=2000 m）的热量（面积加权；深层慢漂诊断）。 */
     public static final java.util.ArrayList<Double> YEAR_HEAT_UP = new java.util.ArrayList<>();
     public static final java.util.ArrayList<Double> YEAR_HEAT_DEEP = new java.util.ArrayList<>();
@@ -572,8 +601,6 @@ public final class StaticOceanSolver {
         AdvectionDiffusionSolver.SEASON_SECONDS =
                 WorldContract.DAYS_PER_YEAR * 86400.0 / nseas;
         AdvectionDiffusionSolver.SUBSTEPS = AdvectionDiffusionSolver.substepsFor(nseas);
-        FP_RESID_T.clear();
-        FP_RESID_S.clear();
         YEAR_T_MEAN.clear();
         YEAR_TRACE.clear();
         YEAR_HEAT.clear();
@@ -614,6 +641,7 @@ public final class StaticOceanSolver {
         // ★ 2026-11-02（KT + 多年）：h 现在是卷吸方程的时间积分，深层通风是多年过程。
         // 单跑一年到不了气候平衡；按年循环，直到相邻两年的年平均 T 收敛。
         for (int yr = 0; yr < years; yr++) {
+            if (DIAG_ICE_LEDGER) LEDGER_ICE_START.add(iceTilde(grid, st));
             java.util.Arrays.fill(tSum, 0.0);
             java.util.Arrays.fill(sSum, 0.0);
             java.util.Arrays.fill(tMinYear, Double.POSITIVE_INFINITY);
@@ -779,6 +807,7 @@ public final class StaticOceanSolver {
                     }
             }
             // ★ 2026-11-23（年映射实验）：此刻 = 下一年的年初状态（4 个季节刚走完、年度平均之前）。
+            if (DIAG_ICE_LEDGER) LEDGER_ICE_PRE.add(iceTilde(grid, st));
             if (MAP_CAPTURE != null) {
                 OceanState snap = new OceanState(grid);
                 copyPrognostic(st, snap);
@@ -799,6 +828,13 @@ public final class StaticOceanSolver {
                         sMean[q] = sSum[q] / nseas;
                     }
                 }
+            if (DIAG_ICE_LEDGER) {
+                double mt = 0.0;
+                for (int j = 1; j < ny - 1; j++)
+                    for (int i = 0; i < nx; i++)
+                        if (grid.isWet(i, j)) mt += iceMean[j * nx + i] * Math.max(0.05, grid.cosLat(j));
+                LEDGER_ICE_MEAN.add(mt);
+            }
             if (yr > 0) {
                 double maxRel = 0.0;
                 int maxRelQ = -1;
@@ -930,49 +966,6 @@ public final class StaticOceanSolver {
             LAST_RESID_T = maxDT;
             LAST_RESID_S = maxDS;
             LAST_YEARS_RUN = yearsRun;
-            if (yr > 0) { FP_RESID_T.add(maxDT); FP_RESID_S.add(maxDS); }
-            if (FP_SOLVER_ON && yr > 0) {
-                // damped fixed-point update on the annual mean
-                for (int q = 0; q < n3; q++) {
-                    double oldT = st.t[q];
-                    st.t[q] = (1.0 - FP_RELAX) * prevT[q] + FP_RELAX * tMean[q];
-                    st.s[q] = (1.0 - FP_RELAX) * prevS[q] + FP_RELAX * sMean[q];
-                    if (DeepBudget.ON) {
-                        int kk = q / (nx * ny);
-                        int rr = q % (nx * ny);
-                        int jj = rr / nx;
-                        DeepBudget.add(DeepBudget.band(grid, jj), DeepBudget.T_FP, kk,
-                                (st.t[q] - oldT) * grid.dz[kk]
-                                        * Math.max(0.05, grid.cosLat(jj)));
-                    }
-                }
-                System.arraycopy(st.t, 0, tMean, 0, n3);
-                System.arraycopy(st.s, 0, sMean, 0, n3);
-                // FP: keep h/eta/ice on the same annual-mean clock as T/S.
-                // Without this, the next year starts with damped T/S but last-season h/ice.
-                for (int j = 0; j < ny; j++)
-                    for (int i = 0; i < nx; i++) {
-                        if (!grid.isWet(i, j)) continue;
-                        int js = j * nx + i;
-                        st.mixedLayerDepth[js] = hMean[js];
-                        st.eta[js] = etaMean[js];
-                        st.iceThickness[js] = iceMean[js];
-                        if (ROUTE_B_AREA_ON) {
-                            st.iceFraction[js] = Math.min(1.0, Math.max(0.0, iceAreaMean[js]));
-                        } else if (ICE_FRACTION_FROM_MEAN) {
-                            st.iceFraction[js] = Math.min(1.0, Math.max(0.0, iceMean[js])
-                                    / com.EyeOfHarmonyBuffer.sim.atmos.Radiation.H_ICE_REF);
-                        }
-                        // A-2: annual-mean writeback must keep the definition a>0 <=> h>0.
-                        if (st.iceThickness[js] <= 1.0e-9) { st.iceThickness[js] = 0.0; st.iceFraction[js] = 0.0; }
-                    }
-                // Annual-mean T/S/h must be re-diagnosed before the next year.
-                AdvectionDiffusionSolver.convectiveAdjust(grid, st);
-                // ★ 2026-11-23（CG 报告）：**实测否证了"阈值诊断是跳变源"的假设** ——
-                //   把这两处 diagnoseMixedLayer 注掉后，第 31/32 年那组 130/210 m 跳变**逐位不变**。
-                //   跳变来自**预报式 KT 混合层（hNew）本身**，不是诊断。此处恢复原调用。
-                AdvectionDiffusionSolver.diagnoseMixedLayer(grid, st);
-            }
             System.arraycopy(tMean, 0, prevT, 0, n3);
             System.arraycopy(sMean, 0, prevS, 0, n3);
             // ★★★★★ 2026-11-23（平衡解改造，A 路线）：**判据换成面积加权 RMS_T**。
@@ -1032,6 +1025,7 @@ public final class StaticOceanSolver {
         // ★ 2026-11-11：收尾先做一次对流调整，再重诊 h（保证报出的状态静力稳定）。
         AdvectionDiffusionSolver.convectiveAdjust(grid, st);
         AdvectionDiffusionSolver.diagnoseMixedLayer(grid, st);
+        if (DIAG_ICE_LEDGER) snapshotTerms();
         // 用年平均 T/S 重算流场：先清零斜压场，再把 u/v 重置为正压基态
         java.util.Arrays.fill(st.vBaroclinic, 0.0);
         java.util.Arrays.fill(st.w, 0.0);

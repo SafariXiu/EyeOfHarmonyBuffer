@@ -656,6 +656,11 @@ public final class AdvectionDiffusionSolver {
     // 2026-12-02（A3-④）：开关已删除；冷侧过冷结冰是无条件物理（见 :1272）。
     /** 诊断：冷侧冻结累计冰厚 [m]。 */
     public static double LAST_SURF_FREEZE_M = 0.0;
+    /** P0-7 D（2026-12-02，只读诊断）：冰收支里此前没有计数器的三项 [m, 逐格累加]。 */
+    public static double LAST_CONDUCTION_GROW_M = 0.0;
+    public static double LAST_CLAMP_MELT_M = 0.0;
+    public static double LAST_DEFICIT_GROW_M = 0.0;
+    public static double LAST_NUCLEATION_M = 0.0;
     /**
      * ★★★★★ <b>2026-11-20（P2）：水柱-冰能量闭合的耦合表面步。</b>默认 <b>false</b> ⟹ 逐位不变。
      *
@@ -1195,10 +1200,15 @@ public final class AdvectionDiffusionSolver {
                     int q0 = st.idx(i, j, 0), js = j * nx + i; if (phase2SurfaceStep(g, st, f, theta, i, j, js, Math.max(1.0, st.mixedLayerDepth[js]), SEASON_SECONDS)) continue; if (phase1SurfaceStep(g, st, f, theta, i, j, js, Math.max(1.0, st.mixedLayerDepth[js]), SEASON_SECONDS)) continue;
                     double h = Math.max(1.0, st.mixedLayerDepth[js]);
                     double ts = st.t[q0];
-                    double ice = st.iceFraction[js];
-                    double q = f.netHeatFluxWm2((int) Math.round(g.xOf(i)),
-                            (int) Math.round(g.zOf(j)), theta, ts, st.iceFraction[js]);
-                    double qsw0 = f.shortwaveWm2((int) Math.round(g.xOf(i)),
+                    double ice = Math.max(0.0, Math.min(1.0, st.iceFraction[js]));
+                    double open = 1.0 - ice;
+                    // ★★ 2026-12-02（P0-7，CICE/MITgcm 两面架构）：**海洋只与开阔水做 bulk 交换**。
+                    //   冰覆盖部分的热交换由冰内传导负责（iceSurfaceFlux → LAST_ICE_BASE_FLUX → dSink）。
+                    //   旧式把 (sst, 混合反照率) 的 bulk 通量加到【整个格子】⟹ 97% 冰覆盖、h=72 m 仍按裸水
+                    //   失热 −208 W/m²（REP_ICECELL 实测）。按 (1−a) 拆分后，冰下海洋只收传导通量。
+                    double q = open * f.netHeatFluxWm2((int) Math.round(g.xOf(i)),
+                            (int) Math.round(g.zOf(j)), theta, ts, 0.0);
+                    double qsw0 = open * f.shortwaveWm2((int) Math.round(g.xOf(i)),
                             (int) Math.round(g.zOf(j)), theta, ts);
                     q = q - qsw0 + qswLayer(qsw0, g.dz, 0);
                     addBandFlux(g, j, q);
@@ -1208,9 +1218,9 @@ public final class AdvectionDiffusionSolver {
                     addBandAir(g, j, f.airState((int) Math.round(g.xOf(i)),
                             (int) Math.round(g.zOf(j)), theta));
                     // 半隐式表面通量：Q(T+1)-Q(T) 给 dQ/dT，避免一季 Q*dt/(rho cp h) 过冲。
-                    double qT1 = f.netHeatFluxWm2((int) Math.round(g.xOf(i)),
-                            (int) Math.round(g.zOf(j)), theta, ts + 1.0, ice);
-                    double qsw1 = f.shortwaveWm2((int) Math.round(g.xOf(i)),
+                    double qT1 = open * f.netHeatFluxWm2((int) Math.round(g.xOf(i)),
+                            (int) Math.round(g.zOf(j)), theta, ts + 1.0, 0.0);
+                    double qsw1 = open * f.shortwaveWm2((int) Math.round(g.xOf(i)),
                             (int) Math.round(g.zOf(j)), theta, ts + 1.0);
                     double q1 = qT1 - qsw1 + qswLayer(qsw1, g.dz, 0);
                     double dQdT = q1 - q;
@@ -1609,11 +1619,14 @@ public final class AdvectionDiffusionSolver {
                             }
                             if (!Double.isFinite(dIce)) dIce = 0.0; if (PHASE2) dIce *= Math.max(0.0, Math.min(1.0, aice));
                             if (dIce < 0.0) LAST_SURFACE_MELT_M += -dIce;   // #4 B 诊断：表面/底部融化累计 [m]
+                            else LAST_CONDUCTION_GROW_M += dIce;             // P0-7 D：冰内导热增长 [m]
                             if (ib) {
                                 ibQatTf = qAtTf;
                                 if (dIce < 0.0) ibMelt += -dIce; else ibGrow += dIce;
                             }
-                            st.iceThickness[js] = Math.max(0.0, iceNow + dIce);
+                            double hBeforeClamp = iceNow + dIce;
+                            if (hBeforeClamp < 0.0) LAST_CLAMP_MELT_M += -hBeforeClamp;   // P0-7 D：被 0 钳掉的质量
+                            st.iceThickness[js] = Math.max(0.0, hBeforeClamp);
                             double tsABL = Double.isFinite(st.iceSurfaceTemp[js])
                                     ? st.iceSurfaceTemp[js]
                                     : (Double.isFinite(LAST_ICE_SURFACE_TEMP) ? LAST_ICE_SURFACE_TEMP : tf);
@@ -1683,6 +1696,7 @@ public final class AdvectionDiffusionSolver {
                                 double deficit = RHO0 * CP_SEA * hNew * (tf - tbar)
                                         / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
                                 st.iceThickness[js] += deficit;
+                                LAST_DEFICIT_GROW_M += deficit;   // P0-7 D：过冷结冰 [m]
                                 if (ICE_STATE_V2) {
                                     st.iceFraction[js] = Math.min(1.0, st.iceFraction[js]
                                             + Math.max(0.0, deficit) / H_FRAZIL_MIN);
@@ -1698,6 +1712,7 @@ public final class AdvectionDiffusionSolver {
                                     / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
                             if (!Double.isFinite(dIce)) dIce = 0.0;
                             st.iceThickness[js] = dIce;
+                            LAST_NUCLEATION_M += dIce;   // P0-7 D：开阔水面核化 [m]
                             if (ICE_STATE_V2) {
                                 // A-1: 新冰面积 = V / H_FRAZIL_MIN（CICE 面积律）。
                                 st.iceFraction[js] = iceAreaFromVolume(dIce);
