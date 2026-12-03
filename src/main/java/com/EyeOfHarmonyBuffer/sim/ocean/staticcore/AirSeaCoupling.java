@@ -86,7 +86,7 @@ public final class AirSeaCoupling {
         public int[] flipsIt;
     }
 
-    static int indexX(OceanGrid g, int x) {
+    public static int indexX(OceanGrid g, int x) {
         double xx = ((x % (long) OceanGrid.WIDTH_M) + OceanGrid.WIDTH_M) % OceanGrid.WIDTH_M;
         return Math.max(0, Math.min(g.nx - 1, (int) Math.floor(xx / g.dx)));
     }
@@ -95,7 +95,7 @@ public final class AirSeaCoupling {
      * 世界 z → 行号。★ 2026-11-04（A6 球面）：球面网格的 y 是【纬度轴】（0 = 北极、20,000 km = 南极），
      * 必须先把世界 z 还原成纬度再取行；否则高纬会错一整段（A1 同类坑）。
      */
-    static int indexZ(OceanGrid g, int z) {
+    public static int indexZ(OceanGrid g, int z) {
         if (g.sphere) {
             double latDeg = Math.toDegrees(WorldContract.latOf(z));
             int j = (int) Math.floor((90.0 - latDeg) / 180.0 * g.ny);
@@ -118,6 +118,48 @@ public final class AirSeaCoupling {
     public static Result run(int seed, int cell, SeaSurfaceForcing forcing,
                              double theta, int season, int advMaxIter, int iterations) {
         return run(OceanGrid.landV3(seed, cell, 0, 0), seed, forcing, theta, season, advMaxIter, iterations);
+    }
+
+    /** ★ 2026-12-03（C）：纬向平均年平 SST 表（干行用邻行插值填充）。 */
+    public static double[] zonalMeanSST(double[] t, OceanGrid g) {
+        double[] z = new double[g.ny];
+        for (int j = 0; j < g.ny; j++) {
+            double s = 0.0;
+            int n = 0;
+            for (int i = 0; i < g.nx; i++)
+                if (g.isWet(i, j)) { s += t[j * g.nx + i]; n++; }
+            z[j] = n > 0 ? s / n : Double.NaN;
+        }
+        for (int j = 0; j < g.ny; j++)
+            if (Double.isNaN(z[j])) {
+                int a = j - 1, b = j + 1;
+                while (a >= 0 && Double.isNaN(z[a])) a--;
+                while (b < g.ny && Double.isNaN(z[b])) b++;
+                if (a >= 0 && b < g.ny) z[j] = 0.5 * (z[a] + z[b]);
+                else if (a >= 0) z[j] = z[a];
+                else if (b < g.ny) z[j] = z[b];
+                else z[j] = 273.15;
+            }
+        return z;
+    }
+
+    /** 把纬向平均表包成 Atmosphere 的基线 provider（latRad → 线性插值；stamp 用 FNV-1a）。 */
+    public static Atmosphere.OceanBaseProvider baseProvider(final double[] z, final OceanGrid g) {
+        long st = 1469598103934665603L;
+        for (double v : z) { st ^= Double.doubleToLongBits(v); st *= 1099511628211L; }
+        final long stamp = st;
+        return new Atmosphere.OceanBaseProvider() {
+            @Override public double oceanBaseK(double latRad) {
+                double fj = (90.0 - Math.toDegrees(latRad)) / 180.0 * (g.ny - 1);
+                int j0 = (int) Math.floor(fj);
+                if (j0 < 0) j0 = 0;
+                if (j0 > g.ny - 2) j0 = Math.max(0, g.ny - 2);
+                int j1 = Math.min(g.ny - 1, j0 + 1);
+                double a = Math.max(0.0, Math.min(1.0, fj - j0));
+                return z[j0] * (1.0 - a) + z[j1] * a;
+            }
+            @Override public long stamp() { return stamp; }
+        };
     }
 
     /** ★ 2026-11-04（A6）：任意网格（球面/笛卡尔）上的同一个环。 */
@@ -143,6 +185,10 @@ public final class AirSeaCoupling {
                 relTs[js] = wet[js] ? cur.state.iceSurfaceTemp[js] : Double.NaN;
             }
 
+        // ★ 2026-12-03（C 全耦合）：第一次解（EBM 基线）→ 用它算纬向平均 SST，换成海洋基线。
+        //   之后每次迭代都用上一轮解更新（见循环末尾）。
+        Atmosphere.OCEAN_BASE_PROVIDER = baseProvider(zonalMeanSST(relT, g), g);
+
         final Result r = new Result();
         r.solution = cur;
         r.dSstMeanIt = new double[iterations];
@@ -162,7 +208,15 @@ public final class AirSeaCoupling {
                     // 2026-12-02（P1-1）：距平必须相对【大气实际用的基温】oceanBaseK（EBM），
                     // 而不是 seaSurfaceTemp（ZonalTables 地球表）——两者差 ~8 K，
                     // 用错基 ⟹ 耦合环"收敛"了但大气仍比海洋冷 8 K。
-                    return relT[js] - Atmosphere.oceanBaseK(refLatOf(g, j));
+                    //
+                    // ★★ 2026-12-03（P0-7 负反馈，CICE/Icepack 架构）：**大气在冰上看到的是 T_sfc**。
+                    //   旧式对所有湿格都返回 SST ⟹ 冰上大气看到 271.3 K 的"暖海面"，比冰面（250–270 K）暖
+                    //   ⟹ 融冰 ⟹ 反照率掉 ⟹ 暖支正反馈。按冰分数 a 混合：T_atm = (1−a)·SST + a·T_sfc。
+                    //   无新参数：a 与 T_sfc 都来自冰模型；T_sfc 缺失（无冰/未算）时退化回 SST。
+                    double aIce = Math.max(0.0, Math.min(1.0, fUsed[js]));
+                    double tSfc = Double.isFinite(relTs[js]) ? relTs[js] : relT[js];
+                    double tAtm = (1.0 - aIce) * relT[js] + aIce * tSfc;
+                    return tAtm - Atmosphere.oceanBaseK(refLatOf(g, j));
                 }
                 @Override public double anomalyAt(int x, int z, double th) { return anomalyAt(x, z); }
             };
@@ -230,9 +284,13 @@ public final class AirSeaCoupling {
                 }
             }
             cur = next;
+            // ★ 2026-12-03（C）：用本轮解更新气候基线（下一轮大气看到的是它）
+            Atmosphere.OCEAN_BASE_PROVIDER = baseProvider(zonalMeanSST(next.surfaceT, g), g);
         }
         Atmosphere.SST_PROVIDER = null;
         Atmosphere.ICE_PROVIDER = null;
+        // ★ 2026-12-03（C）：OCEAN_BASE_PROVIDER **故意保留**——世界在解缓存之后仍要读它；
+        //   由 StaticOceanProduction.invalidate() 负责清空。
         r.solution = cur;
         LAST = r;
         return r;

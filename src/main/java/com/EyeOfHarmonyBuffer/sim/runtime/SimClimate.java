@@ -596,6 +596,12 @@ public final class SimClimate {
         //   现状 false（五种子实测 N = +0.84…−10.46 W/m² 不闭合，已回退）；GH 落地后若重开，
         //   本行保证旧的瓦片缓存一定失效（A3-⑤ / A6「缓存键漏了输入」）。
         if (Atmosphere.CLIMATE_FROM_EBM) h = h * 31 + 0x7A171L;
+        // ★ 2026-12-03（C 全耦合）：气候基线换成【海洋解】⟹ 世界输出变 ⟹ 必须进指纹，
+        //   否则旧气候瓦片会全部命中（A3-⑤ / A6「缓存键漏了输入」）。
+        if (Atmosphere.OCEAN_BASE_PROVIDER != null) {
+            h = h * 31 + 0x0CEA5L;
+            h = h * 31 + Atmosphere.OCEAN_BASE_PROVIDER.stamp();
+        }
         // D79：季节项的形状（单一谐波 vs 观测年循环形状）。改了结果 ⇒ 必须进指纹。
         h = h * 31 + (Atmosphere.SEASON_SHAPE_FROM_OBS ? 1 : 0);
         // ★ 2026-10-16：**纬向口径**的季节形状观测开关（P296 的正路）⟹ 改了结果 ⟹ 进指纹 ✓

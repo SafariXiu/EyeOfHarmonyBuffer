@@ -295,6 +295,8 @@ public final class StaticOceanProduction {
         // ★ 2026-11-09（阶段 5 / C7）：SST_PROVIDER 也必须清，否则热启动≠冷启动，
         //   且旧 provider 会把上一份解带进新配置。
         Atmosphere.SST_PROVIDER = null;
+        // ★ 2026-12-03（C 全耦合）：气候基线 provider 也是派生缓存，换种子/配置必须清。
+        Atmosphere.OCEAN_BASE_PROVIDER = null;
         com.EyeOfHarmonyBuffer.sim.atmos.SoilMoisture.invalidate();
         com.EyeOfHarmonyBuffer.sim.atmos.StationaryWave.invalidate();
         com.EyeOfHarmonyBuffer.sim.atmos.Vegetation.invalidate();

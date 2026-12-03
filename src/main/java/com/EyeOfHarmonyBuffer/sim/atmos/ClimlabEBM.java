@@ -399,7 +399,9 @@ public final class ClimlabEBM {
             for (int si = 0; si < nseas; si++) {
                 double th = 2.0 * Math.PI * si / nseas;
                 wSum += PrecipField.columnWater(latRad, th);
-                double ts = Atmosphere.oceanBaseK(latRad);
+                // ★ 2026-12-03（C 全耦合）：EBM 内部必须用自己的解，不能走 Atmosphere.oceanBaseK，
+                //   否则耦合基线（海洋）会反过来喂 EBM ⟹ 自引用。
+                double ts = tOceanK(latRad);
                 double qa = PrecipField.RH_SEA * PrecipField.qSat(Atmosphere.surfaceTemp(0, z, seed, cell, th));
                 double[] uv = Atmosphere.windAt(0, z, seed, cell, th, gs);
                 double chv = Radiation.bulkCoeff(0.0, Math.hypot(uv[0], uv[1]));

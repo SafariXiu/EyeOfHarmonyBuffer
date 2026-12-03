@@ -531,7 +531,26 @@ public final class Atmosphere {
      * **回答不了「换一个陆地分布会怎样」**。把它拆成 {@code T_OCEAN} 与 {@code T_LAND} 两个
      * 独立事实之后，用本世界自己的 {@code kappa} 重新混合 —— 这才是能搬运的东西。
      */
+    /**
+     * ★ 2026-12-03（C 全耦合）：**海洋的**纬向平均年平 SST provider。
+     *
+     * <p>装上后 {@link #oceanBaseK} 返回海洋解的值 ⟹ 大气的气候基线（风/气压/湿度/OLR/地表）
+     * 整体换成海洋自己的状态；null 时逐位回到 EBM 路径。
+     * 由 {@code AirSeaCoupling} 在迭代中安装、由 {@code StaticOceanProduction} 在解缓存后保留。
+     */
+    public interface OceanBaseProvider {
+        double oceanBaseK(double latRad);
+        /** 进 configStamp 的标识（基线变了必须让气候瓦片失效）。 */
+        long stamp();
+    }
+
+    /** 耦合基线 provider；null = 非耦合（EBM 路径，逐位不变）。 */
+    public static volatile OceanBaseProvider OCEAN_BASE_PROVIDER = null;
+
     public static double oceanBaseK(double latRad) {
+        // ★ 2026-12-03（C 全耦合）：海洋解优先；null 时下面整条路径与旧版逐位相同。
+        OceanBaseProvider obp = OCEAN_BASE_PROVIDER;
+        if (obp != null) return obp.oceanBaseK(latRad);
         // 2026-11-15: production provider (default OFF => table/EBM path bit-identical).
         if (ZonalClimateProvider.ON && !ZonalClimateProvider.isSolving()) return ZonalClimateProvider.oceanAnnualK(latRad);
         // ★ §7344/§7345：climlab EBM 稳态解（内生）。默认关 ⇒ 逐位不变。
