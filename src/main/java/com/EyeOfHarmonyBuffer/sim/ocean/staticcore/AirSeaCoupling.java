@@ -16,22 +16,22 @@ import com.EyeOfHarmonyBuffer.sim.world.WorldContract;
  *      install providers from (relT, relF)
  *      solve ocean  → next
  *      measure dSST and ice-state flips
- *      relT = (1−α)·relT + α·next.T ;  relF = (1−α)·relF + α·next.F   (α = {@link #ALPHA})
+ *      relT = next.T ;  relF = next.F        （纯 Picard，无阻尼、无松弛参数）
  * </pre>
  *
  * <p><b>{@link #ICE_LAG_ON}</b>：冰态改用**上一轮**的值（滞后一格，不做阻尼）。
  * 这是"冰滞后"的一个**无参数**实现（只换状态时序、不引入时间尺度）；
  * 冰-反照率双稳态是否因此消失，由 {@code NCOUPLE} 实测判定。
  *
- * <p>α 是**数值阻尼**，不是物理常数；默认 0.5（与 NFIXPOINT2 相同）。
+ * <p>★ 2026-12-04（用户裁决「核心必须纯物理，禁止调参」）：原来的 α 阻尼与 T_atm 欠松弛
+ * （{@code ALPHA} / {@code TATM_DAMP}，均 = 0.5）**已从生产路径删除**。环是纯 Picard：
+ * 大气看到的就是上一轮的解，没有任何可调松弛系数；收敛靠外层 Newton，不靠阻尼。
  * 环本身不改任何方程，只决定"大气看到什么"。
  */
 public final class AirSeaCoupling {
     private AirSeaCoupling() {}
 
-    /** 数值阻尼系数（对耦合变量，不是物理参数）。 */
-    public static double ALPHA = 0.5;
-    /** true：大气读到的是【上一轮】的冰态（滞后一格）；false：读阻尼后的当前值。 */
+    /** true：大气读到的是【上一轮】的冰态（滞后一格）；false：读当前轮的冰态。 */
     public static boolean ICE_LAG_ON = false;
 
     /** 最近一次 {@link #run} 的结果（探针/门的入口）。 */
@@ -162,6 +162,84 @@ public final class AirSeaCoupling {
         };
     }
 
+    /** slab 大气的柱平衡 f(T_atm) = (ASR_planet - OLR) - surfaceNet（K/ W m-2 混合量纲，仅作求根）。 */
+    static double tatmF(double asrP, double asrS, double sst, double chv, double latDeg, double ta) {
+        double qa = com.EyeOfHarmonyBuffer.sim.atmos.PrecipField.RH_SEA
+                * com.EyeOfHarmonyBuffer.sim.atmos.PrecipField.qSat(ta);
+        double olr = com.EyeOfHarmonyBuffer.sim.atmos.ClimlabEBM.vcolOlr(ta, latDeg);
+        double sfc = com.EyeOfHarmonyBuffer.sim.atmos.Radiation.residual(sst, asrS, ta, qa, chv, 1.0, latDeg);
+        return (asrP - olr) - sfc;
+    }
+
+    /**
+     * ★ 2026-12-04（P1-2）：用 **FtorColumn**（逐纬大气柱温度锚 T_sa，含 (b2) 输送）构造 T_atm 场。
+     *
+     * <p>与旧版（逐格稳态柱平衡）的差别：T_atm 不再由局地 SST 单柱决定，而是由**纬向**收支
+     * （热带盈余 -> Hadley 质量流 + 胞外涡动）解出，因此不再被局地 SST 奴役。
+     * <p>★ 语义（2026-12-04 裁决，待裁决/435）：T_sa 是整根柱的温度锚（OLR 与下行长波都由它建的廓线给出），
+     * 不是"自由对流层温度"；海表温度只作地表边界。
+     * 返回 [season][n2]；干格保持 NaN。
+     */
+    public static double[][] buildTatmField(OceanGrid g, OceanSolution cur, SeaSurfaceForcing f) {
+        double[][] out = new double[4][g.nx * g.ny];
+        for (int s = 0; s < 4; s++) {
+            double theta = 2.0 * Math.PI * s / 4.0;
+            double dec = Atmosphere.subsolarLat(theta);
+            double[] ts = new double[g.ny], lat = new double[g.ny];
+            double[] alb = new double[g.ny], chv = new double[g.ny];
+            for (int j = 0; j < g.ny; j++) {
+                lat[j] = g.latAt(j);
+                double sum = 0.0;
+                int n = 0;
+                for (int i = 0; i < g.nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int js = j * g.nx + i;
+                    sum += (cur.surfaceTBySeason != null && cur.surfaceTBySeason[s] != null)
+                            ? cur.surfaceTBySeason[s][js] : cur.surfaceT[js];
+                    n++;
+                }
+                ts[j] = n > 0 ? sum / n : Atmosphere.oceanBaseK(lat[j]);
+                alb[j] = com.EyeOfHarmonyBuffer.sim.atmos.Radiation.ALB_SEA;
+                // ★ 2026-12-04（口径修复）：CHV 必须取**纬带平均**（全部湿格），不能只取 x=g.xOf(0) 一个点。
+                //   实测：单点采样会取到非典型风速 ⟹ 耦合映射不再收缩（Picard 卡 4 K、Newton 地板 1 K）；
+                //   改纬带平均后轨迹恢复（42→1.03 K，Broyden 到 7e-4）。
+                double sChv = 0.0; int nChv = 0;
+                int z = (int) Math.round(g.zOf(j));
+                for (int i = 0; i < g.nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    sChv += f.airState((int) Math.round(g.xOf(i)), z, theta)[2];
+                    nChv++;
+                }
+                chv[j] = nChv > 0 ? sChv / nChv : 0.0;
+            }
+            double[] tSa = com.EyeOfHarmonyBuffer.sim.atmos.FtorColumn.solve(ts, lat, chv, alb, dec);
+            for (int j = 0; j < g.ny; j++)
+                for (int i = 0; i < g.nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    out[s][j * g.nx + i] = tSa[j];
+                }
+        }
+        return out;
+    }
+
+    /** 把 T_atm 场包成 provider（按 θ 取最近的季）。 */
+    public static Atmosphere.TatmProvider tatmProvider(final double[][] field, final OceanGrid g) {
+        long st = 1469598103934665603L;
+        for (double[] row : field) for (double v : row) { st ^= Double.doubleToLongBits(v); st *= 1099511628211L; }
+        final long stamp = st;
+        return new Atmosphere.TatmProvider() {
+            @Override public double tAtm(int x, int z, double theta) {
+                int i = indexX(g, x), j = indexZ(g, z);
+                if (!g.isWet(i, j)) return Double.NaN;
+                double t = theta % (2.0 * Math.PI);
+                if (t < 0.0) t += 2.0 * Math.PI;
+                int s = (int) Math.round(t / (2.0 * Math.PI) * 4.0) % 4;
+                return field[s][j * g.nx + i];
+            }
+            @Override public long stamp() { return stamp; }
+        };
+    }
+
     /** ★ 2026-11-04（A6）：任意网格（球面/笛卡尔）上的同一个环。 */
     public static Result run(OceanGrid grid, int seed, SeaSurfaceForcing forcing,
                              double theta, int season, int advMaxIter, int iterations) {
@@ -234,6 +312,10 @@ public final class AirSeaCoupling {
                     return g.isWet(i, j) ? relTs[j * g.nx + i] : Double.NaN;
                 }
             };
+            // ★ 2026-12-03（Phase 1）：slab 大气——用当前解解出 T_atm 场并安装（替代 C 的 ta=SST）。
+            //   2026-12-04：删掉 TATM_DAMP 欠松弛，直接安装纯 Picard 的场。
+            double[][] tNew = buildTatmField(g, cur, forcing);
+            Atmosphere.TATM_PROVIDER = tatmProvider(tNew, g);
             // ★★ 2026-11-28（修 bug，A3-④ 直接改对）：**换 provider 之后必须清掉 forcing 的记忆化。**
             //   否则本轮 atmo() 命中的是上一轮缓存的大气 ⟹ 海气耦合名义 2 轮、实际开环。
             //   实测（5 年、同 seed）：不清 8.893 m；清 0.500 m（未耦合基线 8.236 m）。
@@ -275,12 +357,13 @@ public final class AirSeaCoupling {
                     relTs[js] = next.state.iceSurfaceTemp[js];
                 }
                 double fNew = Math.max(0.0, next.state.iceFraction[js]);
-                relT[js] = (1.0 - ALPHA) * relT[js] + ALPHA * next.surfaceT[js];
+                // 2026-12-04：纯 Picard（无 α）；relT 直接取本轮解。
+                relT[js] = next.surfaceT[js];
                 if (ICE_LAG_ON) {
                     // 真滞后一格：下一轮大气看到的是【本轮开始时那个解】的冰态（不追新、不阻尼）。
                     relF[js] = Math.max(0.0, cur.state.iceFraction[js]);
                 } else {
-                    relF[js] = (1.0 - ALPHA) * relF[js] + ALPHA * fNew;
+                    relF[js] = fNew;
                 }
             }
             cur = next;

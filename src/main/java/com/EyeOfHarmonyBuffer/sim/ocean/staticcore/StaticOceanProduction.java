@@ -38,7 +38,7 @@ public final class StaticOceanProduction {
 
     /**
      * ★ 2026-11-04（A4）：海气不动点。
-     * <p>true 时走 {@link AirSeaCoupling}：首解 → 装 provider → 重解 2 轮（阻尼 α）→ 用最终解装 provider。
+     * <p>true 时走 {@link AirSeaCoupling}：首解 → 装 provider → 重解 2 轮（**纯 Picard，无阻尼**）→ 用最终解装 provider。
      *
      * <p>★ <b>2026-11-04（A6，用户裁决方案 A）：默认翻为 true。</b>证据：
      * <ul>
@@ -56,8 +56,6 @@ public final class StaticOceanProduction {
     //   大气有热惯性、不能当瞬时从动件；外层不动点（滞后 Ta）是这个模型的正确表述。
     public static boolean COUPLING_ON = true;
     public static int COUPLING_ITERATIONS = 2;
-    /** 耦合阻尼（数值，不是物理常数）。 */
-    public static double COUPLING_ALPHA = 0.5;
 
     /**
      * ★ 2026-11-04（A6 收尾）：生产网格。
@@ -163,7 +161,6 @@ public final class StaticOceanProduction {
         // 2026-11-20（用户裁决）：自旋判据直接决定解到第几年 ⟹ 必须进缓存键。
         h = h * 31 + StaticOceanSolver.SEASONAL_CONV_MODE;
         h = h * 31 + Double.doubleToLongBits(StaticOceanSolver.SEASONAL_CONV_REL);
-        h = h * 31 + Double.doubleToLongBits(COUPLING_ALPHA);
         // ★ 2026-11-07：默认关时哈希值不变（N5：不只是不走分支，指纹也零变化）。
         if (AdvectionDiffusionSolver.EKMAN_UPWELL_ON) h = h * 31 + 1;
         // ★ 2026-11-07（R3 原型一之二）：热成风符号修正会改解，必须进缓存键。
@@ -297,6 +294,7 @@ public final class StaticOceanProduction {
         Atmosphere.SST_PROVIDER = null;
         // ★ 2026-12-03（C 全耦合）：气候基线 provider 也是派生缓存，换种子/配置必须清。
         Atmosphere.OCEAN_BASE_PROVIDER = null;
+        Atmosphere.TATM_PROVIDER = null;
         com.EyeOfHarmonyBuffer.sim.atmos.SoilMoisture.invalidate();
         com.EyeOfHarmonyBuffer.sim.atmos.StationaryWave.invalidate();
         com.EyeOfHarmonyBuffer.sim.atmos.Vegetation.invalidate();
@@ -363,7 +361,6 @@ public final class StaticOceanProduction {
                 f = raw;
             }
             if (COUPLING_ON) {
-                AirSeaCoupling.ALPHA = COUPLING_ALPHA;
                 AirSeaCoupling.Result cr = AirSeaCoupling.run(grid, worldSeed, f, 0.0, 0, 5000,
                         Math.max(1, COUPLING_ITERATIONS));
                 sol = cr.solution;

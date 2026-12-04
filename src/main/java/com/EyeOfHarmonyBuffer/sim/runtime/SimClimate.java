@@ -602,6 +602,11 @@ public final class SimClimate {
             h = h * 31 + 0x0CEA5L;
             h = h * 31 + Atmosphere.OCEAN_BASE_PROVIDER.stamp();
         }
+        // ★ 2026-12-03（Phase 1）：slab 大气温度场也改世界输出 ⟹ 进指纹。
+        if (Atmosphere.TATM_PROVIDER != null) {
+            h = h * 31 + 0x7A2B1L;
+            h = h * 31 + Atmosphere.TATM_PROVIDER.stamp();
+        }
         // D79：季节项的形状（单一谐波 vs 观测年循环形状）。改了结果 ⇒ 必须进指纹。
         h = h * 31 + (Atmosphere.SEASON_SHAPE_FROM_OBS ? 1 : 0);
         // ★ 2026-10-16：**纬向口径**的季节形状观测开关（P296 的正路）⟹ 改了结果 ⟹ 进指纹 ✓

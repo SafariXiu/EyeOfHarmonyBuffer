@@ -547,6 +547,21 @@ public final class Atmosphere {
     /** 耦合基线 provider；null = 非耦合（EBM 路径，逐位不变）。 */
     public static volatile OceanBaseProvider OCEAN_BASE_PROVIDER = null;
 
+    /**
+     * ★ 2026-12-03（Phase 1 / P1-2）：有自己能量收支的大气层温度 T_atm(x,z,theta)。
+     *
+     * <p>由耦合用当前海洋解逐格逐季解 `ASR_atm - OLR(T_atm,q) + SH + LH = 0` 得到；
+     * null 时 `atmo()` 走原路径（逐位不变）。它替代 C 的 `ta = SST`（后者把回复力归零）。
+     */
+    public interface TatmProvider {
+        double tAtm(int x, int z, double theta);
+        /** 进 configStamp 的标识。 */
+        long stamp();
+    }
+
+    /** slab 大气 provider；null = 原路径。 */
+    public static volatile TatmProvider TATM_PROVIDER = null;
+
     public static double oceanBaseK(double latRad) {
         // ★ 2026-12-03（C 全耦合）：海洋解优先；null 时下面整条路径与旧版逐位相同。
         OceanBaseProvider obp = OCEAN_BASE_PROVIDER;

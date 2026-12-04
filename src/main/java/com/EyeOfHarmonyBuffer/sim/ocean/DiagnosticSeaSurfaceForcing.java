@@ -103,6 +103,13 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
                 ta += fi * (ts - ta);
             }
         }
+        // ★ 2026-12-03（Phase 1 / P1-2）：slab 大气——用有自己能量收支的 T_atm 替代诊断 ta。
+        //   null 时逐位不变；NaN（干格/无根）时回落到诊断 ta。
+        Atmosphere.TatmProvider tp = Atmosphere.TATM_PROVIDER;
+        if (tp != null) {
+            double tAtm = tp.tAtm(x, z, theta);
+            if (Double.isFinite(tAtm)) ta = tAtm;
+        }
         double qa = PrecipField.RH_SEA * PrecipField.qSat(ta);
         double[] uv = Atmosphere.windAt(x, z, seed, cell, theta, gradStep);
         double u = uv[0], v = uv[1];

@@ -307,6 +307,11 @@ public final class StaticOceanSolver {
     public static int LAST_MAX_DT_Q = -1;
     /** 最近一年的逐格 |ΔT|（年际残差；诊断用）。 */
     public static double[] LAST_RESID = new double[0];
+    /**
+     * ★ 2026-12-04（Newton 前置）：**有符号**的年际 ΔT（K/年，与 {@link #LAST_RESID} 同一遍填充）。
+     * LAST_RESID 取绝对值（供 |ΔT| 判据），这里保留符号，供柱热存储倾向 / 海洋侧残差用。
+     */
+    public static double[] LAST_RESID_SIGNED = new double[0];
     public static int LAST_YEARS_RUN = 0;
     /** ★ 2026-11-09：年际 max|dS|。 */
     public static double LAST_MAX_DS = 0.0;
@@ -320,6 +325,53 @@ public final class StaticOceanSolver {
     /** Diagnostic annual-map hooks; null = production cold start. */
     public static OceanState INITIAL_STATE_OVERRIDE = null;
     public static OceanState LAST_STATE = null;
+
+    /**
+     * ★ 2026-12-04（Newton 前置，只读）：**年平柱热存储倾向** [W/m²]（正 = 海洋增暖）。
+     *
+     * <pre>  dH/dt(i,j) = rho * cp * sum_k dz_k * dT_k / yearSeconds </pre>
+     *
+     * <p>与 {@link #LAST_RESID_SIGNED} 同源（最近一次 solve 的年际 ΔT）。稳态时它为 0；
+     * Newton 的海洋侧残差就是它（或它的面积平均）。干格返回 NaN。
+     * 不引入任何新常数（rho、cp、dz 都来自既有的 {@link AdvectionDiffusionSolver} / {@link OceanGrid}）。
+     */
+    /**
+     * ★ 2026-12-04（Newton 残差修正）：**表层**（k=0）热存储倾向 [W/m²]，正 = 表层增暖。
+     *
+     * <p>为什么不用整柱：整柱 `dH/dt` 含深层调整，SST 控制不了它（实测 Newton 为此推 8 K）。
+     * 表层收支 `Q + div_surf = dH_surf/dt` 才以 SST 为控制量。仍无新常数（dz[0]、rho、cp 均既有）。
+     */
+    public static double[] topLayerHeatTendencyWm2(OceanGrid g, OceanState st, double yearSeconds) {
+        double[] out = new double[g.nx * g.ny];
+        if (LAST_RESID_SIGNED.length < g.nx * g.ny * g.nz || yearSeconds <= 0.0) {
+            java.util.Arrays.fill(out, Double.NaN);
+            return out;
+        }
+        double rhoCp = AdvectionDiffusionSolver.RHO0 * AdvectionDiffusionSolver.CP_SEA;
+        for (int j = 0; j < g.ny; j++)
+            for (int i = 0; i < g.nx; i++)
+                out[j * g.nx + i] = g.isWet(i, j)
+                        ? rhoCp * g.dz[0] * LAST_RESID_SIGNED[st.idx(i, j, 0)] / yearSeconds
+                        : Double.NaN;
+        return out;
+    }
+
+    public static double[] columnHeatTendencyWm2(OceanGrid g, OceanState st, double yearSeconds) {
+        double[] out = new double[g.nx * g.ny];
+        if (LAST_RESID_SIGNED.length < g.nx * g.ny * g.nz || yearSeconds <= 0.0) {
+            java.util.Arrays.fill(out, Double.NaN);
+            return out;
+        }
+        double rhoCp = AdvectionDiffusionSolver.RHO0 * AdvectionDiffusionSolver.CP_SEA;
+        for (int j = 0; j < g.ny; j++)
+            for (int i = 0; i < g.nx; i++) {
+                if (!g.isWet(i, j)) { out[j * g.nx + i] = Double.NaN; continue; }
+                double s = 0.0;
+                for (int k = 0; k < g.nz; k++) s += g.dz[k] * LAST_RESID_SIGNED[st.idx(i, j, k)];
+                out[j * g.nx + i] = rhoCp * s / yearSeconds;
+            }
+        return out;
+    }
     /** 逐年年平均 T（气候平均门用；每项长度 n3）。 */
     public static final java.util.ArrayList<double[]> YEAR_T_MEAN = new java.util.ArrayList<>();
     /** Per-year trace of PrognosticT terms at PrognosticT.TRACE_Q (diagnostic). */
@@ -880,6 +932,7 @@ public final class StaticOceanSolver {
             if (yr > 0) {
                 double[] dts = new double[n3];
                 LAST_RESID = new double[n3];
+                LAST_RESID_SIGNED = new double[n3];
                 int m = 0;
                 for (int j = 1; j < ny - 1; j++)
                     for (int i = 0; i < nx; i++) {
@@ -889,6 +942,7 @@ public final class StaticOceanSolver {
                             double dT = Math.abs(tMean[q] - prevT[q]);
                             dts[m++] = dT;
                             LAST_RESID[q] = dT;
+                            LAST_RESID_SIGNED[q] = tMean[q] - prevT[q];
                             if (dT > maxDT) { maxDT = dT; LAST_MAX_DT_Q = q; }
                             maxDS = Math.max(maxDS, Math.abs(sMean[q] - prevS[q]));
                         }

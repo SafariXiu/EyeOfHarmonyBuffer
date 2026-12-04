@@ -14,6 +14,9 @@ public final class SteadyNewtonKrylov {
     private SteadyNewtonKrylov() {}
 
     /** Annual map: returns M(x). It must not mutate x. */
+    /** 线搜索最多回溯次数（数值控制，不是物理参数；通用默认 20）。 */
+    public static int MAX_BACKTRACK = 20;
+
     public interface AnnualMap {
         double[] apply(double[] x);
     }
@@ -49,7 +52,7 @@ public final class SteadyNewtonKrylov {
             double[] candidate = null;
             double[] fc = null;
             double fcn = Double.POSITIVE_INFINITY;
-            for (int ls = 0; ls < 20; ls++) {
+            for (int ls = 0; ls < MAX_BACKTRACK; ls++) {
                 candidate = axpy(x, step, dx);
                 fc = residual(map, candidate);
                 fcn = norm2(fc);
