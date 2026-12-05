@@ -27,39 +27,55 @@ public final class AnnualNewton {
         OceanState st = new OceanState(g);
         AnnualMap.unpack(x, st);
 
-        double[] lat = new double[ny], chv = new double[ny], alb = new double[ny], sst = new double[ny];
+        double[] lat = new double[ny], sst = new double[ny];
+        double[] tsC = new double[nx * ny], albC = new double[nx * ny];
+        boolean[] wetC = new boolean[nx * ny];
         // 1) 先清两个 provider，再算 CHV（与调用历史无关；实测这是确定性的前提）
         Atmosphere.OCEAN_BASE_PROVIDER = null;
         Atmosphere.TATM_PROVIDER = null;
         // ★ 生产同款：先建世界辐射状态（云剖面/世界反照率/K_M），否则 OLR 用的是"未建状态"
         com.EyeOfHarmonyBuffer.sim.atmos.ClimlabEBM.buildSelfRadiationState();
+        // ★ 2026-12-05（A 方案）：逐格 chv + 含冰反照率 —— 与海表强迫同一口径（旧版用纬向 chv + ALB_SEA，
+        //   代入实际状态后柱净不为零 ⟹ ATM=+18.9/-5.7/-30.8，见 工作目录/中期/能量账-修账-2026-12-05.md）。
         for (int j = 0; j < ny; j++) {
             lat[j] = g.latAt(j);
-            alb[j] = Radiation.ALB_SEA;
-            double s = 0.0; int n = 0;
             int zz = (int) Math.round(g.zOf(j));
+            double hi = Radiation.iceThicknessM(lat[j]);
+            double s = 0.0;
+            int n = 0;
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
-                s += st.t[st.idx(i, j, 0)];
+                int js = j * nx + i;
+                wetC[js] = true;
+                tsC[js] = st.t[st.idx(i, j, 0)];
+                double aIce = Radiation.seaIceAlbedo(lat[j], tsC[js], hi);
+                albC[js] = Radiation.ALB_SEA + st.iceFraction[js] * (aIce - Radiation.ALB_SEA);
+                s += tsC[js];
                 n++;
             }
             sst[j] = n > 0 ? s / n : Atmosphere.oceanBaseK(lat[j]);
-            double w = 0.0; int m = 0;
-            for (int i = 0; i < nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                w += f.airState((int) Math.round(g.xOf(i)), zz, 0.0)[2];
-                m++;
-            }
-            chv[j] = m > 0 ? w / m : 0.0;
         }
 
-        // 2) 装大气（基温 = x 的纬向 SST；T_atm = FtorColumn）
+        // 2) 装大气（基温 = x 的纬向 SST；T_atm = 逐格表面通量的纬向柱解，**逐季**）
+        //    ★ 2026-12-05：旧版只解一次 dec=0 再复制到四季，与逐季的太阳赤纬/风不一致 ⟹ 季账不闭合。
         Atmosphere.OCEAN_BASE_PROVIDER = AirSeaCoupling.baseProvider(sst.clone(), g);
-        double[] tsa = FtorColumn.solve(sst, lat, chv, alb, 0.0);
         double[][] field = new double[4][nx * ny];
-        for (int j = 0; j < ny; j++)
-            for (int i = 0; i < nx; i++)
-                if (g.isWet(i, j)) for (int s = 0; s < 4; s++) field[s][j * nx + i] = tsa[j];
+        double[] chvS = new double[nx * ny];
+        for (int s = 0; s < 4; s++) {
+            double theta = 2.0 * Math.PI * s / 4.0;
+            double dec = Atmosphere.subsolarLat(theta);
+            for (int j = 0; j < ny; j++) {
+                int zz = (int) Math.round(g.zOf(j));
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    chvS[j * nx + i] = f.airState((int) Math.round(g.xOf(i)), zz, theta)[2];
+                }
+            }
+            double[] tsa = FtorColumn.solveCellMean(tsC, chvS, albC, wetC, nx, ny, lat, dec);
+            for (int j = 0; j < ny; j++)
+                for (int i = 0; i < nx; i++)
+                    if (g.isWet(i, j)) field[s][j * nx + i] = tsa[j];
+        }
         Atmosphere.TATM_PROVIDER = AirSeaCoupling.tatmProvider(field, g);
         f.clearMemo();
 

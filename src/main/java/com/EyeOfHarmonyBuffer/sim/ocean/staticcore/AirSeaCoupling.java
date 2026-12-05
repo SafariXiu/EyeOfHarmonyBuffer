@@ -182,41 +182,41 @@ public final class AirSeaCoupling {
      */
     public static double[][] buildTatmField(OceanGrid g, OceanSolution cur, SeaSurfaceForcing f) {
         double[][] out = new double[4][g.nx * g.ny];
+        int nx = g.nx, ny = g.ny;
+        double[] lat = new double[ny];
+        for (int j = 0; j < ny; j++) lat[j] = g.latAt(j);
+        // ★ 2026-12-05（A 方案，用户裁决）：柱解改用【逐格 chv + 含冰反照率】——与海表强迫同一口径。
+        //   旧版用「纬向平均 chv + ALB_SEA」解 T_sa，代入实际状态后柱净不为零（ATM = +18.9/-5.7/-30.8 W/m²）。
+        double[] tsC = new double[nx * ny], chvC = new double[nx * ny], albC = new double[nx * ny];
+        boolean[] wetC = new boolean[nx * ny];
+        for (int j = 0; j < ny; j++)
+            for (int i = 0; i < nx; i++) if (g.isWet(i, j)) wetC[j * nx + i] = true;
+        double[] hiLat = new double[ny];
+        for (int j = 0; j < ny; j++) hiLat[j] = com.EyeOfHarmonyBuffer.sim.atmos.Radiation.iceThicknessM(lat[j]);
         for (int s = 0; s < 4; s++) {
             double theta = 2.0 * Math.PI * s / 4.0;
             double dec = Atmosphere.subsolarLat(theta);
-            double[] ts = new double[g.ny], lat = new double[g.ny];
-            double[] alb = new double[g.ny], chv = new double[g.ny];
-            for (int j = 0; j < g.ny; j++) {
-                lat[j] = g.latAt(j);
-                double sum = 0.0;
-                int n = 0;
-                for (int i = 0; i < g.nx; i++) {
-                    if (!g.isWet(i, j)) continue;
-                    int js = j * g.nx + i;
-                    sum += (cur.surfaceTBySeason != null && cur.surfaceTBySeason[s] != null)
-                            ? cur.surfaceTBySeason[s][js] : cur.surfaceT[js];
-                    n++;
-                }
-                ts[j] = n > 0 ? sum / n : Atmosphere.oceanBaseK(lat[j]);
-                alb[j] = com.EyeOfHarmonyBuffer.sim.atmos.Radiation.ALB_SEA;
-                // ★ 2026-12-04（口径修复）：CHV 必须取**纬带平均**（全部湿格），不能只取 x=g.xOf(0) 一个点。
-                //   实测：单点采样会取到非典型风速 ⟹ 耦合映射不再收缩（Picard 卡 4 K、Newton 地板 1 K）；
-                //   改纬带平均后轨迹恢复（42→1.03 K，Broyden 到 7e-4）。
-                double sChv = 0.0; int nChv = 0;
+            for (int j = 0; j < ny; j++) {
                 int z = (int) Math.round(g.zOf(j));
-                for (int i = 0; i < g.nx; i++) {
+                for (int i = 0; i < nx; i++) {
                     if (!g.isWet(i, j)) continue;
-                    sChv += f.airState((int) Math.round(g.xOf(i)), z, theta)[2];
-                    nChv++;
+                    int js = j * nx + i;
+                    double ts = (cur.surfaceTBySeason != null && cur.surfaceTBySeason[s] != null)
+                            ? cur.surfaceTBySeason[s][js] : cur.surfaceT[js];
+                    tsC[js] = ts;
+                    chvC[js] = f.airState((int) Math.round(g.xOf(i)), z, theta)[2];
+                    double fi = cur.state.iceFraction[js];
+                    double aIce = com.EyeOfHarmonyBuffer.sim.atmos.Radiation.seaIceAlbedo(lat[j], ts, hiLat[j]);
+                    albC[js] = com.EyeOfHarmonyBuffer.sim.atmos.Radiation.ALB_SEA
+                            + fi * (aIce - com.EyeOfHarmonyBuffer.sim.atmos.Radiation.ALB_SEA);
                 }
-                chv[j] = nChv > 0 ? sChv / nChv : 0.0;
             }
-            double[] tSa = com.EyeOfHarmonyBuffer.sim.atmos.FtorColumn.solve(ts, lat, chv, alb, dec);
-            for (int j = 0; j < g.ny; j++)
-                for (int i = 0; i < g.nx; i++) {
+            double[] tSa = com.EyeOfHarmonyBuffer.sim.atmos.FtorColumn.solveCellMean(
+                    tsC, chvC, albC, wetC, nx, ny, lat, dec);
+            for (int j = 0; j < ny; j++)
+                for (int i = 0; i < nx; i++) {
                     if (!g.isWet(i, j)) continue;
-                    out[s][j * g.nx + i] = tSa[j];
+                    out[s][j * nx + i] = tSa[j];
                 }
         }
         return out;
