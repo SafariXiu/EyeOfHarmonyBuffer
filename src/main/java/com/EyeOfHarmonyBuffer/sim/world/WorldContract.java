@@ -270,6 +270,24 @@ public final class WorldContract {
         return latDeg >= 0 ? (int) Math.round(b) : (int) Math.round(2.0 * MAX_D + b);
     }
 
+    /**
+     * ★ 2026-12-07（焊缝检验 W1z，**探针专用**）：与 {@link #zOfLat(double)} **互补的另一支**。
+     * <p>纬度在世界 Z 上出现两次（一周期 = 4·MAX_D，地形**不**随纬度重复）：
+     * {@code zOfLat} 取 [0,MAX_D]（北）/ [2MAX_D,3MAX_D]（南）；
+     * 本函数取 [MAX_D,2MAX_D]（北，回程）/ [3MAX_D,4MAX_D]（南，回程）。
+     * <p>极点两侧重合（+90° 都是 MAX_D、−90° 都是 3·MAX_D），赤道不同（0 / 2·MAX_D / 4·MAX_D）。
+     * <p>用途：量「同一纬度换一段真实地形，解差多少」。默认路径不调用本函数。
+     */
+    public static int zOfLatMirror(double latDeg) {
+        double b = Math.abs(latDeg) / 90.0 * MAX_D;
+        return latDeg >= 0 ? (int) Math.round(2.0 * MAX_D - b) : (int) Math.round(4.0 * MAX_D - b);
+    }
+
+    /** 支选择器（0 = 生产支，1 = 对称支）。**探针专用**；生产必须传 0（逐位不变）。 */
+    public static int zOfLatBranch(double latDeg, int branch) {
+        return branch == 0 ? zOfLat(latDeg) : zOfLatMirror(latDeg);
+    }
+
     /** 科氏参数 f = 2*Omega*sin(phi)。 */
     public static double coriolis(double latRad) {
         return 2.0 * OMEGA * Math.sin(latRad);

@@ -206,7 +206,7 @@ public final class R3Momentum {
                 double f0 = WorldContract.coriolis(lat);
                 double af = Math.abs(f0);
                 double fs = af < 1.0e-5 ? (f0 < 0.0 ? -1.0e-5 : 1.0e-5) : f0;
-                int zW = WorldContract.zOfLat(Math.toDegrees(lat));
+                int zW = OceanGrid.zWorldOfLat(Math.toDegrees(lat));   // 2026-12-07: z 支一致性（默认 0 = 逐位不变）
                 double latP = Math.toDegrees(WorldContract.latOf(zW + 1000));
                 double latM = Math.toDegrees(WorldContract.latOf(zW - 1000));
                 double ns = Math.signum(latP - latM);

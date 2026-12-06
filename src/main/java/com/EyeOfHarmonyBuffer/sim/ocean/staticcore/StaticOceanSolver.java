@@ -1027,7 +1027,7 @@ public final class StaticOceanSolver {
                 for (int i = 0; i < nx; i++) {
                     if (!grid.isWet(i, j)) continue;
                     int js = j * nx + i;
-                    double w = Math.max(0.05, Math.cos(grid.latAt(j)));
+                    double w = Math.max(0.05, grid.cosLat(j));   // 2026-12-07: 几何唯一入口（PLANE ⟹ 1）
                     for (int k = 0; k < nz; k++) {
                         int q = st.idx(i, j, k);
                         double hq = tMean[q] * grid.dz[k] * w;

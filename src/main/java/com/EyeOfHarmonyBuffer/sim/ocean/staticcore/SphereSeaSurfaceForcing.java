@@ -25,7 +25,9 @@ public final class SphereSeaSurfaceForcing implements SeaSurfaceForcing {
 
     private int zw(int z) {
         double latDeg = 90.0 - 180.0 * ((double) z / heightM);
-        return WorldContract.zOfLat(latDeg);
+        // ★ 2026-12-07（焊缝检验）：必须与 OceanGrid 采地形所用的**同一个 z 支**，
+        //   否则地形与强迫错位（A3-⓪-4「两套 z 约定」）。默认 Z_BRANCH=0 ⟹ 逐位不变。
+        return OceanGrid.zWorldOfLat(latDeg);
     }
 
     @Override public double windStressX(int x, int z, double theta) { return d.windStressX(x, zw(z), theta); }

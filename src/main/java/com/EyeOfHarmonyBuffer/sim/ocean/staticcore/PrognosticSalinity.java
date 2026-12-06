@@ -15,6 +15,16 @@ import com.EyeOfHarmonyBuffer.sim.ocean.SeaSurfaceForcing;
 public final class PrognosticSalinity {
 
     public static double LAST_TOTAL0 = 0.0, LAST_TOTAL1 = 0.0;
+    /**
+     * ★ 2026-12-06（A3 诊断臂，**默认关**）：逐 substep 记录平流项的全球柱积分与当时的开关态。
+     * <p>关掉时只有一次布尔判断，逐位不变、不进 configStamp。
+     * <p>用途：定位"平流通量在末态守恒、但全年积分不为零"的矛盾。
+     */
+    public static boolean ADV_DIAG = false;
+    public static final double[] ADV_DIAG_SUM = new double[256];
+    public static final boolean[] ADV_DIAG_FACES = new boolean[256];
+    public static final double[] ADV_DIAG_SURFW = new double[256];
+    public static int ADV_DIAG_N = 0;
     /** Salt budget decomposition (units: psu * m, same weighting as total()). */
     public static double LAST_D_ADV = 0.0, LAST_D_DIFF = 0.0, LAST_D_SURF = 0.0, LAST_D_CLIP = 0.0;
     /** Redi（涡致）项的贡献：原先**没有被任何分项累计**，导致四项之和永远对不上总变化。 */
@@ -73,7 +83,7 @@ public final class PrognosticSalinity {
         for (int j = 1; j < ny - 1; j++)
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
-                double w = Math.max(0.05, Math.cos(g.latAt(j)));
+                double w = Math.max(0.05, g.cosLat(j));   // 2026-12-07: 几何唯一入口（PLANE ⟹ 1）
                 sumFw += fw[j * nx + i] * w;
                 areaW += w;
             }
@@ -97,6 +107,7 @@ public final class PrognosticSalinity {
         if (RediDiffusion.ON) RediDiffusion.tendency(g, st, st.s, redi);
         for (int step = 0; step < steps; step++) {
             st.fillDryGhosts();
+            double advStepSum = 0.0;
             for (int j = 1; j < ny - 1; j++)
                 for (int i = 0; i < nx; i++) {
                     if (!g.isWet(i, j)) continue;
@@ -107,8 +118,18 @@ public final class PrognosticSalinity {
                             d -= st.s[q] * AdvectionDiffusionSolver.divU(g, st, i, j, k);
                         }
                         adv[q] = d;
+                        // A3 诊断臂（默认关）：逐 substep 记录平流项的全球柱积分（m^3·psu/s）。
+                        if (ADV_DIAG && k < g.wetLayers[g.idx(i, j)]) {
+                            advStepSum += -d * g.dz[k] * g.cellAreaM2(j);
+                        }
                     }
                 }
+            if (ADV_DIAG && ADV_DIAG_N < ADV_DIAG_SUM.length) {
+                ADV_DIAG_SUM[ADV_DIAG_N] = advStepSum;
+                ADV_DIAG_FACES[ADV_DIAG_N] = VelocityProjection.FACES_READY;
+                ADV_DIAG_SURFW[ADV_DIAG_N] = VelocityProjection.surfW(1, 30, nx);
+                ADV_DIAG_N++;
+            }
             double maxd = 0.0;
             for (int j = 1; j < ny - 1; j++)
                 for (int i = 0; i < nx; i++) {
@@ -207,7 +228,7 @@ public final class PrognosticSalinity {
         for (int j = 1; j < ny - 1; j++)
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
-                double w = Math.max(0.05, Math.cos(g.latAt(j)));
+                double w = Math.max(0.05, g.cosLat(j));   // 2026-12-07: 几何唯一入口（PLANE ⟹ 1）
                 sumFw += fw[j * nx + i] * w;
                 areaW += w;
             }

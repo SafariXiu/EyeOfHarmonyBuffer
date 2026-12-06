@@ -26,11 +26,14 @@ public final class BarotropicSolver {
     public static boolean CURL_PAIRING_FIXED = true;
 
     /**
-     * ★ 2026-11-10（seed 0 NaN）：B6 球面度规开关。
-     * <p>A/B：极点行（|lat|≈87.5°）dxc=dx·cosφ≈0.044·dx，正压 Laplacian 系数放大 ~500×；
-     * 实测 seed 0 的南极点行 (j=1) 先出 NaN。false = 退回平面 dx（旧行为，仅 A/B 用）。
+     * ★ 2026-12-07（用户裁决：极点是线、X 无限无周期）：**本开关已删除**（A3-④：物理只有一条路）。
+     *
+     * <p>历史：2026-11-10 为了躲开极点行 `dxc = dx·cosφ ≈ 0.044·dx` 把正压 Laplacian 放大 ~500×
+     * 导致的 NaN，加了 `USE_COS_METRIC`。**这个奇点本身就是"把极点当成点"的产物**——
+     * 极点按线处理后 `OceanGrid.cosLat()` 恒为 1（均匀度量），奇点与开关一起消失。
+     * <p>现在的度量一律走 {@link OceanGrid#cosLat(int)}（几何的唯一入口）。
      */
-    public static boolean USE_COS_METRIC = true;
+    @Deprecated public static final boolean USE_COS_METRIC = false;   // 只读常量，勿引用（tombstone）
 
     /**
      * ★ 2026-11-05（A1 的 3D 判据）：最近一次 update 的风应力旋度快照 [N/m^3]（nx*ny，干格 0）。
@@ -96,7 +99,7 @@ public final class BarotropicSolver {
             //   B6：球面 zonal 度规 dxc = dx·cosφ，旧式按平面 dx。
             double latJ = g.latAt(j);
             double nsJ = northSign(g, j);
-            double dxc = g.dx * (USE_COS_METRIC ? Math.max(0.05, Math.cos(latJ)) : 1.0);
+            double dxc = g.dx * g.cosLat(j);   // 2026-12-07: 几何唯一入口（PLANE ⟹ 1）
             for (int i = openX ? 1 : 0; i < (openX ? nx - 1 : nx); i++) {
                 if (!g.isWet(i, j)) continue;
                 int iE = openX ? Math.min(nx - 1, i + 1) : (i + 1) % nx;
@@ -155,7 +158,7 @@ public final class BarotropicSolver {
             residual = 0.0;
             for (int j = 1; j < ny - 1; j++) {
                 double beta = WorldContract.betaForLatitude(g.latAt(j));
-                double dxc = g.dx * (USE_COS_METRIC ? Math.max(0.05, Math.cos(g.latAt(j))) : 1.0);
+                double dxc = g.dx * g.cosLat(j);   // 2026-12-07: 几何唯一入口（PLANE ⟹ 1）
                 for (int i = openX ? 1 : 0; i < (openX ? nx - 1 : nx); i++) {
                     if (!g.isWet(i, j)) { psi[j * nx + i] = 0.0; continue; }
                     double w = g.isWet(i - 1, j)
@@ -207,7 +210,7 @@ public final class BarotropicSolver {
                     }
                     continue;
                 }
-                double dxc = g.dx * (USE_COS_METRIC ? Math.max(0.05, Math.cos(g.latAt(j))) : 1.0);
+                double dxc = g.dx * g.cosLat(j);   // 2026-12-07: 几何唯一入口（PLANE ⟹ 1）
                 double u = -(psi[g.idx(i, j + 1)] - psi[g.idx(i, j - 1)]) / (2.0 * dy);
                 double v = (psi[g.idx(i + 1, j)] - psi[g.idx(i - 1, j)]) / (2.0 * dxc);
                 for (int k = 0; k < g.nz; k++) {

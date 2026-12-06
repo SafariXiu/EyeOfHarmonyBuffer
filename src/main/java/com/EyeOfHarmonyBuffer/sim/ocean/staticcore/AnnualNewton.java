@@ -33,6 +33,10 @@ public final class AnnualNewton {
         // 1) 先清两个 provider，再算 CHV（与调用历史无关；实测这是确定性的前提）
         Atmosphere.OCEAN_BASE_PROVIDER = null;
         Atmosphere.TATM_PROVIDER = null;
+        // ★★ 2026-12-06（M 纯函数化）：**必须在算 chv / FtorColumn 之前清 forcing memo**。
+        //   原先只在 apply 之前（下面的 f.clearMemo()）清 ⟹ 大气块读的是上一次求解留下的 memo，
+        //   map 的第 1 次调用因此带上最高 9 K 的系统性偏置（实测：清到前面后两次调用逐位相同）。
+        f.clearMemo();
         // ★ 生产同款：先建世界辐射状态（云剖面/世界反照率/K_M），否则 OLR 用的是"未建状态"
         com.EyeOfHarmonyBuffer.sim.atmos.ClimlabEBM.buildSelfRadiationState();
         // ★ 2026-12-05（A 方案）：逐格 chv + 含冰反照率 —— 与海表强迫同一口径（旧版用纬向 chv + ALB_SEA，

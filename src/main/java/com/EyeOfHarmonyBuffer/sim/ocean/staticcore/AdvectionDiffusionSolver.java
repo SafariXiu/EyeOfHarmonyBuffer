@@ -333,6 +333,45 @@ public final class AdvectionDiffusionSolver {
     /** 逐格累积器（长度 nx*ny；由探针分配与本线程使用，求解器只做 +=）。 */
     public static double[] QCELL_J = null;
 
+    /**
+     * ★ 2026-12-06（A3 诊断臂，**默认关**）：逐次 solveFluxBoundary 记录进入/离开时的 T 全局和。
+     * <p>用途：定位"同一输入两次年映射结果不同"发生在哪一次季节求解。
+     * <p>关掉时只多一次布尔判断，逐位不变、不进 configStamp。
+     */
+    /** 2026-12-06（A3 诊断臂，默认关）：统计"融化分支 → 冰底通量沿用上一格"的影响面。 */
+    public static boolean ICE_SURF_CALLED = true;
+    public static long ICE_DSINK_N = 0, ICE_STALE_N = 0;
+    public static double ICE_STALE_SUM = 0.0;
+    /** A/B：融化分支是否把冰底通量置 0（默认 false = 保持现状）。 */
+    public static boolean ICE_BRANCH_ZERO = false;
+    public static boolean ICE_ENTRY_TRACE = false;
+    public static double[] ICE_ENTRY_ARR = null;   // 冰厚
+    public static double[] ICE_ENTRY_A = null;     // 冰分数
+    public static double[] ICE_ENTRY_S = null;     // 雪厚
+    /** 季序号（每次 solveFluxBoundary +1）；诊断臂只在第 0 季记录。 */
+    public static int ICE_CALL_N = 0;
+    public static boolean STATE_TRACE = false;
+    public static final double[] ST_IN = new double[512];
+    public static final double[] ST_OUT = new double[512];
+    public static int ST_N = 0;
+
+    private static double sumT(OceanState st) {
+        double s = 0.0;
+        for (int i = 0; i < st.t.length; i++) s += st.t[i];
+        return s;
+    }
+
+    public static final double[] ST_ICE = new double[512];
+
+    private static void stateTrace(double tag, OceanState st) {
+        double s = 0.0;
+        for (int i = 0; i < st.t.length; i++) s += st.t[i];
+        double ice = 0.0;
+        for (int i = 0; i < st.iceThickness.length; i++) ice += st.iceThickness[i];
+        if (ST_N < ST_IN.length) { ST_IN[ST_N] = tag; ST_OUT[ST_N] = s; ST_ICE[ST_N] = ice; }
+        ST_N++;
+    }
+
     // Stage B 诊断累计（kg/m2，全球格点求和）；探针在 solve 前置零。
     public static double LAST_SNOWFALL_KG = 0.0;
     public static double LAST_SNOW_ICE_KG = 0.0;
@@ -1009,7 +1048,7 @@ public final class AdvectionDiffusionSolver {
                 double af = Math.abs(f0);
                 double taper = af < EKMAN_F_MIN ? af / EKMAN_F_MIN : 1.0;
                 double fs = af < EKMAN_F_MIN ? (f0 < 0.0 ? -EKMAN_F_MIN : EKMAN_F_MIN) : f0;
-                int zW = WorldContract.zOfLat(Math.toDegrees(lat));
+                int zW = OceanGrid.zWorldOfLat(Math.toDegrees(lat));   // 2026-12-07: z 支一致性（默认 0 = 逐位不变）
                 double latP = Math.toDegrees(WorldContract.latOf(zW + 1000));
                 double latM = Math.toDegrees(WorldContract.latOf(zW - 1000));
                 double northSign = Math.signum(latP - latM);
@@ -1064,7 +1103,7 @@ public final class AdvectionDiffusionSolver {
                 double af = Math.abs(f0);
                 double taper = af < EKMAN_F_MIN ? af / EKMAN_F_MIN : 1.0;
                 double fs = af < EKMAN_F_MIN ? (f0 < 0.0 ? -EKMAN_F_MIN : EKMAN_F_MIN) : f0;
-                int zW = WorldContract.zOfLat(Math.toDegrees(lat));
+                int zW = OceanGrid.zWorldOfLat(Math.toDegrees(lat));   // 2026-12-07: z 支一致性（默认 0 = 逐位不变）
                 double latP = Math.toDegrees(WorldContract.latOf(zW + 1000));
                 double latM = Math.toDegrees(WorldContract.latOf(zW - 1000));
                 double northSign = Math.signum(latP - latM);
@@ -1138,6 +1177,14 @@ public final class AdvectionDiffusionSolver {
     public static Result solveFluxBoundary(OceanGrid g, OceanState st, SeaSurfaceForcing f, double theta,
                                            int maxIter, int outerMax) {
         int nx = g.nx, ny = g.ny;
+        double _traceIn = STATE_TRACE ? sumT(st) : 0.0;   // A3 诊断臂（默认关）
+        int _seasonIdx = ICE_CALL_N++;
+        // ★★ 2026-12-06（M 纯函数化，A3-④ 直接修，不设开关）：
+        //   冰面温度 / 冰底热通量是**逐格暂存量**，原实现跨季、跨调用一直保留 ⟹
+        //   年映射不是 x 的纯函数（实测两次调用差 1.3e4、T 差 3.4 K、冰厚差 15.7 m）。
+        //   每季入口归位后，两次调用逐位相同（PURE_RESET 实测 0.000e+00）。
+        LAST_ICE_SURFACE_TEMP = Double.NaN;
+        LAST_ICE_BASE_FLUX = 0.0;
         // ★ 2026-11-17（F1 取证）：每次调用重新累计（纯诊断，不影响数值）。
         //   ⚠ 2026-11-17 修：原来只重置 IN/DELIVERED，EXPECT/EXPECT_CLEAN/ERR 跨调用累加，
         //   使 del/expect 出现 46× 的假象（比 3.8e-15 仍有效，因为分子分母同一集合）。
@@ -1191,6 +1238,7 @@ public final class AdvectionDiffusionSolver {
             double br;
             if (PROGNOSTIC_T_ON) {
                 br = PrognosticT.run(g, st, surfaceT, src, SEASON_SECONDS, SUBSTEPS);
+                if (STATE_TRACE) stateTrace(-1.0, st);   // 标记：T 步刚结束（默认关）
             } else if (FREEZE_ACTIVE_ON) {
                 br = BiCGSTABT.solveWithFreezing(g, st, surfaceT, src, Math.min(maxIter, 2000), 1.0e-6);
             } else {
@@ -1543,6 +1591,16 @@ public final class AdvectionDiffusionSolver {
                         LAST_BASAL_MELT_M += melted;
                         if (ib) ibBasal += melted;
                     }
+                    if (ICE_ENTRY_TRACE && _seasonIdx == 0) {   // A3 诊断臂（默认关）：第 0 季、进入冰步之前
+                        if (ICE_ENTRY_ARR == null || ICE_ENTRY_ARR.length != nx * ny) {
+                            ICE_ENTRY_ARR = new double[nx * ny];
+                            ICE_ENTRY_A = new double[nx * ny];
+                            ICE_ENTRY_S = new double[nx * ny];
+                        }
+                        ICE_ENTRY_ARR[js] = st.iceThickness[js];
+                        ICE_ENTRY_A[js] = st.iceFraction[js];
+                        ICE_ENTRY_S[js] = st.snowThickness[js];
+                    }
                     // ★ 2026-11-09（阶段 3）：冰热力学按【日】子步。
                     //   旧式一个 91 天季一步：核化用无冰开放水面通量，−500 W/m² 一步造 ~13 m 冰；
                     //   子步后第一步只核化 ~0.14 m，之后由冰热阻的 Stefan 生长主导。
@@ -1611,6 +1669,8 @@ public final class AdvectionDiffusionSolver {
                             double dIce;
                             if (qAtTf > 0.0) {
                                 if (D3_ICE_ATMOS_ON) st.iceSurfaceTemp[js] = OceanConstants.T_ICE0;
+                                ICE_SURF_CALLED = false;                     // 诊断：本格没重算冰底通量
+                                if (ICE_BRANCH_ZERO) LAST_ICE_BASE_FLUX = 0.0;   // A/B 用
                                 dIce = -qAtTf * dtSub
                                         / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
                             } else {
@@ -1626,6 +1686,7 @@ public final class AdvectionDiffusionSolver {
                                 {
                                     double qs = iceSurfaceFlux(f, theta, xx, zz, tf, hIce,
                                             PHASE2 ? 1.0 : aice, hSnow, pond);
+                                    ICE_SURF_CALLED = true;
                                     if (D3_ICE_ATMOS_ON) st.iceSurfaceTemp[js] = LAST_ICE_SURFACE_TEMP;
                                     if (ib) ibQs = qs;
                                     dIce = qs * dtSub
@@ -1680,6 +1741,8 @@ public final class AdvectionDiffusionSolver {
                             // ★★ 2026-11-28：**无条件执行**（原为 ICE_BASE_CONDUCTION_TO_WATER 门控）。
                             //   冰-海导热是物理，不是可选修正；融化时它同样存在（qCond0 记账）。
                             if (st.iceThickness[js] > 1.0e-6) {
+                                ICE_DSINK_N++;
+                                if (!ICE_SURF_CALLED) { ICE_STALE_N++; ICE_STALE_SUM += Math.abs(LAST_ICE_BASE_FLUX); }
                                 double dSink = LAST_ICE_BASE_FLUX * dtSub
                                         / (RHO0 * CP_SEA * Math.max(g.dz[0], hNew));
                                 lastIceBaseSinkK += dSink * Math.max(0.05, g.cosLat(j));
@@ -1850,10 +1913,13 @@ public final class AdvectionDiffusionSolver {
                     // 会形成 冰盐→S→密度→T→更多冰 的正反馈：T 冲到 467.9 K、内部冰 3.8e5 m、
                     // 盐 corr 2.26、clamp 3.5e4。已回退；正确做法需要与表面边界/brine 一起设计。
                 }
+            if (STATE_TRACE) stateTrace(-2.0, st);   // 标记：格点循环（表面步+冰）刚结束
             // ★ 2026-11-11：每季混合层/冰步之后做一次对流调整（默认关 ⟹ 空操作）。
             convectiveMix(g, st, AdvectionDiffusionSolver.SEASON_SECONDS);
+            if (STATE_TRACE) stateTrace(-2.5, st);   // 标记：对流调整之后、融冰之前
             // ★ 2026-11-12：对流掺上来的热量先融冰（见 meltIceFromSurfaceHeat 的说明）。
             meltIceFromSurfaceHeat(g, st, dt);
+            if (STATE_TRACE) stateTrace(-3.0, st);   // 标记：对流+表面热融冰之后
             // D2c：EVP 冰动力（默认关；未接输运前只更新 iceU/iceV/sig）。
             if (ICE_EVP_ON) IceDynamicsEVP.step(g, st, f, theta, dt);
             // Stage D：冰面积/体积/雪量的被动输运（需要 V2 的独立 aice）。
@@ -1933,6 +1999,7 @@ public final class AdvectionDiffusionSolver {
             }
             if (res < 1.0e-3) break;
         }
+        if (STATE_TRACE) stateTrace(_traceIn, st);   // A3 诊断臂（默认关）
         return new Result(outer, res);
     }
 

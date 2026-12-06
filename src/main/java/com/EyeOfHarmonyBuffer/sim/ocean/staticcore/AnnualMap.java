@@ -49,6 +49,64 @@ public final class AnnualMap {
         return out;
     }
 
+    /* ================= 预后量子集（2026-12-06，待裁决/438 D1） ================= */
+
+    /**
+     * ★ 2026-12-06（438 D1）：**只含预报量**的状态向量。
+     *
+     * <p>为什么需要：`u/v/w/uF/vF/wF/vBaroclinic/psi` 每季都被重算
+     * （`BarotropicSolver.update` 覆盖 u,v；`StaticOceanSolver` 清零 vBaroclinic/w 后再算；
+     * `VelocityProjection` 由 u,v,w 重算面速度）⟹ `dM/dx` 在这些分量上恒为 0。
+     * 把它们放进未知量会让 Jacobian **结构性奇异**，Newton 无解或落到伪解。
+     *
+     * <p>本方法**不改动** {@link #pack}（老路径与探针逐位不变），只供稳态求解（B 阶段）使用。
+     * 成员与顺序：t, s, surfaceLayer, mixedLayerDepth, iceFraction, iceThickness, snowThickness,
+     * meltPondArea, meltPondDepth, itd.{area,volume,snow}, fsd.area, itd.initialized, fsd.initialized。
+     *
+     * <p>不含 `eta`：它每季由 CG 解到 1e-10（诊断量），由 `surfaceLayer` 决定；二者同时进 x 会冗余。
+     */
+    private static java.util.ArrayList<double[]> prognosticParts(OceanState st) {
+        java.util.ArrayList<double[]> parts = new java.util.ArrayList<>();
+        parts.add(st.t); parts.add(st.s);
+        parts.add(st.surfaceLayer); parts.add(st.mixedLayerDepth);
+        parts.add(st.iceFraction); parts.add(st.iceThickness); parts.add(st.snowThickness);
+        parts.add(st.meltPondArea); parts.add(st.meltPondDepth);
+        for (int c = 0; c < st.itd.area.length; c++) {
+            parts.add(st.itd.area[c]); parts.add(st.itd.volume[c]); parts.add(st.itd.snow[c]);
+        }
+        for (int c = 0; c < st.fsd.area.length; c++) parts.add(st.fsd.area[c]);
+        return parts;
+    }
+
+    /** 预后量子集的长度（含 2 个初始化标志）。 */
+    public static int sizePrognostic(OceanState st) {
+        int n = 2;
+        for (double[] p : prognosticParts(st)) n += p.length;
+        return n;
+    }
+
+    /** 打包预后量子集。 */
+    public static double[] packPrognostic(OceanState st) {
+        java.util.ArrayList<double[]> parts = prognosticParts(st);
+        int n = 2;
+        for (double[] p : parts) n += p.length;
+        double[] out = new double[n];
+        int o = 0;
+        for (double[] p : parts) { System.arraycopy(p, 0, out, o, p.length); o += p.length; }
+        out[o++] = st.itd.initialized ? 1.0 : 0.0;
+        out[o] = st.fsd.initialized ? 1.0 : 0.0;
+        return out;
+    }
+
+    /** 拆包预后量子集（其余诊断场保持 dst 原值，由求解器按需重算）。 */
+    public static void unpackPrognostic(double[] x, OceanState dst) {
+        java.util.ArrayList<double[]> parts = prognosticParts(dst);
+        int o = 0;
+        for (double[] p : parts) { System.arraycopy(x, o, p, 0, p.length); o += p.length; }
+        dst.itd.initialized = x[o++] != 0.0;
+        dst.fsd.initialized = x[o] != 0.0;
+    }
+
     /** 把 double[] 拆回状态（写入 dst）。 */
     public static void unpack(double[] x, OceanState dst) {
         ArrayList<double[]> parts = new ArrayList<>();

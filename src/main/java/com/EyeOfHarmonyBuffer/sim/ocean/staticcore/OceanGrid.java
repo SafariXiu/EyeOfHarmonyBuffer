@@ -280,8 +280,17 @@ public final class OceanGrid {
         return WorldContract.latOf((int) Math.round(zOf(j)));
     }
 
-    /** cos(纬度)：球面面积/纬向长度权重。极点附近 → 0。 */
-    public double cosLat(int j) { return Math.cos(latAt(j)); }
+    /**
+     * ★ 2026-12-07（用户裁决：极点是线、X 无限无周期）：**几何度量的唯一入口**。
+     *
+     * <p>`WorldGeometry.PLANE = true` 时返回 <b>1.0</b>（均匀平面度量）：面积、散度、泊松算子、
+     * 纬向平均、极区钳位全部随之变成均匀权重，且极点不再有奇点。
+     * <p>历史球面值保留在 `else` 分支**仅供回退取证**（A3-④：生产不得回退）。
+     * <p>⚠ 物理里需要的 `cos φ`（太阳高度、β）**不走这里**，它们直接算 `Math.cos(latAt)`。
+     */
+    public double cosLat(int j) {
+        return com.EyeOfHarmonyBuffer.sim.world.WorldGeometry.PLANE ? 1.0 : Math.cos(latAt(j));
+    }
 
     /** 该列单元的真实面积（m²）：球面 = dx*dy*cos(lat)。 */
     public double cellAreaM2(int j) { return dx * dy * cosLat(j); }
@@ -300,6 +309,22 @@ public final class OceanGrid {
     public static int SPHERE_NY = 72;
 
     public static OceanGrid sphere(int worldSeed, int cell) {
+        return sphere(worldSeed, cell, 0, 0.0);
+    }
+
+    /**
+     * ★ 2026-12-07（焊缝检验 W1z/W1x，**探针专用**）：带 z 支与 X 起点的球面网格。
+     *
+     * <p>branch = 0 → {@link WorldContract#zOfLat}（生产支，逐位不变）；
+     * branch = 1 → {@link WorldContract#zOfLatMirror}（对称支；在网格坐标里是一条**连续**子午线）。
+     * <p>x0M 把窗口沿 X 平移（世界 X 无限无周期；平移用于检验 X 周期焊缝）。
+     *
+     * <p>★ 副作用：把 {@link #Z_BRANCH} 设为 branch，供 {@link #zWorldOfLat} 的各调用点使用。
+     * 默认入口 {@code sphere(seed,cell)} 传 (0, 0.0) ⟹ 与历史逐位相同。
+     * 不得作为生产配置（A3-④ 诊断臂）。
+     */
+    public static OceanGrid sphere(int worldSeed, int cell, int branch, double x0M) {
+        Z_BRANCH = branch;
         long seed = com.EyeOfHarmonyBuffer.sim.runtime.SimTerrain.seedOf(worldSeed);
         final int nxs = SPHERE_NX, nys = SPHERE_NY;
         double dx = WIDTH_M / nxs;
@@ -311,17 +336,84 @@ public final class OceanGrid {
             double z = (j + 0.5) * dy;
             double lat = Math.PI / 2.0 - (z / HEIGHT_SPHERE_M) * Math.PI;
             double latDeg = Math.toDegrees(lat);
-            int zLand = WorldContract.zOfLat(latDeg);
+            int zLand = zWorldOfLat(latDeg);
             for (int i = 0; i < nxs; i++) {
-                double x = (i + 0.5) * dx;
+                double x = x0M + (i + 0.5) * dx;
                 boolean pole = (j == 0 || j == nys - 1);
                 boolean land = PlateField.isLandWithCell((int) Math.round(x), zLand, seed, cell);
+                if (PERTURB_MODE == 1 && inPerturbBox(x, zLand)) land = true;   // 阶段 1 微扰
                 int n = (pole || land) ? 0 : layersFor(seed, cell, (int) Math.round(x), zLand, dz);
                 wl[j * nxs + i] = n;
                 wet[j * nxs + i] = n > 0;
             }
         }
-        return new OceanGrid(nxs, nys, dz.length, dx, dy, dz, wet, wl, 0, 0, true);
+        return new OceanGrid(nxs, nys, dz.length, dx, dy, dz, wet, wl, (int) Math.round(x0M), 0, true);
+    }
+
+    /**
+     * ★ 2026-12-07（焊缝检验，**探针专用**）：当前离线窗口采样的 z 支。
+     * <p>0 = 生产支（历史行为，逐位不变）；1 = 对称支。**不得作为生产配置**（A3-④）。
+     */
+    public static int Z_BRANCH = 0;
+
+    /**
+     * ★ 2026-12-07（阶段 1 格林函数，**探针专用**）：把一块方块强制变成陆地（mode=1）。
+     * <p>默认 0 = 无微扰（逐位不变）。由 {@code Fixture} 按 `RunSpec.perturb*` 设置；
+     * 微扰参数在 SPEC_HASH 里，缓存不会混淆。**不得作为生产配置**（A3-④）。
+     */
+    public static int PERTURB_MODE = 0;
+    public static double PERTURB_XM = 0.0, PERTURB_ZM = 0.0, PERTURB_SIZE_M = 0.0;
+
+    /** 该 (世界 x, 世界 z) 是否落在微扰方块内。 */
+    public static boolean inPerturbBox(double x, double z) {
+        if (PERTURB_MODE == 0 || PERTURB_SIZE_M <= 0.0) return false;
+        return Math.abs(x - PERTURB_XM) <= 0.5 * PERTURB_SIZE_M
+                && Math.abs(z - PERTURB_ZM) <= 0.5 * PERTURB_SIZE_M;
+    }
+
+    /** 纬度 → 世界 z，按当前 {@link #Z_BRANCH} 选支。网格/强迫/科氏方向必须走这同一个入口。 */
+    public static int zWorldOfLat(double latDeg) {
+        return WorldContract.zOfLatBranch(latDeg, Z_BRANCH);
+    }
+
+    /**
+     * ★ 2026-12-07（P3 几何底座，**探针专用**）：**一整个 Z 周期窗口**。
+     *
+     * <p>为什么要它：用户裁决「极点是线、X 无限无周期」。半个周期（`sphere`）把两个极点放在
+     * 上下两条边界上、只能当墙；**整周期窗口里两个极点变成内部的两条线**，赤道落在周期的
+     * 接缝上（z=0 ≡ z=Z_CYCLE），这才谈得上"极点去墙"。
+     *
+     * <p>★ 关键简化：整周期窗口里**网格 z 就是世界 z**（0…40,000 km），
+     * 因此 terrain/水深直接用 `PlateField(x, z)` 采样，**不需要** `zOfLat` 的任何支映射。
+     *
+     * <p>行数 = 2 × {@link #SPHERE_NY}（默认 144），格距与 `sphere` 同（HEIGHT/Z_CYCLE / 144）。
+     * 极点行**不置干**（极点是一条线，不是墙）；赤道在 j=0 与 j=ny-1 的接缝两侧。
+     *
+     * <p>⚠ 里程碑边界：本方法只**造网格**。Z 方向仍是 `j=1..ny-2` 的循环边界（187 处），
+     * 在把 j 环绕与循环上下界改完之前，**不要**用它跑求解。
+     */
+    public static OceanGrid fullCycle(int worldSeed, int cell, double x0M) {
+        long seed = com.EyeOfHarmonyBuffer.sim.runtime.SimTerrain.seedOf(worldSeed);
+        final int nxs = SPHERE_NX, nys = 2 * SPHERE_NY;
+        double dx = WIDTH_M / nxs;
+        double dy = HEIGHT_M / nys;          // HEIGHT_M = Z_CYCLE = 40,000 km
+        boolean[] wet = new boolean[nxs * nys];
+        int[] wl = new int[nxs * nys];
+        double[] dz = BATHY_ON ? DZ_BATHY : DZ;
+        for (int j = 0; j < nys; j++) {
+            double z = (j + 0.5) * dy;        // 网格 z == 世界 z
+            double x0 = x0M;
+            for (int i = 0; i < nxs; i++) {
+                double x = x0 + (i + 0.5) * dx;
+                boolean land = PlateField.isLandWithCell((int) Math.round(x), (int) Math.round(z), seed, cell);
+                int n = land ? 0
+                        : layersFor(seed, cell, (int) Math.round(x), (int) Math.round(z), dz);
+                wl[j * nxs + i] = n;
+                wet[j * nxs + i] = n > 0;
+            }
+        }
+        return new OceanGrid(nxs, nys, dz.length, dx, dy, dz, wet, wl,
+                (int) Math.round(x0M), 0);
     }
 
     public int wetCount() {

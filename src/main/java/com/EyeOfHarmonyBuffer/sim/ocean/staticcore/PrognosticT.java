@@ -53,6 +53,13 @@ public final class PrognosticT {
     public static int DBG_I = -1, DBG_J = -1, DBG_K = -1;
     /** 单格点年热账追踪（默认 -1 关）：0=ADV,1=ADV_V,2=DIFF_H,3=DIFF_V,4=SRC,5=REDI（K）。 */
     public static int TRACE_Q = -1;
+    /**
+     * ★ 2026-12-06（A3 诊断臂，**默认关**）：逐 substep 记录 ΣT。
+     * <p>用途：定位"同输入两次年映射结果不同"发生在第一季的哪一个子步。关掉时只多一次布尔判断。
+     */
+    public static boolean STEP_TRACE = false;
+    public static final double[] STEP_SUM = new double[4096];
+    public static int STEP_N = 0;
     public static final double[] TRACE_SUM = new double[6];
     /** ML/ice temperature contribution at TRACE_Q (K per year). */
     static double TRACE_ML = 0.0;
@@ -96,6 +103,12 @@ public final class PrognosticT {
         double maxd = 0.0;
         for (int step = 0; step < steps; step++) {
             st.fillDryGhosts();
+            if (STEP_TRACE) {
+                double _s = 0.0;
+                for (int _i = 0; _i < n3; _i++) _s += st.t[_i];
+                if (STEP_N < STEP_SUM.length) STEP_SUM[STEP_N] = _s;
+                STEP_N++;
+            }
             for (int j = 1; j < ny - 1; j++)
                 for (int i = 0; i < nx; i++) {
                     if (!g.isWet(i, j)) continue;
@@ -293,6 +306,12 @@ public final class PrognosticT {
         double maxd = 0.0;
         for (int step = 0; step < steps; step++) {
             st.fillDryGhosts();
+            if (STEP_TRACE) {
+                double _s = 0.0;
+                for (int _i = 0; _i < n3; _i++) _s += st.t[_i];
+                if (STEP_N < STEP_SUM.length) STEP_SUM[STEP_N] = _s;
+                STEP_N++;
+            }
             for (int j = 1; j < ny - 1; j++)
                 for (int i = 0; i < nx; i++) {
                     if (!g.isWet(i, j)) continue;
