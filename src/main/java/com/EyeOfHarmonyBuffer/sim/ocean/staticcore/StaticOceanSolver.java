@@ -266,6 +266,110 @@ public final class StaticOceanSolver {
         }
     }
 
+    /* ================= A3：逐季收支残差诊断（2026-12-06，默认关） ================= */
+
+    /**
+     * ★ 2026-12-06（A3）：逐季收支残差诊断（**默认关**）。
+     *
+     * <p>关掉时：不分配、不采样、不打印 ⟹ 逐位不变，且**不进 configStamp**（A3-④ 诊断臂口径）。
+     *
+     * <p>开启后每季记录：全球与 15° 带的柱积分净加热 [W/m²]（正 = 海洋得热）、max|ΔT|、
+     * 盐度体积加权 rms 变化、冰体积变化。**四季求和 = 年映射的 ΔH**，可与 AUDIT19 独立交叉校验。
+     *
+     * <p>为什么放在季循环而不是 {@code solveFluxBoundary}：T 在该函数之外还会被
+     * 「盐度步之后的冰点重钳」（FREEZE_SURFACE_ON，见本文件季循环内）改动；只测函数内部会漏这一项。
+     */
+    public static boolean SEASON_RES_DIAG = false;
+    /** [nseas][6]：15° 带柱积分净加热（W/m²，按湿面积归一；正 = 海洋得热）。 */
+    public static double[][] LAST_SEAS_DH = null;
+    /** [nseas][6]：15° 带 max|ΔT|（K）。 */
+    public static double[][] LAST_SEAS_DTMAX = null;
+    /** [nseas]：全球柱积分净加热（W/m²）。 */
+    public static double[] LAST_SEAS_DH_G = null;
+    /** [nseas]：盐度体积加权 rms 变化（psu）。 */
+    public static double[] LAST_SEAS_DS_RMS = null;
+    /** [nseas]：冰体积变化（km³）。 */
+    public static double[] LAST_SEAS_ICEVOL = null;
+    private static double[] SEAS_T0 = null, SEAS_S0 = null;
+    private static double SEAS_ICE0 = 0.0, SEAS_A0 = 0.0, SEAS_N0 = 0.0;
+
+    /** 季初快照（只在 {@link #SEASON_RES_DIAG} 时由季循环调用）。 */
+    static void seasonResBegin(OceanGrid g, OceanState st, int si, int nseas) {
+        if (!SEASON_RES_DIAG) return;
+        if (SEAS_T0 == null || SEAS_T0.length != st.t.length) {
+            SEAS_T0 = new double[st.t.length];
+            SEAS_S0 = new double[st.s.length];
+        }
+        if (LAST_SEAS_DH == null || LAST_SEAS_DH.length != nseas) {
+            LAST_SEAS_DH = new double[nseas][6];
+            LAST_SEAS_DTMAX = new double[nseas][6];
+            LAST_SEAS_DH_G = new double[nseas];
+            LAST_SEAS_DS_RMS = new double[nseas];
+            LAST_SEAS_ICEVOL = new double[nseas];
+        }
+        System.arraycopy(st.t, 0, SEAS_T0, 0, st.t.length);
+        System.arraycopy(st.s, 0, SEAS_S0, 0, st.s.length);
+        for (int b = 0; b < 6; b++) { LAST_SEAS_DH[si][b] = 0.0; LAST_SEAS_DTMAX[si][b] = 0.0; }
+        LAST_SEAS_DH_G[si] = 0.0; LAST_SEAS_DS_RMS[si] = 0.0; LAST_SEAS_ICEVOL[si] = 0.0;
+        double iv = 0.0, aw = 0.0, nn = 0.0;
+        for (int j = 1; j < g.ny - 1; j++) {
+            double ar = g.cellAreaM2(j);
+            for (int i = 0; i < g.nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                iv += ar * st.iceThickness[j * g.nx + i];
+                aw += ar; nn += ar;
+            }
+        }
+        SEAS_ICE0 = iv; SEAS_A0 = aw; SEAS_N0 = nn;
+    }
+
+    /** 季末结算（只在 {@link #SEASON_RES_DIAG} 时由季循环调用）。 */
+    static void seasonResEnd(OceanGrid g, OceanState st, int si, int nseas, double seasonSeconds) {
+        if (!SEASON_RES_DIAG || SEAS_T0 == null || LAST_SEAS_DH == null) return;
+        int nx = g.nx, ny = g.ny;
+        double rhoCp = 4.0e6;
+        double[] area = new double[6];
+        double dSsum = 0.0, dSnow = 0.0;
+        for (int j = 1; j < ny - 1; j++) {
+            int b = Math.min(5, (int) (Math.abs(Math.toDegrees(g.latAt(j))) / 15.0));
+            double ar = g.cellAreaM2(j);
+            for (int i = 0; i < nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int js = j * nx + i;
+                int wl = Math.min(g.wetLayers[js], g.nz);
+                double colT = 0.0, dmax = 0.0, ss = 0.0;
+                // T 按全柱 k=0..nz-1 求和（与 AUDIT19 的口径一致，便于交叉校验）；
+                for (int k = 0; k < g.nz; k++) {
+                    int q = st.idx(i, j, k);
+                    double d = st.t[q] - SEAS_T0[q];
+                    colT += g.dz[k] * d;
+                    if (Math.abs(d) > dmax) dmax = Math.abs(d);
+                }
+                // 盐只统计湿层（干层的 S 没有物理意义）。
+                for (int k = 0; k < wl; k++) {
+                    int q = st.idx(i, j, k);
+                    double ds = st.s[q] - SEAS_S0[q];
+                    ss += ds * ds;
+                }
+                double dh = ar * rhoCp * colT / seasonSeconds;
+                LAST_SEAS_DH[si][b] += dh;
+                LAST_SEAS_DH_G[si] += dh;
+                if (dmax > LAST_SEAS_DTMAX[si][b]) LAST_SEAS_DTMAX[si][b] = dmax;
+                dSsum += ar * ss; dSnow += ar * wl;
+                area[b] += ar;
+            }
+        }
+        for (int b = 0; b < 6; b++) if (area[b] > 0.0) LAST_SEAS_DH[si][b] /= area[b];
+        if (SEAS_A0 > 0.0) LAST_SEAS_DH_G[si] /= SEAS_A0;
+        LAST_SEAS_DS_RMS[si] = dSnow > 0.0 ? Math.sqrt(dSsum / dSnow) : 0.0;
+        double iv = 0.0;
+        for (int j = 1; j < ny - 1; j++) {
+            double ar = g.cellAreaM2(j);
+            for (int i = 0; i < nx; i++) if (g.isWet(i, j)) iv += ar * st.iceThickness[j * nx + i];
+        }
+        LAST_SEAS_ICEVOL[si] = (iv - SEAS_ICE0) / 1.0e9;
+    }
+
     /**
      * ★ 2026-11-03：S 初值用物理纬向剖面（高纬淡、副热带咸）。
      * 默认关；A/B 用 NSINIT=1。这不是拟合：高纬表层淡（~34）是海洋气候学的基本事实，
@@ -710,6 +814,7 @@ public final class StaticOceanSolver {
             java.util.Arrays.fill(iceAreaSum, 0.0);
             for (int si = 0; si < nseas; si++) {
                 double th = (nseas == 1) ? theta : (2.0 * Math.PI * si / nseas);
+                seasonResBegin(grid, st, si, nseas);   // A3 诊断臂（默认关）
                 baro = BarotropicSolver.update(grid, st, periodic, th, parent);
                 if (DEBUG_FINITE) { String b = firstNonFinite(grid, st); if (b != null) System.out.println("NONFINITE_STAGE baro yr=" + yr + " si=" + si + " " + b); }
                 // update() 覆盖了 u/v，但 vBaroclinic/w 仍是上一季的 ⟹ 先清掉。
@@ -821,6 +926,7 @@ public final class StaticOceanSolver {
                 if (com.EyeOfHarmonyBuffer.sim.ocean.staticcore.VelocityProjection.CLOSE_MERIDIONAL) {
                     com.EyeOfHarmonyBuffer.sim.ocean.staticcore.VelocityProjection.closeMeridional(grid, st);
                 }
+                seasonResEnd(grid, st, si, nseas, AdvectionDiffusionSolver.SEASON_SECONDS);   // A3 诊断臂（默认关）
                 // ★ 2026-11-06：存下**本季**的表层 T（每年覆盖 ⇒ 最后年的值即收敛后的年循环）。
                 {
                     double[] snap = new double[n2];
