@@ -217,6 +217,21 @@ public final class Vegetation {
         return v;
     }
 
+    /**
+     * 陆面反照率 —— **单一入口**（2026-12-05，U2）。
+     *
+     * <p>`Atmosphere.surfaceAlbedo(land)`（含雪盖分数）+ `Vegetation.albedoAdd(V)`，夹到 0.95。
+     * 此前这段只在 `StationaryWave.netColumnHeating` 里手写；耦合/探针若各写一份，同一格就会出现两个 α
+     * （A0① 直接违反）。本方法把「世界侧的陆面反照率」定义成唯一一处，耦合必须调它。
+     *
+     * @param pMmDay 该点的降水（mm/day）—— 只用于 `vegAt` 的闭式不动点
+     */
+    public static double landAlbedo(int x, int z, long seed, int cell, double tSurfK, double latRad, double pMmDay) {
+        double v = vegAt(x, z, seed, cell, vv -> pMmDay);
+        double a = Atmosphere.surfaceAlbedo(x, z, true, tSurfK, latRad) + albedoAdd(v);
+        return a > 0.95 ? 0.95 : a;
+    }
+
     /** 反照率相对 ALB_LAND 的增量：(ALB_DESERT - ALB_LAND)*(1 - V)。 */
     public static double albedoAdd(double v) {
         if (!VEGETATION_ON) return 0.0;

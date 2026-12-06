@@ -191,6 +191,17 @@ public final class Radiation {
      * **本来就是行星反照率（含云）** ⟹ **无缺口、不要重复加**。本层只补【地表能量平衡那一支】。
      */
     public static final double ALPHA_ATM = ATM_FRACTION * ALPHA_PLANET;
+    /**
+     * ★ 2026-12-05（S-B / R2 裁决）：**晴空大气反射**（Rayleigh + 气溶胶），无量纲，**0.06**。
+     *
+     * <p>为什么需要它：`ALPHA_ATM=0.21` 是**含云的全天空平均**，在柱里显式解析云之后
+     * 不能再用它当“大气反射”的底（旧的三次尝试：+20.5 / +14.3 / +2.6 W/m²，代码记“两者都不对”）。
+     * R2 的方案是：晴空用 0.06，云按 rc **叠加**（不再替换）。
+     *
+     * <p>出处：2026-11-29 注释里给出的“晴空部分（Rayleigh + 气溶胶 ≈ 0.06）”；
+     * 后续由 B-4（Rayleigh 散射）计算替代，届时本常数退出（A0-⑤）。
+     */
+    public static final double ALPHA_ATM_CLEAR = 0.06;
 
     /**
      * ★★★★★ **§7353 接线开关：把大气/云反射加进四处 {@code absSolar}。**
@@ -218,57 +229,12 @@ public final class Radiation {
      */
     public static boolean ATM_REFLECT = true;
 
-    /**
-     * ★ 2026-11-20（第③步）：**云的空间结构**。默认 false ⟹ 逐位不变。
-     *
-     * <p>现状：大气反射是**均匀**的 {@link #ALPHA_ATM}（=0.21，标定到地球行星反照率 0.30）。
-     * 打开后：按**本世界自己的降水**给云量，再乘到短波上：
-     * <pre>
-     *   cf = P / (P + P̄)          // P̄ = 本世界降水的面积加权平均（自算，随种子变）
-     *   asr *= (1 - cf * CLOUD_DA)
-     * </pre>
-     *
-     * <p>{@link #CLOUD_DA} 是唯一需要出处的常数：热带云辐射效应 −50～−60 W/m²，
-     * 按热带入射 ~450 W/m² 折算成反照率增量 **≈0.11**。
-     */
-    public static boolean CLOUD_ON = false;
-    /**
-     * 云相对晴空多反射的反照率增量（无量纲）—— **云区口径**。
-     *
-     * <p>推导：热带**云区**短波云辐射效应约 **−100 W/m²**、入射 ~450 W/m² ⟹ 反照率增量 ≈ **0.22**。
-     * 注意不能用区域平均的 −50 W/m²（那已含云量 cf）：公式里乘的就是 cf，所以这里必须是云区值。
-     * <p>校核：cf=0.5 时 0.5×0.22 ≈ 11% 短波削减 ≈ 50 W/m²，正好对上 0–10° 带的 +32～+50 W/m² 缺口。
-     */
-    public static final double CLOUD_DA = 0.22;
-    /**
-     * 云对**下行长波**的增量（W/m²，**云区**口径）。默认 0 ⟹ 逐位不变。
-     *
-     * <p>出处：北极云的长波云辐射效应约 **+25 W/m²（全天空）**、即云区约 **+50 W/m²**；
-     * 与短波的 −100 W/m² 相加，净 CRE 为负（与观测一致：北极云全年净冷却，但冬季增暖）。
-     */
-    public static double CLOUD_DLW = 0.0;
+    // ★ 2026-12-05：删除「降水派生云量 cf」通道（CLOUD_ON/CLOUD_DA/CLOUD_DLW）。
+    //   它只在表面加短波冷却（DLW 默认 0），TOA/OLR 侧没有对应项 ⟹ 不守恒（旧 WARN）。
+    //   云的长波已经由 ClimlabEBM.applyCloud → VerticalColumn 走 OLR/L↓ 双侧一致（实测 +16…+30 W/m²）。
 
-    private static double precipMeanCache = Double.NaN;
 
-    /** 本世界降水的面积加权平均（mm/day）——粗采样、只算一次。 */
-    public static synchronized double precipMean() {
-        if (!Double.isNaN(precipMeanCache)) return precipMeanCache;
-        double sum = 0.0, w = 0.0;
-        for (double latD = -80.0; latD <= 80.0; latD += 20.0) {
-            double cw = Math.max(0.05, Math.cos(Math.toRadians(latD)));
-            for (double lonD = 0.0; lonD < 360.0; lonD += 45.0) {
-                int x = (int) Math.round(lonD / 360.0 * 40000000.0);
-                int z = (int) Math.round((90.0 - latD) / 180.0 * 20000000.0);
-                for (int s = 0; s < 2; s++) {
-                    double th = s * Math.PI;
-                    sum += PrecipField.mmPerDay(x, z, 0L, 160000, th, 500_000) * cw;
-                    w += cw;
-                }
-            }
-        }
-        precipMeanCache = w > 0 ? sum / w : 1.0;
-        return precipMeanCache;
-    }    // ★ §7353 生产配置（2026-10-11 用户裁决：保持 true，依据见上）
+    // （2026-12-05 删除 precipMean：唯一调用者是已删除的 cf 通道。）    // ★ §7353 生产配置（2026-10-11 用户裁决：保持 true，依据见上）
 
     /**
      * ★★★★★ **§7353：到达【地表】的短波（W/m²）—— 四处 {@code absSolar} 的【单源】。**
@@ -282,8 +248,11 @@ public final class Radiation {
      * {@code StationaryWave:314} · {@code SimClimate:912}。集中在这里 ⟹ 将来不会再漏掉某一处。
      */
     public static double asrPlanet(double latRad, double dec, double albSfc) {
-        double s = insolation(latRad, dec) * (1.0 - albSfc);
-        return ATM_REFLECT ? s * (1.0 - ALPHA_ATM) : s;
+        // ★ 2026-12-05（S-B/B-2）：改用**柱两流**的线性系数（缓存，A0②）。
+        //   柱总吸收 = S0mu*(A_atm + T*(1−alb))；云由 applyCloud 显式参与（含替换法）。
+        double[] c = VerticalColumn.swTransfer(Math.toDegrees(latRad), Math.toDegrees(dec));
+        double s0mu = Math.max(1.0e-6, insolation(latRad, dec));
+        return s0mu * (c[1] + c[0] * (1.0 - albSfc));
     }
 
     /**
@@ -292,7 +261,10 @@ public final class Radiation {
      * 导致 skinTempLand/土壤/海表把“行星”当地表用；本方法纠正为地表口径。
      */
     public static double absSolarSurface(double latRad, double dec, double albSfc) {
-        return asrPlanet(latRad, dec, albSfc) * (1.0 - StationaryWave.ABS_ATM_FRAC);
+        // ★ 2026-12-05（S-B/B-2）：柱两流的地表项 = S0mu*T*(1−alb)（大气吸收已在 T 里扣掉）。
+        double[] c = VerticalColumn.swTransfer(Math.toDegrees(latRad), Math.toDegrees(dec));
+        double s0mu = Math.max(1.0e-6, insolation(latRad, dec));
+        return s0mu * c[0] * (1.0 - albSfc);
     }
 
     /** 地表吸收短波的显式别名。 */
@@ -607,22 +579,43 @@ public final class Radiation {
         //   ⇒ Ts 被解偏低 ⇒ qSens = chv*CP*(Ts-Ta) 偏负。见 §7405/§7432。
         //   已核对：wind / cosZenith 都不进长波（故传 0.0）；单调性保持（P1142）；
         //          开销 +280.9 us/点 = mmPerDay 的 0.8%（P1141）。
-        VerticalColumn vc = TL_VC.get();
-        // ★★ 2026-11-18（底层缺陷修复，开关默认关）：**廓线该用气温建，不是地表温度**。
-        //   `init(ts,...)` 会把整条柱锚在 ts 上（t[k]=ts−Γz）⟹ 海面越热，"大气"越热
-        //   ⟹ lwDown 暴涨 ⟹ 净长波几乎不随 ts 变 ⟹ **地表失去辐射阻尼**（≈5.5 W/m²/K 消失）。
-        //   后果：海表只能靠湍流/输运平衡，卡在比空气高 13 K，且海气耦合收敛极慢（§4.39/§4.40）。
-        vc.init(RAD_LW_PROFILE_FROM_AIR ? ta : ts, qa, beta, 0.0);
-        // ★★★ 2026-11-29：把**与 TOA 完全同一套**的云加进地表柱（守恒：云两侧都有账）。
-        boolean savedCloudLw = VerticalColumn.CLOUD_LW_ON;
-        boolean hasLat = !Double.isNaN(latDeg);
+        // ★ 2026-12-05（U4 配套）：L↓ 只依赖 (ta,qa,beta,lat) —— 生产口径（廓线锚 ta）下可以【提出去算一次】，
+        //   这是皮温 Newton 求解能把 60 次辐射降到 1 次的关键。
         double lwDown;
-        if (hasLat) {
-            VerticalColumn.CLOUD_LW_ON = ClimlabEBM.applyCloud(vc, latDeg);
-            try { lwDown = vc.lwDown(); } finally { VerticalColumn.CLOUD_LW_ON = savedCloudLw; }
+        if (RAD_LW_PROFILE_FROM_AIR) {
+            lwDown = lwDownAt(ta, qa, beta, latDeg);
         } else {
-            lwDown = vc.lwDown();
+            // 旧口径（ts 锚）：L↓ 依赖 ts，不能提出去。保留为诊断分支。
+            VerticalColumn vc = TL_VC.get();
+            vc.init(ts, qa, beta, 0.0);
+            boolean saved = VerticalColumn.CLOUD_LW_ON;
+            if (!Double.isNaN(latDeg)) {
+                VerticalColumn.CLOUD_LW_ON = ClimlabEBM.applyCloud(vc, latDeg);
+                try { lwDown = vc.lwDown(); } finally { VerticalColumn.CLOUD_LW_ON = saved; }
+            } else {
+                lwDown = vc.lwDown();
+            }
         }
+        return componentsCore(ts, absSolar, ta, qa, chv, beta, lwDown);
+    }
+
+    /**
+     * 下行长波 L↓（W/m²）：**只依赖 (ta, qa, beta, latDeg)**。仅在 {@code RAD_LW_PROFILE_FROM_AIR}
+     * 为真（生产口径，裁决 435）时有意义 —— 此时整条柱锚在气温上，与皮温无关。
+     * 云与 TOA 用同一套（{@link ClimlabEBM#applyCloud}）。
+     */
+    public static double lwDownAt(double ta, double qa, double beta, double latDeg) {
+        VerticalColumn vc = TL_VC.get();
+        vc.init(ta, qa, beta, 0.0);
+        if (Double.isNaN(latDeg)) return vc.lwDown();
+        boolean savedCloudLw = VerticalColumn.CLOUD_LW_ON;
+        VerticalColumn.CLOUD_LW_ON = ClimlabEBM.applyCloud(vc, latDeg);
+        try { return vc.lwDown(); } finally { VerticalColumn.CLOUD_LW_ON = savedCloudLw; }
+    }
+
+    /** 纯代数部分：给定 L↓ 返回 [Qsw, Qlw, Qsen, Qlat]（单一公式，skinTempLand 也走这里）。 */
+    public static double[] componentsCore(double ts, double absSolar, double ta, double qa, double chv, double beta,
+                                          double lwDown) {
         double lwNet = SIGMA * ts * ts * ts * ts - lwDown;
         double h = chv * CP * (ts - ta);
         double le = beta * chv * LV * Math.max(0.0, PrecipField.qSat(ts) - qa);
@@ -640,17 +633,53 @@ public final class Radiation {
         return c[0] - c[1] - c[2] - c[3];
     }
 
-    /** 解陆地皮温（K），`beta = 1`。二分，60 次足够 double 收敛。 */
+    /** 解陆地皮温（K），`beta = 1`。 */
     public static double skinTempLand(double absSolar, double ta, double qa, double chv) {
         return skinTempLand(absSolar, ta, qa, chv, 1.0);
     }
 
-    /** 解陆地皮温（K），带地表湿润度 `beta`。上界抬到 360 K（干沙漠皮温会接近 320 K）。 */
+    /**
+     * 解陆地皮温（K），带地表湿润度 `beta`。上界 360 K（干沙漠皮温接近 320 K）。
+     *
+     * <p>★ 2026-12-05（U4 配套）：**60 次二分 → 保护性 Newton**。关键性质：生产口径下 L↓ 只依赖
+     * (ta, qa, beta, lat)，与皮温无关 ⟹ **只算一次辐射**，Newton 每步只剩代数。单次 ≈0.2 ms（原 ≈6 ms）。
+     * <p>收敛判据 1e-4 K（与旧二分相同）；Newton 步越界时退回二分，单调函数保证全局收敛。
+     */
     public static double skinTempLand(double absSolar, double ta, double qa, double chv, double beta) {
+        return skinTempLand(absSolar, ta, qa, chv, beta, Double.NaN);
+    }
+
+    /** 带纬度（柱内会带与 TOA 同一套云；NaN ⟹ 不加云）。 */
+    public static double skinTempLand(double absSolar, double ta, double qa, double chv, double beta, double latDeg) {
+        if (!RAD_LW_PROFILE_FROM_AIR) return skinTempBisect(absSolar, ta, qa, chv, beta, latDeg);
+        double lwDown = lwDownAt(ta, qa, beta, latDeg);
+        double lo = 180.0, hi = 360.0;
+        double t = Math.max(lo + 1.0, Math.min(hi - 1.0, ta));
+        for (int it = 0; it < 60; it++) {
+            double f = coreResidual(t, absSolar, ta, qa, chv, beta, lwDown);
+            if (f > 0.0) lo = t; else hi = t;
+            double d = coreResidual(t + 0.5, absSolar, ta, qa, chv, beta, lwDown)
+                     - coreResidual(t - 0.5, absSolar, ta, qa, chv, beta, lwDown);
+            double tn = Math.abs(d) > 1.0e-9 ? t - f / d : 0.5 * (lo + hi);
+            if (!(tn > lo && tn < hi)) tn = 0.5 * (lo + hi);
+            if (Math.abs(tn - t) < 1.0e-4) return tn;
+            t = tn;
+        }
+        return t;
+    }
+
+    private static double coreResidual(double ts, double absSolar, double ta, double qa, double chv, double beta,
+                                       double lwDown) {
+        double[] c = componentsCore(ts, absSolar, ta, qa, chv, beta, lwDown);
+        return c[0] - c[1] - c[2] - c[3];
+    }
+
+    /** 旧二分（仅当柱锚 ts 时使用；生产口径不走这里）。 */
+    private static double skinTempBisect(double absSolar, double ta, double qa, double chv, double beta, double latDeg) {
         double lo = 180.0, hi = 360.0;
         for (int i = 0; i < 60; i++) {
             double mid = 0.5 * (lo + hi);
-            if (residual(mid, absSolar, ta, qa, chv, beta) > 0.0) lo = mid; else hi = mid;
+            if (residual(mid, absSolar, ta, qa, chv, beta, latDeg) > 0.0) lo = mid; else hi = mid;
             if (hi - lo < 1.0e-4) break;
         }
         return 0.5 * (lo + hi);

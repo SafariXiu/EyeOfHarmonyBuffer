@@ -211,8 +211,10 @@ public final class AirSeaCoupling {
                             + fi * (aIce - com.EyeOfHarmonyBuffer.sim.atmos.Radiation.ALB_SEA);
                 }
             }
+            // ★ 2026-12-05（陆面进柱解）：耦合路径同样带陆面项（缓存场，按 worldSeed）。
+            double[] asrL = LandColumn.season(g, cur.key.worldSeed, s);
             double[] tSa = com.EyeOfHarmonyBuffer.sim.atmos.FtorColumn.solveCellMean(
-                    tsC, chvC, albC, wetC, nx, ny, lat, dec);
+                    tsC, chvC, albC, wetC, asrL, nx, ny, lat, dec);
             for (int j = 0; j < ny; j++)
                 for (int i = 0; i < nx; i++) {
                     if (!g.isWet(i, j)) continue;

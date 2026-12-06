@@ -2,6 +2,8 @@ package com.EyeOfHarmonyBuffer.sim.atmos;
 
 import com.EyeOfHarmonyBuffer.sim.world.WorldContract;
 
+import java.util.HashMap;
+
 /**
  * §500 ★★★★★★★ **完整垂直维度：单柱辐射—对流平衡（RCE）内核。**
  *
@@ -104,7 +106,8 @@ public final class VerticalColumn {
      * 地球晴空约 265；补上本项后 288 K 的 OLR≈277、EBM 平衡温度由 260 K（雪球）升到 275 K（暖支）。
      * <p>⚠ 它会改所有用到 {@link Radiation#components} 的表面温度 ⟹ 全量门 + 重钉后才能翻默认。
      */
-    public static boolean KM_WELLMIXED_ON = false;
+    // ★ 2026-12-05（用户裁决）：**固定为真、删除开关**。充分混合温室项是物理，不是可选修正；
+    //   留着开关只会让探针（不建自辐射态）与生产（建）跑在两套光路上——那正是口径漂移。
     /**
      * §503 ★★★★★★★ **水汽反馈**：参考柱的水汽路径（kg/m²）。
      *
@@ -194,12 +197,10 @@ public final class VerticalColumn {
         //     K_M = TAU0_LW*F_WELLMIXED/MASS_TOTAL   （TAU0_LW=6 ⇔ Isca ir_tau_eq=6，有出处）
         //   实测（NOLR）：K_M=5.81e-5 ⟹ 288 K 时 OLR≈277；平衡温度 260 K(雪球) → 275 K(暖支)。
         //   默认 false ⟹ 一字不改（K_M 仍由字段初值 0.0 提供，探针手动赋值照旧生效）。
-        if (KM_WELLMIXED_ON) {
-            // 设计式的**两半**（本类 :100-114）。此前只补 K_M、K_W 仍用 OLR_K，
-            // 这等于只恢复了 10% 的那一半：参考柱依然是 τ≈4 而不是设计上的 τ=6。
-            K_M = TAU0_LW * F_WELLMIXED / MASS_TOTAL;
-            K_W = TAU0_LW * (1.0 - F_WELLMIXED) / W_REF;
-        }
+        // 设计式的**两半**（本类 :100-114）。此前只补 K_M、K_W 仍用 OLR_K，
+        // 这等于只恢复了 10% 的那一半：参考柱依然是 τ≈4 而不是设计上的 τ=6。
+        K_M = TAU0_LW * F_WELLMIXED / MASS_TOTAL;
+        K_W = TAU0_LW * (1.0 - F_WELLMIXED) / W_REF;
         // ★ §504 记账：这里【曾经】无条件写 K_M = 0.0，而 setupOptics() 每个 radiation() 子步都调一次
         //   ⇒ 探针赋的 K_M 立刻被清掉：二分时四个不同 K_M 给出【完全相同】的 OLR=336.621 / tau=5.050，
         //     整列标定结果是废的（是仪器 bug，不是物理结论）。K_M 改由字段初值 0.0 提供，此处不再覆盖。
@@ -319,6 +320,72 @@ public final class VerticalColumn {
     public static double CLOUD_ALPHA_CLEAR = 0.0;
     /** 云滴有效半径 [m] / 不对称因子；首版输入，出处待核对（Martin 1994 / Slingo 1989）。 */
     public double cloudReM = 10.0e-6, cloudAsym = 0.85;
+
+    /**
+     * 从第 `layer` 层到 TOA 的短波上行透过率（纯吸收，逐层 trSw 连乘）。
+     *
+     * <p>★ 2026-12-05（B-0 体检）：云替换 `ALPHA_ATM` 时，能离开行星的只是 `rc*trUp`，
+     * 不是 `rc`。用全量 rc 会把行星反照率逐格扣掉 0.03–0.05（实测 B0b：0.241→0.212 等）。
+     */
+    private double swTrAbove(int layer) {
+        double t = 1.0;
+        for (int k = 0; k < layer; k++) {
+            t *= Math.exp(-(tauSwOf(P_EDG[k + 1]) - tauSwOf(P_EDG[k])));
+        }
+        return t;
+    }
+
+
+    // ==================== 短波线性系数缓存（2026-12-05，S-B/B-1）====================
+    /**
+     * ★ B-1：按 (lat,dec) 缓存柱两流短波的线性系数。
+     *
+     * <p>为什么可缓存：短波透过率只依赖气压廓线（tauSwOf(p)）与云（由 lat 决定），
+     * 与 ta/qa/地表反照率无关；且对 alb 是一次反射 ⟹ 线性。
+     *
+     * <pre>
+     *   T      = 到达地表的透过率（含云反射与大气吸收）
+     *   A_atm  = 大气吸收的份额（= asr(alb=0)/S0mu − T）
+     *   地表吸收 = S0mu*T*(1−alb)
+     *   柱总吸收 = S0mu*(A_atm + T*(1−alb))
+     * </pre>
+     *
+     * <p>失效：ClimlabEBM.buildSelfRadiationState() 重建云剖面时调用 clearSwTransfer()。
+     */
+    private static final ThreadLocal<HashMap<Long, double[]>> SW_TRANSFER =
+            ThreadLocal.withInitial(HashMap::new);
+
+    /** 清空短波系数缓存（云剖面变化后必须调用）。 */
+    public static void clearSwTransfer() {
+        SW_TRANSFER.get().clear();
+    }
+
+    /** 返回 {T, A_atm}（见 SW_TRANSFER 的说明）。 */
+    public static double[] swTransfer(double latDeg, double decDeg) {
+        long key = Double.doubleToLongBits(latDeg) * 1000003L + Double.doubleToLongBits(decDeg);
+        double[] c = SW_TRANSFER.get().get(key);
+        if (c != null) return c;
+        double latR = Math.toRadians(latDeg), decR = Math.toRadians(decDeg);
+        double s0mu = Math.max(1.0e-6, Radiation.insolation(latR, decR));
+        double mu = Math.max(0.05, s0mu / S0);
+        VerticalColumn vc = new VerticalColumn();
+        vc.init(280.0, PrecipField.qAir(280.0), 1.0, 0.0);
+        boolean cl = ClimlabEBM.applyCloud(vc, latDeg);
+        boolean saved = CLOUD_SW_ON;
+        CLOUD_SW_ON = cl;
+        try {
+            vc.albedoOverride = 0.0;
+            vc.radiation(mu, 0.0);
+            double t = vc.swSfcDown / s0mu;
+            double aAtm = vc.asr / s0mu - t;
+            if (!Double.isFinite(t) || !Double.isFinite(aAtm)) { t = 0.8; aAtm = 0.1; }
+            c = new double[]{Math.max(0.0, Math.min(1.0, t)), Math.max(0.0, Math.min(1.0, aAtm))};
+        } finally {
+            CLOUD_SW_ON = saved;
+        }
+        SW_TRANSFER.get().put(key, c);
+        return c;
+    }
 
     /** 单层云短波反射率（保守散射近似；未计多次反射）。 */
     private double cloudSwR() {
@@ -454,7 +521,9 @@ public final class VerticalColumn {
         //   云按 rc 再叠加 —— 这样「云的总行星反照率随云量上升」才成立（云才净冷却，与地球一致）。
         //   旧值 0.0 让云短波完全消失 ⟹ 云净加热 +20 W/m²（实测）；
         //   「alphaAtm − rc」的守恒写法又让云短波中性 ⟹ 云仍净加热 +2.6。两者都不对。
-        if (cloudSw) alphaAtm = Math.max(0.0, Math.min(1.0, alphaAtm - rc));
+        // ★ 2026-12-05（B-0 体检）：替换量必须是【能到 TOA 的那一份】⟹ rc*trUp。
+        //   R2（晴空 0.06 + 云叠加）实测使全球反照率 0.305→0.206（多吸收 33.5 W/m²）⟹ 需先修云量/云光学，暂缓。
+        if (cloudSw) alphaAtm = Math.max(0.0, Math.min(1.0, alphaAtm - rc * swTrAbove(cloudLayer)));
         sDn[0] = S0 * mu * (1.0 - alphaAtm);
         for (int k = 0; k < N; k++) {
             double trSw = Math.exp(-(tauSwOf(P_EDG[k + 1]) - tauSwOf(P_EDG[k])));
@@ -538,7 +607,9 @@ public final class VerticalColumn {
         //   云按 rc 再叠加 —— 这样「云的总行星反照率随云量上升」才成立（云才净冷却，与地球一致）。
         //   旧值 0.0 让云短波完全消失 ⟹ 云净加热 +20 W/m²（实测）；
         //   「alphaAtm − rc」的守恒写法又让云短波中性 ⟹ 云仍净加热 +2.6。两者都不对。
-        if (cloudSw) alphaAtm = Math.max(0.0, Math.min(1.0, alphaAtm - rc));
+        // ★ 2026-12-05（B-0 体检）：替换量必须是【能到 TOA 的那一份】⟹ rc*trUp。
+        //   R2（晴空 0.06 + 云叠加）实测使全球反照率 0.305→0.206（多吸收 33.5 W/m²）⟹ 需先修云量/云光学，暂缓。
+        if (cloudSw) alphaAtm = Math.max(0.0, Math.min(1.0, alphaAtm - rc * swTrAbove(cloudLayer)));
         sDn[0] = S0 * mu * (1.0 - alphaAtm);
         // ★ 2026-11-14（1b 审计）：**不再除以 mu**。本柱的 cosZenith 是【日平均】insolation/S0，
         //   几何路径（1/mu）已经包含在日平均里；再除一次 mu 等于重复计算太阳高度角

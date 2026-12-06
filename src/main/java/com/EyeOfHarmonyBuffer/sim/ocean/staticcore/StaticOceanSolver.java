@@ -59,6 +59,11 @@ public final class StaticOceanSolver {
     /** 之后每季的 Picard 次数（热启动）。 */
     public static int PIC_WARM = 1;
 
+    /** 诊断（2026-12-06）：每季 T 稳态解的最终残差 [K/s] 与是否走了 fallback。只记录，不参与任何计算。 */
+    public static final double[] LAST_T_RES = new double[64];
+    public static final boolean[] LAST_T_FALLBACK = new boolean[64];
+    public static int LAST_T_RES_N = 0;
+
     /**
      * 多年循环的最大年数。
      * <p>★ 2026-11-02 实测（seed 0，4 季/年，KT + 分层 KV + 冰）：
@@ -739,13 +744,18 @@ public final class StaticOceanSolver {
                         surfaceT = SurfaceTemperatureSolver.solve(grid, periodic, th, fallback, st);
                         AdvectionDiffusionSolver.init(grid, st, surfaceT);
                         double tRes = BiCGSTABT.solve(grid, st, surfaceT, advMaxIter, 1.0e-6);
+                        boolean tFallback = false;
                         if (!Double.isFinite(tRes) || tRes > 1.0) {
                             adv = AdvectionDiffusionSolver.solve(grid, st, surfaceT,
                                 Math.max(advMaxIter, 5000));
                             tRes = adv.residual;
+                            tFallback = true;
                         } else {
                             adv = new AdvectionDiffusionSolver.Result(0, tRes);
                         }
+                        // 诊断（2026-12-06）：记录每季 T 稳态解的最终残差与是否走了 fallback。只记录，不参与计算。
+                        if (LAST_T_RES_N < LAST_T_RES.length) { LAST_T_RES[LAST_T_RES_N] = tRes; LAST_T_FALLBACK[LAST_T_RES_N] = tFallback; }
+                        LAST_T_RES_N++;
                     }
                     if (SALT_TRACE) System.out.println("SALT_TRACE pre_S  yr=" + yr + " si=" + si + " " + saltTotal(grid, st));
                     // 3D 盐度：默认稳态 SOR；PROGNOSTIC_S_ON 时走季节内 flux-form 时间步。

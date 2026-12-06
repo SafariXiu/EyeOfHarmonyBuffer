@@ -57,7 +57,7 @@ public final class FtorColumn {
         }
         VerticalColumn vc = new VerticalColumn();
         int jt = ny / 2;
-        vc.init(ts[jt], PrecipField.RH_SEA * PrecipField.qSat(ts[jt]), 1.0, 0.0);
+        vc.init(ts[jt], PrecipField.qAir(ts[jt]), 1.0, 0.0);
         double tSfcCol = 0.0;
         int kTrop = 0;
         double bestDp = 1e300;
@@ -94,6 +94,7 @@ public final class FtorColumn {
         // 隐式三对角 Newton
         double[] tSa = new double[ny];
         for (int j = 0; j < ny; j++) tSa[j] = ts[j] - 8.0;   // 初值（收敛后无关）
+        double lastMaxR = -1.0;
         double[] F = new double[ny], dF = new double[ny], b = new double[ny];
         double[] a = new double[ny], c = new double[ny], d = new double[ny];
         for (int iter = 0; iter < 200; iter++) {
@@ -126,8 +127,10 @@ public final class FtorColumn {
             dx[ny - 1] = dpx[ny - 1];
             for (int j = ny - 2; j >= 0; j--) dx[j] = dpx[j] - cpx[j] * dx[j + 1];
             for (int j = 0; j < ny; j++) tSa[j] += dx[j];
+            lastMaxR = maxR;
             if (maxR < 1e-3) break;
         }
+        LAST_MAXR = lastMaxR;
         return tSa;
     }
 
@@ -153,6 +156,24 @@ public final class FtorColumn {
      */
     public static double[] solveCellMean(double[] ts, double[] chv, double[] alb, boolean[] wet,
                                          int nx, int ny, double[] latRad, double dec) {
+        return solveCellMean(ts, chv, alb, wet, null, nx, ny, latRad, dec);
+    }
+
+    /**
+     * ★ 2026-12-05（陆面进柱解，用户裁决「物理正确」）：把**陆面**也算进纬向柱收支。
+     *
+     * <pre>  F_j = [ Σ_海((asrP−asrS)+lwNet+SH+LH) + Σ_陆 asrP_陆 ] / nx − OLR_j + transport_j = 0 </pre>
+     *
+     * <p>陆面柱净为何就是 `asrP_陆`：陆面**无热容**（皮温是诊断解）⟹ 地表瞬时平衡 `asrS = lwNet+SH+LH`
+     * ⟹ 柱净只剩 `asrP − OLR`；OLR 与海面同一根柱（裁决 435，锚 T_sa）。
+     * 陆面反照率的皮温由 {@link #landColumnAsrPlanet} 解（含 β，用稳态互补桶）。
+     *
+     * @param asrPLand 逐格陆面柱净（W/m²，干格有效；湿格填 0）；null ⟹ 纯海洋口径（逐位不变）
+     */
+    public static double LAST_MAXR = -1.0;
+
+    public static double[] solveCellMean(double[] ts, double[] chv, double[] alb, boolean[] wet, double[] asrPLand,
+                                         int nx, int ny, double[] latRad, double dec) {
         double cp = Radiation.CP;
         double R = WorldContract.R_EFF;
         double dphi = Math.PI / ny;
@@ -162,13 +183,17 @@ public final class FtorColumn {
         int[] nW = new int[ny];
         double[] tsBar = new double[ny], albBar = new double[ny], chvBar = new double[ny];
         double[] sumAsrP = new double[ny], sumAsrS = new double[ny], sumTs4 = new double[ny];
+        double[] sumLand = new double[ny];
         double[] qsTs = new double[nx * ny];
         for (int j = 0; j < ny; j++) {
-            double sT = 0, sC = 0, sA = 0, sP = 0, sS = 0, s4 = 0;
+            double sT = 0, sC = 0, sA = 0, sP = 0, sS = 0, s4 = 0, sL = 0;
             int n = 0;
             for (int i = 0; i < nx; i++) {
                 int js = j * nx + i;
-                if (!wet[js]) continue;
+                if (!wet[js]) {
+                    if (asrPLand != null) sL += asrPLand[js];
+                    continue;
+                }
                 double t = ts[js];
                 sT += t; sC += chv[js]; sA += alb[js];
                 sP += Radiation.asrPlanet(latRad[j], dec, alb[js]);
@@ -181,19 +206,26 @@ public final class FtorColumn {
             tsBar[j] = n > 0 ? sT / n : 288.0;
             chvBar[j] = n > 0 ? sC / n : 0.0;
             albBar[j] = n > 0 ? sA / n : Radiation.ALB_SEA;
-            sumAsrP[j] = sP; sumAsrS[j] = sS; sumTs4[j] = s4;
+            sumAsrP[j] = sP; sumAsrS[j] = sS; sumTs4[j] = s4; sumLand[j] = sL;
         }
 
-        // 热带盈余 -> Hadley 质量流（与旧解同一套：纬向平均量）
+        // 热带盈余 -> Hadley 质量流。有陆面时按**整带平均**（/nx），否则按湿格平均（旧口径逐位不变）。
         double surplus = 0.0;
         for (int j = 0; j < ny; j++) {
-            if (Math.abs(latRad[j]) >= phiH || nW[j] == 0) continue;
-            double nn = sumAsrP[j] / nW[j] - ClimlabEBM.vcolOlr(tsBar[j], Math.toDegrees(latRad[j]));
+            if (Math.abs(latRad[j]) >= phiH) continue;
+            double bandAsrP;
+            if (asrPLand == null) {
+                if (nW[j] == 0) continue;
+                bandAsrP = sumAsrP[j] / nW[j];
+            } else {
+                bandAsrP = (sumAsrP[j] + sumLand[j]) / nx;
+            }
+            double nn = bandAsrP - ClimlabEBM.vcolOlr(tsBar[j], Math.toDegrees(latRad[j]));
             surplus += nn * 2.0 * Math.PI * R * R * Math.cos(latRad[j]) * dphi;
         }
         VerticalColumn vc = new VerticalColumn();
         int jt = ny / 2;
-        vc.init(tsBar[jt], PrecipField.RH_SEA * PrecipField.qSat(tsBar[jt]), 1.0, 0.0);
+        vc.init(tsBar[jt], PrecipField.qAir(tsBar[jt]), 1.0, 0.0);
         double tSfcCol = 0.0;
         int kTrop = 0;
         double bestDp = 1e300;
@@ -221,18 +253,19 @@ public final class FtorColumn {
 
         double[] tSa = new double[ny];
         for (int j = 0; j < ny; j++) tSa[j] = tsBar[j] - 8.0;
+        double lastMaxR = -1.0;
         double[] F = new double[ny], dF = new double[ny], b = new double[ny];
         double[] a = new double[ny], c = new double[ny], d = new double[ny];
         for (int iter = 0; iter < 200; iter++) {
             double maxR = 0.0;
             for (int j = 0; j < ny; j++) {
-                if (nW[j] == 0) { F[j] = 0.0; dF[j] = 1.0; continue; }
+                if (nW[j] == 0 && asrPLand == null) { F[j] = 0.0; dF[j] = 1.0; continue; }
                 F[j] = netCell(j, tSa[j], tSa, latRad, D, cosF, wDiv, nx, ny, ts, chv, wet,
-                        tsBar, sumAsrP, sumAsrS, sumTs4, qsTs, nW);
+                        tsBar, sumAsrP, sumAsrS, sumTs4, sumLand, qsTs, nW);
                 dF[j] = netCell(j, tSa[j] + 0.5, tSa, latRad, D, cosF, wDiv, nx, ny, ts, chv, wet,
-                        tsBar, sumAsrP, sumAsrS, sumTs4, qsTs, nW)
+                        tsBar, sumAsrP, sumAsrS, sumTs4, sumLand, qsTs, nW)
                         - netCell(j, tSa[j] - 0.5, tSa, latRad, D, cosF, wDiv, nx, ny, ts, chv, wet,
-                        tsBar, sumAsrP, sumAsrS, sumTs4, qsTs, nW);
+                        tsBar, sumAsrP, sumAsrS, sumTs4, sumLand, qsTs, nW);
                 maxR = Math.max(maxR, Math.abs(F[j]));
             }
             for (int j = 0; j < ny; j++) {
@@ -256,10 +289,42 @@ public final class FtorColumn {
             double[] dx = new double[ny];
             dx[ny - 1] = dpx[ny - 1];
             for (int j = ny - 2; j >= 0; j--) dx[j] = dpx[j] - cpx[j] * dx[j + 1];
-            for (int j = 0; j < ny; j++) tSa[j] += dx[j];
+            // 2026-12-05：有陆面时 F 的常数项很大，首步 Newton 可能过冲 ⟹ 步长夹到 ±25 K（只影响非收敛初段）。
+            for (int j = 0; j < ny; j++) {
+                double s = dx[j];
+                if (s > 25.0) s = 25.0; else if (s < -25.0) s = -25.0;
+                tSa[j] += s;
+            }
+            lastMaxR = maxR;
             if (maxR < 1e-3) break;
         }
+        LAST_MAXR = lastMaxR;
         return tSa;
+    }
+
+    /**
+     * 陆面柱净 **asrP_陆**（W/m²）：陆面无热容 ⟹ 柱净 = asrPlanet(α_陆(皮温))。
+     *
+     * <p>皮温由地表能量平衡解（{@link Radiation#skinTempLand(double,double,double,double,double,double)}），
+     * β 用**稳态互补桶** {@link Radiation#bucketBeta}（P/E_p，O(1)；不用 SoilMoisture 的 4.4 ms/点自旋）；
+     * α 走 {@link Vegetation#landAlbedo} 单一入口（含植被暗化），与 netColumnHeating 同一处。
+     *
+     * <p>⚠ 已知近似（v1）：解皮温时的空气温度由调用方给（耦合里 = 世界气候 surfaceTemp），
+     * 尚未与解出的 T_sa 做不动点迭代；影响只经雪线，量级待测。
+     */
+    public static double landColumnAsrPlanet(double latRad, double dec, double ta, double qa, double chv,
+                                             int x, int z, long seed, int cell, double pMmDay) {
+        double ts = ta;
+        double beta = 1.0;
+        for (int it = 0; it < 2; it++) {
+            double alpha = Vegetation.landAlbedo(x, z, seed, cell, ts, latRad, pMmDay);
+            double asrS = Radiation.absSolarSurface(latRad, dec, alpha);
+            double ep = Radiation.potentialEvapMmDay(ts, qa, chv);
+            if (it == 0) beta = Radiation.bucketBeta(pMmDay, ep);
+            ts = Radiation.skinTempLand(asrS, ta, qa, chv, beta, Math.toDegrees(latRad));
+        }
+        double alpha = Vegetation.landAlbedo(x, z, seed, cell, ts, latRad, pMmDay);
+        return Radiation.asrPlanet(latRad, dec, alpha);
     }
 
     /** solveCellMean 的单纬带残差：逐格表面项的超前平均 + 纬向辐射柱 + 输送。 */
@@ -267,13 +332,12 @@ public final class FtorColumn {
                                   double[] latRad, double[] D, double[] cosF, double[] wDiv,
                                   int nx, int ny, double[] ts, double[] chv, boolean[] wet,
                                   double[] tsBar, double[] sumAsrP, double[] sumAsrS,
-                                  double[] sumTs4, double[] qsTs, int[] nW) {
+                                  double[] sumTs4, double[] sumLand, double[] qsTs, int[] nW) {
         int n = nW[j];
-        double qa = PrecipField.RH_SEA * PrecipField.qSat(ta);
+        double qa = PrecipField.qAir(ta);
         double latDeg = Math.toDegrees(latRad[j]);
-        double[] comp = Radiation.components(tsBar[j], 0.0, ta, qa, 1.0, 1.0, latDeg);
-        double lwDown = Radiation.SIGMA * Math.pow(tsBar[j], 4) - comp[1];
-        double lwNetMean = sumTs4[j] / n - lwDown;
+        // L↓ 与皮温无关（生产口径）⟹ 用 componentsCore 只算一次代数，不必重建辐射柱
+        double lwDown = Radiation.lwDownAt(ta, qa, 1.0, latDeg);
         double sh = 0.0, lh = 0.0;
         for (int i = 0; i < nx; i++) {
             int js = j * nx + i;
@@ -284,7 +348,17 @@ public final class FtorColumn {
             if (dq > 0.0) lh += c * Radiation.LV * dq;
         }
         double olr = ClimlabEBM.vcolOlr(ta, latDeg);
-        double f = (sumAsrP[j] - sumAsrS[j]) / n + lwNetMean + sh / n + lh / n - olr;
+        double f;
+        if (sumLand == null) {
+            // 纯海洋口径（旧行为，逐位不变）
+            double lwNetMean = (n > 0) ? sumTs4[j] / n - lwDown : 0.0;
+            f = (sumAsrP[j] - sumAsrS[j]) / n + lwNetMean + sh / n + lh / n - olr;
+        } else {
+            // 整带口径（海+陆都除以 nx）：陆面柱净 = asrP_陆（地表瞬时平衡）
+            double nf = (double) n / nx;
+            double lwTerm = (n > 0) ? (sumTs4[j] / n - lwDown) * nf : 0.0;
+            f = (sumAsrP[j] - sumAsrS[j]) / nx + lwTerm + sh / nx + lh / nx + sumLand[j] / nx - olr;
+        }
         double tR = (j < ny - 1) ? tSa[j + 1] : tSa[j];
         double tL = (j > 0) ? tSa[j - 1] : tSa[j];
         double dR = (j < ny - 1) ? D[j + 1] : D[j];
@@ -304,7 +378,7 @@ public final class FtorColumn {
     public static double columnNet(double sstK, double taK, double latRad, double chv, double alb, double dec) {
         double asrP = Radiation.asrPlanet(latRad, dec, alb);
         double asrS = Radiation.absSolarSurface(latRad, dec, alb);
-        double qa = PrecipField.RH_SEA * PrecipField.qSat(taK);
+        double qa = PrecipField.qAir(taK);
         double[] comp = Radiation.components(sstK, asrS, taK, qa, chv, 1.0, Math.toDegrees(latRad));
         double olr = ClimlabEBM.vcolOlr(taK, Math.toDegrees(latRad));
         return (asrP - asrS) + comp[1] + comp[2] + comp[3] - olr;

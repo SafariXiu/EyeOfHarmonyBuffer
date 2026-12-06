@@ -322,6 +322,16 @@ public final class AdvectionDiffusionSolver {
     public static double LAST_SURF_HEAT_EXPECT_CLEAN_J = 0.0;
     /** 诊断（F1-L1）：仅【无相变】格点的 Σ|delivered − expect|（闭合残差）。 */
     public static double LAST_SURF_HEAT_ERR_J = 0.0;
+    /**
+     * ★ 2026-12-06（P0.4，**诊断臂，默认关**）：逐格表面净热累积 [J/m²]（可正可负）。
+     * <p>为什么要它：稳态判据要的是「逐格年时间平均残差 mean_t(q)」，
+     * 而 `q(年平均态)` 与 `mean_t(q)` 差 1–2 个数量级（AUDIT8 实测 median 74 vs 全球 +8.7）。
+     * <p>用法：探针置 `QCELL_J = new double[nx*ny]`、`QCELL_DIAG = true`，跑满一年后
+     * `q̄ = QCELL_J[js] / 年秒数`。**不参与任何状态运算** ⟹ 默认关时逐位不变、不进 configStamp。
+     */
+    public static boolean QCELL_DIAG = false;
+    /** 逐格累积器（长度 nx*ny；由探针分配与本线程使用，求解器只做 +=）。 */
+    public static double[] QCELL_J = null;
 
     // Stage B 诊断累计（kg/m2，全球格点求和）；探针在 solve 前置零。
     public static double LAST_SNOWFALL_KG = 0.0;
@@ -1308,6 +1318,10 @@ public final class AdvectionDiffusionSolver {
                     t0f = Math.max(200.0, Math.min(400.0, t0f));
                     // ★ 2026-11-17（F1 L1）：纯诊断，`+=` 不参与任何状态运算 ⟹ 不影响数值。
                     double delJ = RHO0 * CP_SEA * Math.max(1.0, g.dz[0]) * (t0f - ts);
+                    if (QCELL_DIAG && QCELL_J != null) {   // P0.4 诊断臂（默认关）
+                        // 顶层那一份已含在 qEff 里；**穿透到次层的短波**必须补上，否则 q̄ 系统性偏小
+                        QCELL_J[js] += qEff * dtS + Math.max(0.0, qsw0 - qswLayer(qsw0, g.dz, 0)) * dtS;
+                    }
                     LAST_SURF_HEAT_IN_J += Math.abs(qEff * dtS);
                     LAST_SURF_HEAT_EXPECT_J += Math.abs(expectJ);
                     LAST_SURF_HEAT_DELIVERED_J += Math.abs(delJ);
@@ -1525,6 +1539,7 @@ public final class AdvectionDiffusionSolver {
                         }
                         tbar -= melted * OceanConstants.RHO_ICE * OceanConstants.L_FUSION
                                 / (RHO0 * CP_SEA * hNew);
+                        if (QCELL_DIAG && QCELL_J != null) QCELL_J[js] -= melted * OceanConstants.RHO_ICE * OceanConstants.L_FUSION;   // P0.4：底部融冰潜热
                         LAST_BASAL_MELT_M += melted;
                         if (ib) ibBasal += melted;
                     }
@@ -1669,12 +1684,14 @@ public final class AdvectionDiffusionSolver {
                                         / (RHO0 * CP_SEA * Math.max(g.dz[0], hNew));
                                 lastIceBaseSinkK += dSink * Math.max(0.05, g.cosLat(j));
                                 tbar -= dSink;
+                                if (QCELL_DIAG && QCELL_J != null) QCELL_J[js] += -LAST_ICE_BASE_FLUX * dtSub;   // P0.4：冰底导热（正=海洋失热）
                             }
                             double dH = st.iceThickness[js] - iceNow;   // >0 = 冰长大
                             if (dH > 0.0) {
                                 // A3-④：冰是水冻出来的 ⟹ 水里必须失掉同额潜热（无条件）。
                                 tbar -= dH * OceanConstants.RHO_ICE * OceanConstants.L_FUSION
                                         / (RHO0 * CP_SEA * Math.max(g.dz[0], hNew));
+                                if (QCELL_DIAG && QCELL_J != null) QCELL_J[js] -= dH * OceanConstants.RHO_ICE * OceanConstants.L_FUSION;   // P0.4：结冰潜热
                             }
                             if (SUBCOOL_TRACE) {
                                 lastIceCells++;

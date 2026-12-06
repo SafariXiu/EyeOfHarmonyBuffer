@@ -384,7 +384,7 @@ public final class SeasonalZonal {
             VerticalColumn.setupOptics();
         }
         if (!COLUMN_WELLMIXED) {
-            VerticalColumn.KM_WELLMIXED_ON = false;
+            // 2026-12-05：KM 已固定为真（开关删除），此处不再改光路。
             VerticalColumn.K_M = 0.0;
             VerticalColumn.setupOptics();
         }

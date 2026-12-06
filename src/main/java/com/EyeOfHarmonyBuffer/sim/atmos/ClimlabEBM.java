@@ -89,7 +89,7 @@ public final class ClimlabEBM {
 
     /** ON 分支的 OLR(W/m2)：世界大气（Clausius-Clapeyron 水汽 + 既有宽带长波）。 */
     public static double physicalOlr(double tsK) {
-        double q = PrecipField.RH_SEA * PrecipField.qSat(tsK);
+        double q = PrecipField.qAir(tsK);
         double cwv = q * Atmosphere.RHO_AIR * PrecipField.H_MOIST;
         return StationaryWave.olrClear(tsK, cwv);
     }
@@ -302,6 +302,13 @@ public final class ClimlabEBM {
 
     public static boolean hasCloudProfile() { return CLOUD_FRAC_19 != null; }
 
+    /**
+     * 诊断（2026-12-06，只读）：19 点云量剖面（0…90°，5° 间隔）的拷贝；null = 尚未建立。
+     * <p>为什么要它：交接文档长期引用"全球云量 0.344"，但此前**没有任何公开测量入口**，
+     * 该数字因此不可复现（见 `README/仓库守则.md` B1-③）。本方法只读，不改变任何计算。
+     */
+    public static double[] cloudFractionProfile() { return CLOUD_FRAC_19 == null ? null : CLOUD_FRAC_19.clone(); }
+
     // ---- 自算辐射的世界状态（AWBC → 生产接线，2026-11-18）----------------------
     /**
      * 世界上下文：自算云剖面要用 `Atmosphere.windAt` 的**本世界风**算 chv。
@@ -384,7 +391,6 @@ public final class ClimlabEBM {
         VerticalColumn.W_REF = 50.0;
         // 同一把尺子：K_M/K_W 必须由 (TAU0_LW, F_WELLMIXED, W_REF) **重新导出**，
         // 否则第二次构建会用第一次遗留的系数（这正是 NIDEM 的 A/B 分歧源）。
-        VerticalColumn.KM_WELLMIXED_ON = true;
         VerticalColumn.setupOptics();
         resetOhtCache();
 
@@ -402,7 +408,7 @@ public final class ClimlabEBM {
                 // ★ 2026-12-03（C 全耦合）：EBM 内部必须用自己的解，不能走 Atmosphere.oceanBaseK，
                 //   否则耦合基线（海洋）会反过来喂 EBM ⟹ 自引用。
                 double ts = tOceanK(latRad);
-                double qa = PrecipField.RH_SEA * PrecipField.qSat(Atmosphere.surfaceTemp(0, z, seed, cell, th));
+                double qa = PrecipField.qAir(Atmosphere.surfaceTemp(0, z, seed, cell, th));
                 double[] uv = Atmosphere.windAt(0, z, seed, cell, th, gs);
                 double chv = Radiation.bulkCoeff(0.0, Math.hypot(uv[0], uv[1]));
                 eSum += Radiation.potentialEvapMmDay(ts, qa, chv);
@@ -589,7 +595,7 @@ public final class ClimlabEBM {
     }
 
     public static double vcolOlr(double tsK, double latDeg) {
-        double qa = PrecipField.RH_SEA * PrecipField.qSat(tsK);
+        double qa = PrecipField.qAir(tsK);
         VerticalColumn vc = TL_VCOL.get();
         vc.init(tsK, qa, 1.0, 0.0);
         boolean cloud = applyCloud(vc, latDeg);

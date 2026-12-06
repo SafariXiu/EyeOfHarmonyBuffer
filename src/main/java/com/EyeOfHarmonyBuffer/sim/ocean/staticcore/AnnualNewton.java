@@ -71,7 +71,9 @@ public final class AnnualNewton {
                     chvS[j * nx + i] = f.airState((int) Math.round(g.xOf(i)), zz, theta)[2];
                 }
             }
-            double[] tsa = FtorColumn.solveCellMean(tsC, chvS, albC, wetC, nx, ny, lat, dec);
+            // ★ 2026-12-05（陆面进柱解）：陆面柱净从 LandColumn 的缓存场取（每世界算一次）。
+            double[] asrL = LandColumn.season(g, worldSeed, s);
+            double[] tsa = FtorColumn.solveCellMean(tsC, chvS, albC, wetC, asrL, nx, ny, lat, dec);
             for (int j = 0; j < ny; j++)
                 for (int i = 0; i < nx; i++)
                     if (g.isWet(i, j)) field[s][j * nx + i] = tsa[j];

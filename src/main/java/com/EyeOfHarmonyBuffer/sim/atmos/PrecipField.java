@@ -291,6 +291,16 @@ public final class PrecipField {
     }
 
     /**
+     * 近地面比湿 `q_a = RH_SEA · qSat(ta)` —— **单一入口**（2026-12-05，U1）。
+     *
+     * <p>此前这条式子在同一仓库里手写了 12 处（DSF 3、FtorColumn 4、ClimlabEBM 3、本类 1、…），
+     * 公式相同但改 `RH_SEA` 语义时必然漏改（口径漂移）。行为逐位不变。
+     */
+    public static double qAir(double taK) {
+        return RH_SEA * qSat(taK);
+    }
+
+    /**
      * 比湿（kg/kg）。
      *
      * @param tSfcSl 该点的**海平面**温度（K）—— 陆地要先加回递减率。
@@ -888,8 +898,12 @@ public final class PrecipField {
         // ---- F_net = qRad + qSens + qLat（qLat 用旧闭合的 w 估出的 P ⇒ 一次前向代入）----
         double cwv = q * RHO_AIR * H_MOIST;
         double ts = Radiation.skinTempLand(absSolar, tQ, RH_SEA * qSat(tQ) * depl, chv, beta);
-        // 2026-11-24 口径审计：absSolar 是地表吸收；柱净辐射要用行星 ASR。
-        double asrPlanet = absSolar / (1.0 - StationaryWave.ABS_ATM_FRAC);
+        // ★ 2026-12-05（S-B）：地表吸收改由柱两流给出 ⟹ 行星 ASR = 地表 + 大气吸收（同一套系数）。
+        double decRad = Atmosphere.subsolarLat(theta);
+        double[] swc = com.EyeOfHarmonyBuffer.sim.atmos.VerticalColumn.swTransfer(
+                Math.toDegrees(latRad), Math.toDegrees(decRad));
+        double s0mu = Math.max(1.0e-6, Radiation.insolation(latRad, decRad));
+        double asrPlanet = absSolar + s0mu * swc[1];
         double qRad = asrPlanet - StationaryWave.olrColumn(ts, cwv);
         double qSens = chv * Radiation.CP * (ts - tQ);
         double pEst = precip(q, wOld) * 86400.0 * 1000.0;          // mm/day
@@ -1985,7 +1999,11 @@ public final class PrecipField {
      * <p>§241.1 硬伤 1（单一标量配不平两个季节）是<b>标定问题</b>：观测的日平均涡动 MFC
      * 季节反差远大于观测降水的季节反差。在「物理自洽」判据下这不构成关闭理由。
      */
-    public static boolean EDDY_PLACEMENT_FROM_OBS = true;
+    // ★ 2026-12-05（P 驱动场，用户裁决「不靠表」）：**改为 false** —— 用模型自己的
+    //   gate*K*W'' 物理式，而不是 EDDY_MFC_REF(1e-4) x 观测月表。
+    //   实测（EddyAB）：极地 P 19.5→1.6、副热带 0→2.3~3.6、涡动 MFC 峰从两极移到 45–60°。
+    //   ⚠ 表路径与 EDDY_MFC_REF / EDDY_ANCHOR_PME 的清理待后续轮次（它们仍被 SH 锚定分支引用）。
+    public static boolean EDDY_PLACEMENT_FROM_OBS = false;
 
     /** A-ii 的基准幅值（kg/(m^2 s)）—— 按既定口径标定（45~55 夏 = GPCP 2.565）。 */
     public static double EDDY_MFC_REF = 1.0e-4;   // [A 标定点 2]
@@ -2543,7 +2561,7 @@ public final class PrecipField {
 
     /** **纬向平均**近地面比湿（kg/kg，RH = RH_SEA）。涡动链专用，不读 BETA_OVERRIDE。 */
     public static double zonalQ(double latRad, double theta) {
-        return RH_SEA * qSat(zonalSlTemp(latRad, theta));
+        return qAir(zonalSlTemp(latRad, theta));
     }
 
     /** 涡动链的标量 X(lat,theta)，单位统一为 kg/m^2。见 {@link #EDDY_VAR}。 */
@@ -4280,7 +4298,10 @@ public static double wTerrain(int x, int z, long seed, int cell, double u, doubl
         // 风暴轴：瞬变斜压涡动的水汽通量辐合。
         // 只取辐合侧（mfc>0）：辐散侧（副热带）的「变干」已经由 w_zm 的下沉支表达，
         // 再减一次就是重复计数。
-        if (withEddy) {
+        // ★ 2026-12-05（性能）：`QE_ADJUST=true` 时本块的 `p +=` 在 :4347 被跳过（QE 收支已含涡动 MFC），
+        //   但它仍会**再算一次** `eddyMfc`（模型式很贵：多次 columnWater/W''）以及 SH 锚定。
+        //   ⟹ QE 开时整块跳过（输出逐位不变，只省时间）。
+        if (withEddy && !QE_ADJUST) {
             double mfc = eddyMfc(lat, theta);
             // ★ 2026-10-16（goal-3355454e）：锚点 P -> (P - E)，仅南半球内带 50~35S ✓
             //   （出处与全部数字见 EDDY_ANCHOR_PME 的注释 ✓；关时逐位不变 ✓）

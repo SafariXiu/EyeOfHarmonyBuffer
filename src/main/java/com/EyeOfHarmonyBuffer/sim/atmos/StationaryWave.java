@@ -412,7 +412,8 @@ public final class StationaryWave {
      *
      * <p>⚠ 置 0.0 可逐位恢复旧行为（旧行为已确证错误，保留只作 A/B）。
      */
-    public static double ABS_ATM_FRAC = 0.20;
+    // ★ 2026-12-05（S-B）：删除 ABS_ATM_FRAC（0.20）。它是“地表=行星×0.8”的旧口径替身；
+    //   现在大气吸收份额由柱两流算出（VerticalColumn.swTransfer(...)[1]），不再需要常数。
 
     private static final ThreadLocal<VerticalColumn> TL_OLR =
             ThreadLocal.withInitial(VerticalColumn::new);
@@ -488,14 +489,6 @@ public final class StationaryWave {
         //     （否则反照率通道会缺失，植被→降水反馈只闭合了一半 ✗）
         final double pForVeg = pMmDay;
         final boolean isLandHere = k > 0.5;
-        double veg = isLandHere
-                  ? Vegetation.vegAt(x, z, seed, cell, vv -> pForVeg)
-                  : 1.0;
-        // ★ 2026-10-15：带纬度（海冰/雪反照率需要纬度算冰厚 ✓）；开关关时逐位不变 ✓
-        double albHere = Atmosphere.surfaceAlbedo(x, z, isLandHere, ta, lat)
-                       + (isLandHere ? Vegetation.albedoAdd(veg) : 0.0);
-        if (albHere > 0.95) albHere = 0.95;
-        double absSolar = Radiation.absSolarSurface(lat, dec, albHere);   // §7353 单源
         double qa = PrecipField.Q_FROM_SOURCE
                   ? PrecipField.moistureFromSource(x, z, seed, cell, theta, gradStep, ta, 0.0, k, u[0], u[1])
                   : PrecipField.moisture(ta, 0.0, k);
@@ -514,7 +507,27 @@ public final class StationaryWave {
                 }
             }
         }
-        double ts = Radiation.skinTempLand(absSolar, ta, qa, chv, beta);
+        // ★★ 2026-12-05（U4，用户裁决「物理正确」）：**雪线属于皮温，不是空气温度**。
+        //   旧版先用 ta 算反照率、再解 ts ⟹ 雪线被「空气温度」决定（口径错）。
+        //   现在做反照率↔皮温的定点迭代（2 次足够：α 只通过 snowFraction 依赖 ts）。
+        double albHere, ts;
+        if (isLandHere) {
+            double tsIt = ta;
+            double albIt = Vegetation.landAlbedo(x, z, seed, cell, tsIt, lat, pForVeg);
+            for (int it = 0; it < 2; it++) {
+                if (albIt > 0.95) albIt = 0.95;
+                tsIt = Radiation.skinTempLand(Radiation.absSolarSurface(lat, dec, albIt), ta, qa, chv, beta);
+                albIt = Vegetation.landAlbedo(x, z, seed, cell, tsIt, lat, pForVeg);
+            }
+            albHere = albIt > 0.95 ? 0.95 : albIt;
+            ts = tsIt;
+        } else {
+            // 海洋分支**逐位不变**（U4 只裁陆面；海面冰反照率仍用表诊断冰厚，留给 U3/U5）。
+            albHere = Atmosphere.surfaceAlbedo(x, z, false, ta, lat);
+            if (albHere > 0.95) albHere = 0.95;
+            ts = Radiation.skinTempLand(Radiation.absSolarSurface(lat, dec, albHere), ta, qa, chv, beta);
+        }
+        double absSolar = Radiation.absSolarSurface(lat, dec, albHere);   // §7353 单源
         double qLat = LV_W * pMmDay;
         double qSens = chv * Radiation.CP * (ts - ta);
         // ★★★ §443：柱长波吸收的【水汽依赖】（文献 Jalihal & Mikolajewicz 2025 的主导项）。
@@ -528,7 +541,10 @@ public final class StationaryWave {
             // §455：物理口径 F_net = ASR_planet - OLR + LH + SH。
             // 2026-11-24 口径审计：absSolar 现在是【地表吸收短波】；柱净辐射要用【行星 ASR】。
             //   gerb 撒哈拉：行星 ASR 312.4 ≈ TOA 净短波 314；地表吸收 = 312.4*0.8 = 249.9。
-            double asrPlanet = absSolar / (1.0 - ABS_ATM_FRAC);
+            // ★ 2026-12-05（S-B）：行星 ASR = 地表吸收 + 大气吸收（同一套柱两流系数）。
+            double[] swc = VerticalColumn.swTransfer(Math.toDegrees(lat), Math.toDegrees(dec));
+            double s0mu = Math.max(1.0e-6, Radiation.insolation(lat, dec));
+            double asrPlanet = absSolar + s0mu * swc[1];
             qRad = asrPlanet - olrColumn(ts, cwv);
         } else {
             double absFrac = (WVLW_K > 0.0) ? (1.0 - Math.exp(-WVLW_K * cwv)) : 1.0;

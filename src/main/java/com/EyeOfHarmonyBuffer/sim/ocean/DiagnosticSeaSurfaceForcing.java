@@ -29,7 +29,6 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
     public static long ABL_ATMO_CALLS = 0, ABL_ADV_CALLS = 0, ABL_STEP_CALLS = 0;
     public static double ABL_MIN_THETA = Double.POSITIVE_INFINITY;
     /** RS-P0 G6-1 landmine: cloud LW surface increment without a TOA/OLR counterpart -- warn once. */
-    private static boolean WARNED_NONCONSERVATIVE_CLOUD_LW = false;
     public static double ABL_MAX_THETA = Double.NEGATIVE_INFINITY;
     public static double ABL_LAST_BEFORE = Double.NaN, ABL_LAST_AFTER = Double.NaN;
 
@@ -54,7 +53,7 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         c = new AtmosphereBoundaryLayer1D(new double[]{2.0, 10.0, 30.0});
         double tclim = Atmosphere.surfaceTemp(x, z, seed, cell, theta);
         if (!Double.isFinite(tclim)) return null;
-        double qclim = PrecipField.RH_SEA * PrecipField.qSat(tclim);
+        double qclim = PrecipField.qAir(tclim);
         double[] uv = Atmosphere.windAt(x, z, seed, cell, theta, gradStep);
         for (int n = 0; n < c.z.length; n++) {
             c.theta[n] = tclim;
@@ -74,7 +73,7 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         ABL_ADV_CALLS++;
         ABL_LAST_BEFORE = c.theta[0];
         double freeT = Atmosphere.surfaceTemp(x, z, seed, cell, theta);
-        double freeQ = PrecipField.RH_SEA * PrecipField.qSat(freeT);
+        double freeQ = PrecipField.qAir(freeT);
         double[] uv = Atmosphere.windAt(x, z, seed, cell, theta, gradStep);
         c.coupledSurfaceStep(dt, tsK, qs, freeT, freeQ, uv[0], uv[1],
                 Atmosphere.RHO_AIR, PrecipField.CP_AIR, Radiation.LV,
@@ -110,7 +109,7 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
             double tAtm = tp.tAtm(x, z, theta);
             if (Double.isFinite(tAtm)) ta = tAtm;
         }
-        double qa = PrecipField.RH_SEA * PrecipField.qSat(ta);
+        double qa = PrecipField.qAir(ta);
         double[] uv = Atmosphere.windAt(x, z, seed, cell, theta, gradStep);
         double u = uv[0], v = uv[1];
         // 2026-11-20（D1b）：沃克项在 Atmosphere.windAt 里加（这里不再重复，避免双计）。
@@ -134,16 +133,8 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
                 chv = Radiation.bulkCoeff(0.0, windEff);
             }
         }
-        // 2026-11-20（第③步）：云量由本世界降水给出（默认关 ⟹ cf=0 ⟹ 逐位不变）
-        double cf = 0.0;
-        if (Radiation.CLOUD_ON) {
-            double p = com.EyeOfHarmonyBuffer.sim.atmos.PrecipField.mmPerDay(x, z, seed, cell, theta, 500_000);
-            if (p > 0.0 && Double.isFinite(p)) {
-                double pm = Radiation.precipMean();
-                cf = p / (p + Math.max(1.0e-6, pm));
-            }
-        }
-        double[] a = new double[]{ta, qa, chv, windEff, u, v, cf};
+        // 2026-12-05：降水派生云量 cf 通道已删除（不守恒，且云的长波已由 applyCloud 双侧一致）。
+        double[] a = new double[]{ta, qa, chv, windEff, u, v};
         if (!Atmosphere.EQ_WALKER_ON && !AdvectionDiffusionSolver.D3_ICE_ATMOS_ON
                 && !ATMOS_ABL_1D_ON) {
             if (ATMO.size() > 200000) ATMO.clear();
@@ -254,15 +245,6 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         }
         double alb = aOcean + iceFraction * (aIce - aOcean);
         double asr = Radiation.absSolarSurface(lat, dec, alb);
-        if (Radiation.CLOUD_ON && Radiation.CLOUD_DLW != 0.0 && !WARNED_NONCONSERVATIVE_CLOUD_LW) {
-            WARNED_NONCONSERVATIVE_CLOUD_LW = true;
-            System.out.println("WARN NONCONSERVATIVE_CLOUD_LW cf*CLOUD_DLW enters the surface with no TOA/OLR counterpart (RS-P0 G6-1)");
-        }
-        if (Radiation.CLOUD_ON) {
-            asr *= (1.0 - at[6] * Radiation.CLOUD_DA);
-            // 云的**下行长波**增量（正值=加热地表）
-            return Radiation.residual(sstK, asr, ta, qa, chv, 1.0, Math.toDegrees(lat)) + at[6] * Radiation.CLOUD_DLW;
-        }
         return Radiation.residual(sstK, asr, ta, qa, chv, 1.0, Math.toDegrees(lat));
     }
 
