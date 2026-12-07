@@ -230,8 +230,8 @@ public final class R3Momentum {
         for (int j = 1; j < ny - 1; j++) {
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
-                int im = (i - 1 + nx) % nx;
-                int ip = (i + 1) % nx;
+                int im = g.westOf(i);
+                int ip = g.eastOf(i);
                 double mxE = g.isWet(ip, j) ? 0.5 * (mx[j * nx + i] + mx[j * nx + ip]) : 0.0;
                 double mxW = g.isWet(im, j) ? 0.5 * (mx[j * nx + im] + mx[j * nx + i]) : 0.0;
                 double myN = g.isWet(i, j + 1) ? 0.5 * (my[j * nx + i] + my[(j + 1) * nx + i]) : 0.0;

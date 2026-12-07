@@ -42,8 +42,12 @@ public final class MeltPondCesm {
         double meltt = Math.max(0.0, meltIceMperS);
         double melts = Math.max(0.0, meltSnowMperS);
         double frain = Math.max(0.0, rainKgM2S);
+        // ★ 2026-12-07（单位 bug 修复）：meltt/melts 是**速率** [m/s]，×ρ 得 kg/(m²·s)，必须再 ×dt 才是 kg/m²。
+        //   原式只有降水项乘了 dt，融冰/融雪两项漏乘 ⟹ 融水被低估 86400 倍，
+        //   面积被低估 sqrt(86400)≈294 倍 ⟹ 融池实际上永远长不起来（实测 apnd ~1e-3、hpnd ~8e-4，
+        //   而物理上 8.6 cm 的融冰应当形成 ~7 cm 的水当量池塘）。
         volpn += RFRAC / OceanConstants.RHO_FRESH
-                * (meltt * OceanConstants.RHO_ICE + melts * OceanConstants.RHO_SNOW
+                * ((meltt * OceanConstants.RHO_ICE + melts * OceanConstants.RHO_SNOW) * dt
                 + frain * dt) * aice;
 
         // CICE formula is in Celsius: Tp = 0 - Td = -TD; Tsfc is surface C.

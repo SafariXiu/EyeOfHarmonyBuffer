@@ -42,6 +42,52 @@ public final class StaticOceanSolver {
      */
     public static int SEASONAL_N = 4;
 
+    // ------------------------------------------------------------------
+    // T2 pure-function support (2026-12-07): M(x) must not leak global state
+    // ------------------------------------------------------------------
+
+    /**
+     * Snapshot ALL mutable (non-final) static fields of this class.
+     *
+     * WHY reflection instead of a hand-written list: this class has 49 mutable statics.
+     * A hand-written list misses one sooner or later -- that is exactly how SEASONAL_YEARS
+     * leaked (M(x) sets it to 1 and never restores it, so every later production solve
+     * silently runs 1 year while believing it runs 20). Reflection cannot miss.
+     */
+    public static Object[] snapshotStatics() {
+        java.lang.reflect.Field[] fs = StaticOceanSolver.class.getDeclaredFields();
+        java.util.ArrayList<Object> vals = new java.util.ArrayList<>();
+        for (java.lang.reflect.Field f : fs) {
+            int m = f.getModifiers();
+            if (!java.lang.reflect.Modifier.isStatic(m) || java.lang.reflect.Modifier.isFinal(m)) continue;
+            try { f.setAccessible(true); vals.add(f.get(null)); } catch (Throwable e) { vals.add(null); }
+        }
+        return vals.toArray();
+    }
+
+    /** Write a {@link #snapshotStatics()} snapshot back. Field order is the same by construction. */
+    public static void restoreStatics(Object[] snap) {
+        if (snap == null) return;
+        java.lang.reflect.Field[] fs = StaticOceanSolver.class.getDeclaredFields();
+        int i = 0;
+        for (java.lang.reflect.Field f : fs) {
+            int m = f.getModifiers();
+            if (!java.lang.reflect.Modifier.isStatic(m) || java.lang.reflect.Modifier.isFinal(m)) continue;
+            if (i >= snap.length) break;
+            try { f.setAccessible(true); f.set(null, snap[i]); } catch (Throwable e) { /* never mask the primary exception */ }
+            i++;
+        }
+    }
+
+    /** Do two snapshots agree (arrays compared by value)? */
+    public static boolean staticsEqual(Object[] a, Object[] b) {
+        if (a == null || b == null || a.length != b.length) return false;
+        for (int i = 0; i < a.length; i++) {
+            if (!java.util.Arrays.deepEquals(new Object[]{a[i]}, new Object[]{b[i]})) return false;
+        }
+        return true;
+    }
+
     /**
      * ★ 2026-11-12（交接文档 §11.3 B1，用户批准）：收尾时把 {@code iceFraction} 与冰厚统一到年平口径。
      *
@@ -925,6 +971,9 @@ public final class StaticOceanSolver {
                         if (LAST_T_RES_N < LAST_T_RES.length) { LAST_T_RES[LAST_T_RES_N] = tRes; LAST_T_FALLBACK[LAST_T_RES_N] = tFallback; }
                         LAST_T_RES_N++;
                     }
+                    // ★ 2026-12-07（T2 账本）：T 是**稳态解**，在解上逐格求 adv/diff 得方程残差。
+                    //   放在这里 ⟹ 无论走 BiCGSTAB 还是 SOR fallback，都只求一次，不重复记账。
+                    AdvectionDiffusionSolver.evaluateSteadyTerms(grid, st);
                     if (SALT_TRACE) System.out.println("SALT_TRACE pre_S  yr=" + yr + " si=" + si + " " + saltTotal(grid, st));
                     // 3D 盐度：默认稳态 SOR；PROGNOSTIC_S_ON 时走季节内 flux-form 时间步。
                     AdvectionDiffusionSolver.Result sR;

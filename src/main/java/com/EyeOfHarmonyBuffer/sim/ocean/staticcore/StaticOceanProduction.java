@@ -193,6 +193,8 @@ public final class StaticOceanProduction {
         // Stage F：KPP 默认关时哈希不变。
         if (KppBoundaryLayer.ON) h = h * 31 + 0x4B5050L;
         // ★ 2026-11-17（海冰 Stage A）：默认关时哈希不变（A3-④/A3-⑤）。
+        // ★ 2026-12-07：PHASE2 之前**漏在哈希外** ⟹ 开它不会失效缓存（N5 那类坑）。
+        if (AdvectionDiffusionSolver.PHASE2) h = h * 31 + 1;
         if (AdvectionDiffusionSolver.ICE_STATE_V2) h = h * 31 + 1;
         if (AdvectionDiffusionSolver.SNOW_ON) h = h * 31 + 1;
         if (AdvectionDiffusionSolver.LATERAL_MELT_ON) {

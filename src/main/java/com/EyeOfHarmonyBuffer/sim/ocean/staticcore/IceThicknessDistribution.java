@@ -164,6 +164,7 @@ public final class IceThicknessDistribution {
         OceanGrid g = st.grid;
         int x = (int) Math.round(g.xOf(i));
         int z = (int) Math.round(g.zOf(j));
+        double dVsum = 0.0;   // 本步该格的总体积变化（融池的水源）
         for (int c = 0; c < NCAT; c++) {
             double a = area[c][js];
             if (a <= EPS) continue;
@@ -205,6 +206,7 @@ public final class IceThicknessDistribution {
                 TRACE_N++;
             }
             v += dV;
+            dVsum += dV;
             if (v <= 0.0 || a <= EPS) {
                 area[c][js] = 0.0;
                 volume[c][js] = 0.0;
@@ -234,6 +236,13 @@ public final class IceThicknessDistribution {
         }
         // Lateral melt is applied by FloeSizeDistribution after thermoStep.
         if (ITD_REMAP_ON) remapCategories(js);
+        // ★ 2026-12-07（A0-③⑤）：融池更新放在**它被读取的同一个方法**里（见上方 pond 变量），
+        //   这样「读得到、不演化」在结构上不可能再发生。旧分支（!PHASE2）也走同一个入口。
+        double aTot = totalArea(js), vTot = totalVolume(js);
+        double tsfcPond = Double.isFinite(st.iceSurfaceTemp[js]) ? st.iceSurfaceTemp[js] : tf;
+        double meltRate = (aTot > 1.0e-9 && dt > 0.0)
+                ? Math.max(0.0, -dVsum) / aTot / dt : 0.0;
+        AdvectionDiffusionSolver.updateMeltPond(st, js, aTot, vTot, tsfcPond, meltRate, 0.0, dt);
     }
 
     /**
@@ -278,11 +287,17 @@ public final class IceThicknessDistribution {
     public void transport(OceanState st, SeaSurfaceForcing f, double theta, double dt) {
         LAST_AREA_BEFORE = 0.0; LAST_AREA_AFTER = 0.0;
         LAST_RIDGE_LOST = 0.0; LAST_RIDGE_VOL = 0.0; LAST_RIDGE_COUNT = 0L;
+        LAST_RIDGE_AREA_IN = 0.0; LAST_RIDGE_AREA_OUT = 0.0;
+        LAST_RIDGE_VOL_IN = 0.0; LAST_RIDGE_VOL_OUT = 0.0;
+        LAST_RIDGE_PREV_IN = 0.0; LAST_RIDGE_PREV_OUT = 0.0;
+        LAST_RIDGE_ORPHAN_VOL = 0.0; LAST_RIDGE_ORPHAN = 0L;
         int n = st.iceFraction.length;
         double[] areaBefore = null;
+        double[] volBefore = null;
         if (RIDGING_ON) {
             areaBefore = new double[n];
-            for (int js = 0; js < n; js++) areaBefore[js] = totalArea(js);
+            volBefore = new double[n];
+            for (int js = 0; js < n; js++) { areaBefore[js] = totalArea(js); volBefore[js] = totalVolume(js); }
         }
         if (!st.fsd.initialized) st.fsd.initFromState(st);
         for (int c = 0; c < NCAT; c++) {
@@ -302,14 +317,24 @@ public final class IceThicknessDistribution {
         for (int js = 0; js < n; js++) LAST_AREA_AFTER += totalArea(js);
         // Ridging must use the area loss *before* syncToState caps total area;
         // otherwise the cap loss and the ridging loss double-count.
+        // ★★ 2026-12-07（读完 transportIce 之后的裁决）：**ITD 层不做第二套 ridging**。
+        //
+        // 原因：脊化（面积开阖 + 体积保留）**已经**在 {@code AdvectionDiffusionSolver.transportIce}
+        // 里实现了，而且是正确的三连闭合：
+        //   areaAfterRidging / areaAfterConvergence / areaAfterVolumeConvergence，
+        // 每个的注释都写明"**体积/雪由调用方保留**"⟹ 面积缩小、体积不动 ⟹ 厚度上升。
+        //
+        // 这里如果再来一次，就是**同一份物理算两遍**：面积被扣两次（本类原 redistribute），
+        // 或者体积被堆两次（本类的 ridgeVolume）。两者都破坏守恒——实测：
+        //   · redistribute 版：面积重复扣减，drop ≠ LOST（4/5 种子不通过）
+        //   · ridgeVolume 版：每年凭空造冰 +0.9%～+1.9%（ASSERT-2 抓到）
+        //
+        // 所以：{@code RIDGING_ON} 恒为 false；ITD 只负责"多档容器 + 档间重映射"（ITD_REMAP_ON），
+        // 不负责脊化。脊化的唯一入口是 transportIce 的面积闭合。
         if (RIDGING_ON && areaBefore != null) {
             for (int js = 0; js < n; js++) {
                 double lost = areaBefore[js] - totalArea(js);
-                if (lost > EPS) {
-                    redistribute(js, lost);
-                    st.fsd.reconcile(st, js);
-                    st.fsd.breakup(js, lost);
-                }
+                if (lost > EPS) { st.fsd.reconcile(st, js); st.fsd.breakup(js, lost); }
             }
         }
         syncToState(st);
@@ -334,10 +359,55 @@ public final class IceThicknessDistribution {
      * @param dArea 因辐聚损失的冰面积（>0，单位：格子比例）
      * @return 被转移的体积（m，诊断用）
      */
+    /**
+     * ★ 2026-12-07（A0-① 修复）：**辐聚只堆体积，不扣面积**。
+     *
+     * <p>物理（Thorndike 1975）：辐聚减少的是**面积**（由输运负责），体积必须留在格内
+     * ——输运带走的 `dVol` 要原样堆到最厚的非空档，使平均厚度上升。
+     *
+     * <p>不变量：
+     * <ul>
+     *   <li>面积**不变**（本方法一行都不改 {@code area[][]}）；</li>
+     *   <li>体积严格守恒（只做加法）；</li>
+     *   <li>格内已无冰时不静默丢体积，记账到 {@link #LAST_RIDGE_ORPHAN_VOL} 供测试报警。</li>
+     * </ul>
+     *
+     * @param js   网格单元
+     * @param dVol 输运从这个格带走的体积（m，>0）
+     * @param dArea 输运从这个格带走的面积（仅用于诊断/长度守恒的校核）
+     * @return 实际堆回去的体积
+     */
+    public double ridgeVolume(int js, double dVol, double dArea) {
+        if (!(dVol > 0.0)) return 0.0;
+        int top = -1;
+        for (int c = NCAT - 1; c >= 0; c--) if (area[c][js] > EPS) { top = c; break; }
+        if (top < 0) {
+            // 格内已经没有冰了：体积无处可放。这不该发生（都空了说明输运把体积也搬走了，
+            // 那 lostV 应当≈0）。记账，不许静默吞掉。
+            LAST_RIDGE_ORPHAN_VOL += dVol;
+            LAST_RIDGE_ORPHAN++;
+            return 0.0;
+        }
+        LAST_RIDGE_AREA_IN += totalArea(js);
+        LAST_RIDGE_VOL_IN += totalVolume(js);
+        LAST_RIDGE_COUNT++;
+        LAST_RIDGE_LOST += dArea;
+        volume[top][js] += dVol;
+        LAST_RIDGE_VOL += dVol;
+        LAST_RIDGE_AREA_OUT += totalArea(js);
+        LAST_RIDGE_VOL_OUT += totalVolume(js);
+        return dVol;
+    }
+
+    /** @deprecated 2026-12-07：会**重复扣面积**（输运已扣过一次）。保留仅供历史对照，勿调用。 */
+    @Deprecated
     public double redistribute(int js, double dArea) {
         if (!(dArea > 0.0)) return 0.0;
         double aTot = totalArea(js);
         if (aTot <= EPS) return 0.0;
+        // 守恒审计（2026-12-07）：入口/出口的体积与面积，供 RIDGETEST 核对。
+        LAST_RIDGE_AREA_IN += aTot;
+        LAST_RIDGE_VOL_IN += totalVolume(js);
         double take = Math.min(dArea, aTot);
         LAST_RIDGE_LOST += take;
         LAST_RIDGE_COUNT++;
@@ -360,7 +430,10 @@ public final class IceThicknessDistribution {
             removedArea += da;
             left -= da;
             if (area[c][js] <= EPS) {
+                // ★ 2026-12-07（守恒修复）：清零时必须把**残余体积**并进 removedVol，
+                //   否则 category 被"抹平"时那一点体积凭空消失（面积被丢弃、体积也必须被搬运）。
                 removedSnow += snow[c][js];
+                removedVol += volume[c][js];
                 area[c][js] = 0.0;
                 volume[c][js] = 0.0;
                 snow[c][js] = 0.0;
@@ -378,13 +451,24 @@ public final class IceThicknessDistribution {
             snow[top][js] += removedSnow;
         }
         LAST_RIDGE_VOL += removedVol;
+        LAST_RIDGE_AREA_OUT += totalArea(js);
+        LAST_RIDGE_VOL_OUT += totalVolume(js);
         return removedVol;
     }
 
     /** 是否启用 ridging（默认 false ⟹ 不改变任何现有行为）。 */
-    public static boolean RIDGING_ON = false;
+    // ★ 2026-12-07：作为**世界设定**登记（World.ICE_RIDGING，默认 false，待漂移场验证后再开）。
+    public static boolean RIDGING_ON = com.EyeOfHarmonyBuffer.sim.world.World.ICE_RIDGING;
     public static double LAST_AREA_BEFORE = 0.0, LAST_AREA_AFTER = 0.0;
     public static double LAST_RIDGE_LOST = 0.0, LAST_RIDGE_VOL = 0.0;
+    /** 守恒审计（2026-12-07）：ridging 前后累计的面积/体积。 */
+    public static double LAST_RIDGE_AREA_IN = 0.0, LAST_RIDGE_AREA_OUT = 0.0;
+    public static double LAST_RIDGE_VOL_IN = 0.0, LAST_RIDGE_VOL_OUT = 0.0;
+    /** 输运前 / 辐聚后的体积（必须相等：辐聚只是把输运带走的体积堆回去）。 */
+    public static double LAST_RIDGE_PREV_IN = 0.0, LAST_RIDGE_PREV_OUT = 0.0;
+    /** 格内无冰却还有体积可堆 ⟹ 静默丢冰；必须为 0。 */
+    public static double LAST_RIDGE_ORPHAN_VOL = 0.0;
+    public static long LAST_RIDGE_ORPHAN = 0L;
     public static long LAST_RIDGE_COUNT = 0L;
     public static int TRACE_I = -1, TRACE_J = -1;
     public static double TRACE_QSUM = 0.0, TRACE_DVSUM = 0.0, TRACE_MAXH = 0.0, TRACE_SNOWMAX = 0.0;
@@ -395,7 +479,8 @@ public final class IceThicknessDistribution {
      * （一阶 donor-cell；CICE/Lipscomb 的线性 remap 后续可替换）。
      * 默认 false ⟹ Phase2 路径逐位不变。
      */
-    public static boolean ITD_REMAP_ON = false;
+    // ★ 2026-12-07（世界定义 v1）：热力重映射成为默认（World.ICE_ITD_REMAP）。
+    public static boolean ITD_REMAP_ON = com.EyeOfHarmonyBuffer.sim.world.World.ICE_ITD_REMAP;
 
     /** Apply an area loss to all categories proportionally (FSD lateral melt). */
     public void applyLateralLoss(int js, double lossArea) {

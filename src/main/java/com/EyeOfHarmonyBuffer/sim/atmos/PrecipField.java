@@ -1608,7 +1608,9 @@ public final class PrecipField {
         boolean valid; double theta;
         final double[] m = new double[T_NN];
     }
-    private static final ThreadLocal<TSlopeCache> T_SLOPE = new ThreadLocal<TSlopeCache>();
+    // ★ 2026-12-07（访问模式）：斜率来自当前 T 场 ⟹ 状态相关，求解模式下必须旁路。
+    private static final ThreadLocal<TSlopeCache> T_SLOPE =
+        new com.EyeOfHarmonyBuffer.sim.world.MemoSlot<TSlopeCache>(() -> null);
 
     // ==================== ★★★★★ §7363：四个斜率缓存的【配置失效入口】 ====================
     /**
@@ -1694,7 +1696,8 @@ public final class PrecipField {
         boolean valid; double theta;
         final double[] m = new double[T850_NN];
     }
-    private static final ThreadLocal<T850SlopeCache> T850_SLOPE = new ThreadLocal<T850SlopeCache>();
+    private static final ThreadLocal<T850SlopeCache> T850_SLOPE =
+        new com.EyeOfHarmonyBuffer.sim.world.MemoSlot<T850SlopeCache>(() -> null);
 
     /** 37 个节点的 PCHIP 节点导数（dT850/dy，K/m）。等距 ⇒ 权重 W1 = W2 = 3h。 */
     static double[] t850NodeSlopes(double theta) {
@@ -2584,9 +2587,11 @@ public final class PrecipField {
         final double[] m = new double[EDDY_NN];
         final double[] y = new double[EDDY_NN];   // §7220：节点值（乘积 P 用）
     }
-    private static final ThreadLocal<SlopeCache> SLOPE_CACHE = new ThreadLocal<SlopeCache>();
+    private static final ThreadLocal<SlopeCache> SLOPE_CACHE =
+        new com.EyeOfHarmonyBuffer.sim.world.MemoSlot<SlopeCache>(() -> null);
     /** §7220：乘积 `P = K*X'` 的节点缓存。与 SLOPE_CACHE 同一个类、同一套纯记忆化纪律。 */
-    private static final ThreadLocal<SlopeCache> SLOPE_CACHE_P = new ThreadLocal<SlopeCache>();
+    private static final ThreadLocal<SlopeCache> SLOPE_CACHE_P =
+        new com.EyeOfHarmonyBuffer.sim.world.MemoSlot<SlopeCache>(() -> null);
 
     /** 等距 5 度节点上的 PCHIP 节点导数（Fritsch-Carlson）。与 {@link #eddyNodeSlopes} 同构。 */
     static void pchipSlopes(double[] y, double[] m) {

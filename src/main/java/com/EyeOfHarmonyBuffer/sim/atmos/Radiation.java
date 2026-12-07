@@ -420,8 +420,9 @@ public final class Radiation {
      * <p>⚠ Stefan 解的假设（Taylor &amp; Francis 1993 逐字 ✓）：「no thermal inertia ｜
      * no internal heat source ｜ a known temperature」⟹ 本模型的**逐点诊断**正合适 ✓。
      */
+    // ★ 2026-12-07（访问模式）：纯值缓存（只依赖纬度）⟹ 求解模式下自动旁路。
     private static final ThreadLocal<HashMap<Long, Double>> ICE_H =
-        ThreadLocal.withInitial(HashMap::new);
+        new com.EyeOfHarmonyBuffer.sim.world.MemoSlot<>(HashMap::new);
 
     public static double iceThicknessM(double latRad) {
         long k = Double.doubleToLongBits(latRad);

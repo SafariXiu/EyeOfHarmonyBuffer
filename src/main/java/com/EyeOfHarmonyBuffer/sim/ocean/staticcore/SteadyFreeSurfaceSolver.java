@@ -120,8 +120,8 @@ public final class SteadyFreeSurfaceSolver {
                 for (int i = 0; i < nx; i++) {
                     int c = j * nx + i;
                     if (!g.isWet(i, j)) { ap[c] = 0.0; continue; }
-                    double wv = pp[j * nx + ((i - 1 + nx) % nx)];
-                    double ev = pp[j * nx + ((i + 1) % nx)];
+                    double wv = pp[j * nx + (g.westOf(i))];
+                    double ev = pp[j * nx + (g.eastOf(i))];
                     double sv = pp[(j - 1) * nx + i];
                     double nv = pp[(j + 1) * nx + i];
                     ap[c] = aw[j] * (2.0 * pp[c] - ev - wv)

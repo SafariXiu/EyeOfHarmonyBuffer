@@ -625,8 +625,9 @@ public final class SimTerrain {
     // 【为什么】`V2BiomeSelect.accumulateWeights` 对**每一格**都调本方法进 Snow 判定，
     //   而 `BiomeField.solve` = 81,000 格/次 ⟹ 大量重复计算。
     // ★ 2026-10-08：HashMap<Long,Double> → LongDblMap（零装箱）
+    // ★ 2026-12-07（访问模式）：纯值缓存（warmestMonthTempK 只依赖 (x,z,seed)）⟹ 求解模式下旁路。
     private static final ThreadLocal<LongDblMap> WMT_MEMO =
-        ThreadLocal.withInitial(() -> new LongDblMap(1 << 16));
+        new com.EyeOfHarmonyBuffer.sim.world.MemoSlot<>(() -> new LongDblMap(1 << 16));
     private static final ThreadLocal<double[]> WMT_TMP = ThreadLocal.withInitial(() -> new double[1]);
     public static boolean WMT_MEMO_ON = true;
     public static void clearWmtMemo() { WMT_MEMO.get().clear(); }

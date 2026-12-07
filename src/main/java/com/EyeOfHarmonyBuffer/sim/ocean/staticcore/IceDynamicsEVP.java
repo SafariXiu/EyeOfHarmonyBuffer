@@ -117,7 +117,7 @@ public final class IceDynamicsEVP {
                             st.iceU[js] = 0.0; st.iceV[js] = 0.0;
                             continue;
                         }
-                        int iE = (i + 1) % nx, iW = (i - 1 + nx) % nx;
+                        int iE = g.eastOf(i), iW = g.westOf(i);
                         int jN = j + 1, jS = j - 1;
                         double uE = st.iceU[j * nx + iE], uW = st.iceU[j * nx + iW];
                         double vE = st.iceV[j * nx + iE], vW = st.iceV[j * nx + iW];
@@ -160,7 +160,7 @@ public final class IceDynamicsEVP {
                         double m = OceanConstants.RHO_ICE * st.iceThickness[js]
                                 + OceanConstants.RHO_SNOW * st.snowThickness[js];
                         if (m <= 1.0e-6) continue;
-                        int iE = (i + 1) % nx, iW = (i - 1 + nx) % nx;
+                        int iE = g.eastOf(i), iW = g.westOf(i);
                         int jN = j + 1, jS = j - 1;
                         double s11E = 0.5 * (st.sig1[j * nx + iE] + st.sig2[j * nx + iE]);
                         double s11W = 0.5 * (st.sig1[j * nx + iW] + st.sig2[j * nx + iW]);
@@ -227,7 +227,7 @@ public final class IceDynamicsEVP {
                 double P = strength(a, h);
                 if (P > 0) s.iceCells++;
                 s.cells++;
-                int iE = (i + 1) % nx, iW = (i - 1 + nx) % nx;
+                int iE = g.eastOf(i), iW = g.westOf(i);
                 int jN = j + 1, jS = j - 1;
                 double uE = st.iceU[j * nx + iE], uW = st.iceU[j * nx + iW];
                 double vE = st.iceV[j * nx + iE], vW = st.iceV[j * nx + iW];

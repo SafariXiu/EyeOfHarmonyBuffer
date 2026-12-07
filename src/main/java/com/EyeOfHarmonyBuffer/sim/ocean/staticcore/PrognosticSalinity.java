@@ -153,6 +153,8 @@ public final class PrognosticSalinity {
                         // ★ 表面 E−P/冰盐按混合层厚度均摊（所有 z<h 的层同源），
                         // 不再只堆在 k=0 —— 后者在 30 天里把表层 S 打到 20/49（实测）。
                         double src = 0.0;
+                        // ★ 2026-12-07（T2 账本）：水量项（P−E，含径流）。逐格累计，kg/m^2。
+                        CellBudget.addW(CellBudget.W_SURF, js, fw[js] * dt);
                         if (THIN_SURF_FW_ON) {
                             if (k == 0) src = -s * fw[js] / (AdvectionDiffusionSolver.RHO0 * g.dz[0]);
                         } else if (g.zCenter[k] < hMl) {
@@ -168,6 +170,12 @@ public final class PrognosticSalinity {
                         double v = vRaw;
                         if (v < 0.0) { LAST_D_CLIP += (0.0 - vRaw) * dz; LAST_CLIP_LO++; v = 0.0; }
                         if (v > 50.0) { LAST_D_CLIP += (50.0 - vRaw) * dz; LAST_CLIP_HI++; v = 50.0; }
+                        // ★ 2026-12-07（T2 账本）：盐度是**时间推进**（不是稳态解）⟹ 逐格逐项累计。
+                        //   这里与上面那三个 LAST_D_* 全球累加器同源，保证口径一致。
+                        CellBudget.addS(CellBudget.S_ADV, q, -adv[q] * dt);
+                        CellBudget.addS(CellBudget.S_DIFF, q, (lapH + lapZ) * dt);
+                        CellBudget.addS(CellBudget.S_SURF, q, src * dt);
+                        CellBudget.addS(CellBudget.S_CLIP, q, v - vRaw);
                         maxd = Math.max(maxd, Math.abs(v - s));
                         ns[q] = v;
                     }

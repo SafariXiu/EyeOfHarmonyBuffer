@@ -16,6 +16,11 @@ public final class OceanGrid {
      * 而 {@code BarotropicSolver} 的 Laplacian/beta 离散假定 dx=dy，会引入各向异性误差。
      * <p>分辨率与 v7 相同（5°），变的只有【域宽】与【旋度配对】两项，便于 A/B。
      */
+    /** x 方向邻居的**唯一入口**（本世界 x 是环形，±1 必须取模）。 */
+    public int eastOf(int i) { return (i + 1) % nx; }
+
+    public int westOf(int i) { return (i - 1 + nx) % nx; }
+
     public static final int NX = 72;
     public static final int NY = 72;
     public static final int NZ = 15;

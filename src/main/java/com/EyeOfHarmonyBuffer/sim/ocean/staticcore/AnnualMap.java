@@ -68,7 +68,11 @@ public final class AnnualMap {
     private static java.util.ArrayList<double[]> prognosticParts(OceanState st) {
         java.util.ArrayList<double[]> parts = new java.util.ArrayList<>();
         parts.add(st.t); parts.add(st.s);
-        parts.add(st.surfaceLayer); parts.add(st.mixedLayerDepth);
+        // ★ 2026-12-07（状态向量收紧）：`surfaceLayer` **移出** x。
+        //   证据：一年推进后它逐位不变（residualReport 里 max|F| = 0.000000e+00），
+        //   且 FreeSurfaceSalinitySolver 每季在 ≤0 时把它重置为 dz0 ⟹ 不是预报量。
+        //   留在 x 里只会给 Jacobian 添一整行 0。
+        parts.add(st.mixedLayerDepth);
         parts.add(st.iceFraction); parts.add(st.iceThickness); parts.add(st.snowThickness);
         parts.add(st.meltPondArea); parts.add(st.meltPondDepth);
         for (int c = 0; c < st.itd.area.length; c++) {
@@ -129,25 +133,118 @@ public final class AnnualMap {
         dst.fsd.initialized = x[o] != 0.0;
     }
 
-    /** 施加一次映射：x --一年--> M(x)。 */
+    /**
+     * 冷启动预热标记（2026-12-07）。
+     *
+     * <p><b>为什么需要</b>：实测（WARMUP 探针）同一 `x` 连续调用四次：
+     * <pre>
+     *   call1 vs call2: 差异 556 566 格、maxAbs 3.44e-3
+     *   call2 vs call3: 差异 0（逐位相同）
+     *   call3 vs call4: 差异 0（逐位相同）
+     * </pre>
+     * ⟹ 差异**只出现在第一次调用**，之后逐位稳定。这是 **JIT 预热效应**
+     * （第一次调用走解释器/C1，之后走 C2；`Math.sin/exp/...` 的 intrinsic 在两条路径上
+     * 允许有 ≤1 ulp 的差别，JLS 允许 `Math` 这样，`StrictMath` 才保证逐位一致）。
+     *
+     * <p>它**不是隐藏状态**：把缓存换成旁路（MemoSlot）后结果逐位不变；
+     * 反过来"清理缓存"只会改变编译时序，让差异恶化到 5.13～7868。
+     *
+     * <p><b>后果</b>：Newton 在同一 JVM 里反复调 `M`，若不预热，第 1 次与之后所有次
+     * 算的不是同一个函数 ⟹ Jacobian 被污染。所以**第一次调用丢弃**，返回第二次的结果。
+     * 代价：每个 JVM 多一次 `M`（约 1 分钟），仅一次。
+     */
+    private static boolean WARMED = false;
+
+    /** 测试用：复位预热标记。 */
+    public static void resetWarmup() { WARMED = false; }
+
+    /**
+     * 施加一次映射：x --一年--> M(x)。
+     *
+     * <p>★ 2026-12-07（T2 纯函数性）：整个调用被快照/还原包住；
+     * 并且**首次调用自动预热**——见 {@link #WARMED}。
+     */
     public static double[] apply(double[] x, OceanGrid grid, int worldSeed, SeaSurfaceForcing f) {
-        OceanState seed = new OceanState(grid);
-        unpack(x, seed);
-        StaticOceanSolver.SEASONAL_YEARS = 1;
-        StaticOceanSolver.MAP_SEED = seed;
-        StaticOceanSolver.MAP_CAPTURE = new ArrayList<>();
-        StaticOceanSolver.solve(grid, worldSeed, f, 0.0, 1, 0, 5000);
-        OceanState out = StaticOceanSolver.MAP_CAPTURE.get(0);
-        StaticOceanSolver.MAP_SEED = null;
-        StaticOceanSolver.MAP_CAPTURE = null;
-        return pack(out);
+        if (!WARMED) {
+            WARMED = true;
+            applyOnce(x, grid, worldSeed, f);   // 预热：结果丢弃
+        }
+        return applyOnce(x, grid, worldSeed, f);
     }
 
-    /** 残差 R(x) = M(x) − x 的无穷范数（只看 T 分量，单位 K/年）。 */
-    public static double residualInf(double[] x, double[] mx, int nT) {
-        double m = 0;
-        for (int i = 0; i < nT; i++) m = Math.max(m, Math.abs(mx[i] - x[i]));
-        return m;
+    private static double[] applyOnce(double[] x, OceanGrid grid, int worldSeed, SeaSurfaceForcing f) {
+        Object[] snap = StaticOceanSolver.snapshotStatics();
+        // ★ 2026-12-07（访问模式）：整个一年推进跑在 S 模式下 —— 所有"随状态变"的缓存必须旁路。
+        com.EyeOfHarmonyBuffer.sim.world.World.beginSolve();
+        try {
+            // 2026-12-07（T2-1）：**跨调用缓存必须清**。
+            // 生产路径（Fixture.compute）一直在 solve 前调 clearCache；AnnualMap 漏了这一步，
+            // 于是第二次调用 M 会复用第一次留下的气候 memo ⟹ 同一 x 给出不同结果（实测 ~1e-8 相对）。
+            com.EyeOfHarmonyBuffer.sim.runtime.SimClimate.clearCache();
+            // 生产路径（Fixture.compute）在建网格前还做了这三件事；AnnualMap 一直没做。
+            com.EyeOfHarmonyBuffer.sim.atmos.Atmosphere.setZonalLandSeed(worldSeed);
+            com.EyeOfHarmonyBuffer.sim.atmos.Atmosphere.OCEAN_BASE_PROVIDER = null;
+            com.EyeOfHarmonyBuffer.sim.atmos.Atmosphere.TATM_PROVIDER = null;
+            OceanState seed = new OceanState(grid);
+            unpack(x, seed);
+            StaticOceanSolver.SEASONAL_YEARS = 1;
+            StaticOceanSolver.MAP_SEED = seed;
+            StaticOceanSolver.MAP_CAPTURE = new ArrayList<>();
+            StaticOceanSolver.solve(grid, worldSeed, f, 0.0, 1, 0, 5000);
+            OceanState out = StaticOceanSolver.MAP_CAPTURE.get(0);
+            return pack(out);
+        } finally {
+            com.EyeOfHarmonyBuffer.sim.world.World.endSolve();
+            StaticOceanSolver.restoreStatics(snap);
+            com.EyeOfHarmonyBuffer.sim.runtime.SimClimate.clearCache();
+        }
+    }
+
+    /**
+     * T2 的仪器：**打印 F(x) = M(x) − x**（逐预报量、带单位）。
+     *
+     * <p>直接比较"推进前/推进后"的两个 {@link OceanState}，避免在打包/拆包之间做偏移换算。
+     * 只比较**预报量**：诊断量（u/v/w/eta/psi…）每季被重算，把它们算进残差只会稀释范数。
+     *
+     * <p>单位：M 是一年推进 ⟹ 残差是**每年**的变化（K/yr、PSU/yr、m/yr…）。
+     */
+    public static String residualReport(OceanState before, OceanState after) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(java.util.Locale.ROOT, "%-34s %14s %14s  %s%n", "block", "max|F|", "rms", "unit"));
+        double gMax = 0.0;
+        gMax = Math.max(gMax, blk(sb, "t", before.t, after.t, "K/yr"));
+        gMax = Math.max(gMax, blk(sb, "s", before.s, after.s, "PSU/yr"));
+        gMax = Math.max(gMax, blk(sb, "surfaceLayer", before.surfaceLayer, after.surfaceLayer, "m/yr"));
+        gMax = Math.max(gMax, blk(sb, "mixedLayerDepth", before.mixedLayerDepth, after.mixedLayerDepth, "m/yr"));
+        gMax = Math.max(gMax, blk(sb, "iceFraction", before.iceFraction, after.iceFraction, "1/yr"));
+        gMax = Math.max(gMax, blk(sb, "iceThickness", before.iceThickness, after.iceThickness, "m/yr"));
+        gMax = Math.max(gMax, blk(sb, "snowThickness", before.snowThickness, after.snowThickness, "m/yr"));
+        gMax = Math.max(gMax, blk(sb, "meltPondArea", before.meltPondArea, after.meltPondArea, "1/yr"));
+        gMax = Math.max(gMax, blk(sb, "meltPondDepth", before.meltPondDepth, after.meltPondDepth, "m/yr"));
+        for (int c = 0; c < before.itd.area.length; c++) {
+            gMax = Math.max(gMax, blk(sb, "itd.area[" + c + "]", before.itd.area[c], after.itd.area[c], "1/yr"));
+            gMax = Math.max(gMax, blk(sb, "itd.volume[" + c + "]", before.itd.volume[c], after.itd.volume[c], "m/yr"));
+            gMax = Math.max(gMax, blk(sb, "itd.snow[" + c + "]", before.itd.snow[c], after.itd.snow[c], "m/yr"));
+        }
+        for (int c = 0; c < before.fsd.area.length; c++) {
+            gMax = Math.max(gMax, blk(sb, "fsd.area[" + c + "]", before.fsd.area[c], after.fsd.area[c], "1/yr"));
+        }
+        sb.append(String.format(java.util.Locale.ROOT, "%-34s %14.6e%n", "||F||_inf (prognostic)", gMax));
+        return sb.toString();
+    }
+
+    private static double blk(StringBuilder sb, String name, double[] a, double[] b, String unit) {
+        double mx = 0.0, sum2 = 0.0;
+        for (int i = 0; i < a.length; i++) {
+            double d = b[i] - a[i];
+            if (!Double.isFinite(d)) { mx = Double.NaN; break; }
+            double ad = Math.abs(d);
+            if (ad > mx) mx = ad;
+            sum2 += d * d;
+        }
+        sb.append(String.format(java.util.Locale.ROOT, "%-34s %14.6e %14.6e  %s%n",
+                name, mx, Math.sqrt(sum2 / Math.max(1, a.length)), unit));
+        return Double.isFinite(mx) ? mx : 0.0;
     }
 
     /**

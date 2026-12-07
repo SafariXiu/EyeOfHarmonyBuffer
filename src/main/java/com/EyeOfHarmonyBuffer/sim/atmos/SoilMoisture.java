@@ -707,6 +707,10 @@ public final class SoilMoisture {
         // ★ 2026-10-19（选项 C）：本开关改了 spinup 的温度链 ⇒ ON 时键必须不同，
         //   否则同 JVM 换开关会读到旧 β。OFF 时键与历史【逐位相同】。
         if (PrecipField.PRECIP_USE_SURFACE_T) kk ^= 0x7A160L;
+        // ⚠ 2026-12-07 实测：对 soil memo 做"旁路"反而把差异从 1e-8 放大到 5.13 ——
+        //   因为 betaAt 的记忆化**同时承担语义**：spinup 期间嵌套调用返回 1.0，
+        //   旁路后每次调用都开一次 spinup 窗口 ⟹ 嵌套短路模式改变 ⟹ 物理改变。
+        //   ⟹ 这个缓存不能"旁路"，只能"按状态指纹重建"或"整体重设计"。已回滚。
         if (m.size() > MEMO_MAX) m.clear();
         double[] w = m.get(kk);
         if (w == null) {

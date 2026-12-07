@@ -199,7 +199,8 @@ public final class AdvectionDiffusionSolver {
         return Math.min(1.0, v / H_FRAZIL_MIN);
     }
     /** 雪热力/雪源/雪融（Stage B）。 */
-    public static boolean SNOW_ON = false;
+    // ★ 2026-12-07（世界定义 v1）：雪的开关现在是**世界设定**（World.ICE_SNOW），不再是"默认关"。
+    public static boolean SNOW_ON = com.EyeOfHarmonyBuffer.sim.world.World.ICE_SNOW;
     /** 侧向融化（Stage C，CICE/Icepack 公式）。 */
     public static boolean LATERAL_MELT_ON = false;
     /**
@@ -222,7 +223,38 @@ public final class AdvectionDiffusionSolver {
      */
     // 2026-11-28：`ICE_OPEN_WATER_ON` 已删除 —— 面积开阖（脊化/辐散）是无参数几何闭合，是唯一路径。
     /** 2026-11-22（#4 步骤②）：CESM 融池 tracer + 混合反照率。默认 false ⟹ 逐位不变。 */
-    public static boolean MELT_POND_CESM_ON = false;
+    // ★ 2026-12-07（世界定义 v1）：融池同理（World.ICE_MELT_POND）。
+    public static boolean MELT_POND_CESM_ON = com.EyeOfHarmonyBuffer.sim.world.World.ICE_MELT_POND;
+
+    /**
+     * ★ 2026-12-07（A0-③⑤）：融池的**唯一更新入口**。
+     *
+     * <p>为什么要有这个入口：融池在 {@code IceThicknessDistribution.thermoStep} 里被**读取**
+     * （算冰面通量时传 pondFraction），但原来唯一的**更新**点在 {@code !PHASE2} 的死分支里
+     * ⟹ PHASE2 打开后池子永不演化。按"更新必须放在被读取的地方"的纪律，两处都走这一个方法。
+     *
+     * @param meltRateMperS      冰的融化速率 [m/s]（按冰面积计）；不融传 0
+     * @param snowMeltRateMperS  雪的融化速率 [m/s]（按冰面积计）；不融传 0
+     */
+    public static void updateMeltPond(OceanState st, int js, double aP, double vP,
+                                      double tsfcK, double meltRateMperS,
+                                      double snowMeltRateMperS, double dt) {
+        if (!MELT_POND_CESM_ON) {
+            st.meltPondArea[js] = 0.0;
+            st.meltPondDepth[js] = 0.0;
+            return;
+        }
+        if (aP > 1.0e-9 && vP > 0.0 && dt > 0.0) {
+            double[] pond = MeltPondCesm.update(dt, aP, vP, tsfcK,
+                    Math.max(0.0, meltRateMperS), Math.max(0.0, snowMeltRateMperS),
+                    0.0, st.meltPondArea[js], st.meltPondDepth[js]);
+            st.meltPondArea[js] = pond[0];
+            st.meltPondDepth[js] = pond[1];
+        } else {
+            st.meltPondArea[js] = 0.0;
+            st.meltPondDepth[js] = 0.0;
+        }
+    }
 
     /**
      * 面积 >1 时：把超出量 e=aRaw-1 变成 open water，冰面积取 1-e。
@@ -382,6 +414,8 @@ public final class AdvectionDiffusionSolver {
     public static double LAST_SNOWFALL_KG = 0.0;
     public static double LAST_SNOW_ICE_KG = 0.0;
     public static double LAST_SNOW_MELT_KG = 0.0;
+    /** 阈值清理时从冰舱搬进淡水的质量（累计）；用于核对“没有被静默丢掉”。 */
+    public static double LAST_ICE_CLEANUP_KG = 0.0;
     public static double LAST_LATERAL_MELT_KG = 0.0;
     public static double LAST_LATERAL_AREA = 0.0;
     public static double LAST_LATERAL_DT_MAX = 0.0;
@@ -389,6 +423,8 @@ public final class AdvectionDiffusionSolver {
     public static int LAST_ICE_TRANSPORT_SUBSTEPS = 0;
     public static double LAST_ICE_TRANSPORT_MOVED_KG = 0.0;
     public static double LAST_ICE_TRANSPORT_REL_ERR = 0.0;
+    /** 本 JVM 内 |输运体积相对误差| 的最坏值（2026-12-07，守恒护栏）。 */
+    public static double LAST_ICE_TRANSPORT_REL_ERR_MAX = 0.0;
     public static double LAST_ICE_WIND_DRIFT_MAX = 0.0;
 
     /**
@@ -1432,6 +1468,7 @@ public final class AdvectionDiffusionSolver {
                     if (DeepBudget.ON) {
                         DeepBudget.add(DeepBudget.band(g, j), DeepBudget.T_ML, 0,
                                 (t0f - ts) * Math.max(1.0, g.dz[0]) * Math.max(0.05, g.cosLat(j)));
+                                CellBudget.addT(CellBudget.T_ML, q0, t0f - ts);
                     }
                     st.t[q0] = t0f;
                 }
@@ -1445,7 +1482,7 @@ public final class AdvectionDiffusionSolver {
                     double q = f.netHeatFluxWm2((int) Math.round(g.xOf(i)),
                             (int) Math.round(g.zOf(j)), theta, ts, ice);
                     double h = Math.max(1.0, st.mixedLayerDepth[js]);
-                    int im = (i - 1 + nx) % nx, ip = (i + 1) % nx;
+                    int im = g.westOf(i), ip = g.eastOf(i);
                     int jm = Math.max(1, j - 1), jp = Math.min(ny - 2, j + 1);
                     double hW = st.mixedLayerDepth[j * nx + im], hE = st.mixedLayerDepth[j * nx + ip];
                     double hS = st.mixedLayerDepth[jm * nx + i], hN = st.mixedLayerDepth[jp * nx + i];
@@ -1581,7 +1618,7 @@ public final class AdvectionDiffusionSolver {
                         double uML = 0.0, vML = 0.0, dzSum = 0.0;
                         for (int k = 0; k < kb2; k++) {
                             int qml = st.idx(i, j, k);
-                            int qmlW = st.idx((i - 1 + nx) % nx, j, k);
+                            int qmlW = st.idx(g.westOf(i), j, k);
                             int qmlS = st.idx(i, Math.max(1, j - 1), k);
                             double uC = 0.5 * (st.uF[qml] + st.uF[qmlW]);
                             double vC = 0.5 * (st.vF[qml] + st.vF[qmlS]);
@@ -1628,6 +1665,7 @@ public final class AdvectionDiffusionSolver {
                             if (SNOW_ON && st.snowThickness[js] > 0.0) {
                                 st.snowMeltFlux[js] += st.snowThickness[js]
                                         * OceanConstants.RHO_SNOW / dt;
+                                        CellBudget.addW(CellBudget.W_ICE, js, st.snowThickness[js] * OceanConstants.RHO_SNOW);
                                 st.snowThickness[js] = 0.0;
                             }
                         }
@@ -1701,6 +1739,7 @@ public final class AdvectionDiffusionSolver {
                                     snowMeltM = melt;
                                     st.snowThickness[js] = vs - melt;
                                     st.snowMeltFlux[js] += melt * OceanConstants.RHO_SNOW / dt;
+                                    CellBudget.addW(CellBudget.W_ICE, js, melt * OceanConstants.RHO_SNOW);
                                     LAST_SNOW_MELT_KG += melt * OceanConstants.RHO_SNOW;
                                     double used = melt * OceanConstants.RHO_SNOW
                                             * OceanConstants.L_FUSION / dtSub;
@@ -1755,30 +1794,22 @@ public final class AdvectionDiffusionSolver {
                             f.advanceBoundaryLayer((int) Math.round(g.xOf(i)),
                                     (int) Math.round(g.zOf(j)), theta, dtSub, tsABL,
                                     com.EyeOfHarmonyBuffer.sim.atmos.PrecipField.qSat(tsABL));
-                            if (MELT_POND_CESM_ON) {
+                            {
                                 double aP = ICE_STATE_V2 ? Math.max(0.0, st.iceFraction[js]) : 1.0;
                                 double vP = st.iceThickness[js];
-                                if (aP > 1.0e-9 && vP > 0.0) {
-                                    double tsfc = Double.isFinite(LAST_ICE_SURFACE_TEMP)
-                                            ? LAST_ICE_SURFACE_TEMP : tf;
-                                    double meltt = dIce < 0.0
-                                            ? -dIce / Math.max(aP, 1.0e-9) / dtSub : 0.0;
-                                    double melts = snowMeltM / Math.max(aP, 1.0e-9) / dtSub;
-                                    double[] pond = MeltPondCesm.update(dtSub, aP, vP, tsfc,
-                                            meltt, melts, 0.0,
-                                            st.meltPondArea[js], st.meltPondDepth[js]);
-                                    st.meltPondArea[js] = pond[0];
-                                    st.meltPondDepth[js] = pond[1];
-                                } else {
-                                    st.meltPondArea[js] = 0.0;
-                                    st.meltPondDepth[js] = 0.0;
-                                }
+                                double tsfc = Double.isFinite(LAST_ICE_SURFACE_TEMP)
+                                        ? LAST_ICE_SURFACE_TEMP : tf;
+                                double meltt = (dIce < 0.0 && aP > 1.0e-9)
+                                        ? -dIce / aP / dtSub : 0.0;
+                                double melts = (aP > 1.0e-9) ? snowMeltM / aP / dtSub : 0.0;
+                                updateMeltPond(st, js, aP, vP, tsfc, meltt, melts, dtSub);
                             }
                             if (ICE_STATE_V2 && st.iceThickness[js] <= 1.0e-9) {
                                 st.iceFraction[js] = 0.0;
                                 if (SNOW_ON && st.snowThickness[js] > 0.0) {
                                     st.snowMeltFlux[js] += st.snowThickness[js]
                                             * OceanConstants.RHO_SNOW / dt;
+                                            CellBudget.addW(CellBudget.W_ICE, js, st.snowThickness[js] * OceanConstants.RHO_SNOW);
                                     LAST_SNOW_MELT_KG += st.snowThickness[js]
                                             * OceanConstants.RHO_SNOW;
                                     st.snowThickness[js] = 0.0;
@@ -1934,6 +1965,7 @@ public final class AdvectionDiffusionSolver {
                             if (DeepBudget.ON)
                                 DeepBudget.add(dBand, DeepBudget.T_ML, k,
                                         (tNew - tOld) * g.dz[k] * dCos);
+                                        CellBudget.addT(CellBudget.T_ML, qk, tNew - tOld);
                             if (qk == PrognosticT.TRACE_Q) PrognosticT.TRACE_ML += tNew - tOld;
                             st.t[qk] = tNew;
                             st.s[qk] = st.s[qk] + frac * (sbar - st.s[qk]);
@@ -1941,6 +1973,7 @@ public final class AdvectionDiffusionSolver {
                             if (DeepBudget.ON)
                                 DeepBudget.add(dBand, DeepBudget.T_ML, k,
                                         (tbar - st.t[qk]) * g.dz[k] * dCos);
+                                        CellBudget.addT(CellBudget.T_ML, qk, tbar - st.t[qk]);
                             if (qk == PrognosticT.TRACE_Q) PrognosticT.TRACE_ML += tbar - st.t[qk];
                             st.t[qk] = tbar; st.s[qk] = sbar;
                         }
@@ -1986,7 +2019,7 @@ public final class AdvectionDiffusionSolver {
                             if (!g.isWet(i, j)) continue;
                             int js = j * nx + i;
                             int q0 = st.idx(i, j, 0);
-                            int im = (i - 1 + nx) % nx, ip = (i + 1) % nx;
+                            int im = g.westOf(i), ip = g.eastOf(i);
                             int jm = Math.max(1, j - 1), jp = Math.min(ny - 2, j + 1);
                             double hC = Math.max(g.dz[0], Math.min(st.mixedLayerDepth[js], g.columnDepthM(i, j)));
                             double hE = g.isWet(ip, j) ? Math.max(g.dz[0], Math.min(st.mixedLayerDepth[j * nx + ip], g.columnDepthM(ip, j))) : hC;
@@ -2233,6 +2266,9 @@ public final class AdvectionDiffusionSolver {
         }
         double dts = dt / nSub;
         double vol0 = iceVolumeTotal(st);
+        // ★ 2026-12-07（护栏升级）：基线改成**总水量**（冰 + 雪水当量 + 待结算淡水通量）。
+        //   只量冰舱的话，阈值清理把冰搬进淡水之后残差永远是负的，那是**合法转移**不是泄漏。
+        double water0 = totalWaterEq(st, dt);
         if (ICE_TRANSPORT_REMAP_ON && !ICE_OPEN_X) {
             for (int sub = 0; sub < nSub; sub++) {
                 remapIceStep(g, st, du, dv, dts);
@@ -2266,7 +2302,7 @@ public final class AdvectionDiffusionSolver {
                 for (int i = 0; i < nx; i++) {
                     if (!g.isWet(i, j)) continue;
                     int q = st.idx(i, j, 0);
-                    int iE = (i + 1) % nx, iW = (i - 1 + nx) % nx;
+                    int iE = g.eastOf(i), iW = g.westOf(i);
                     int js = j * nx + i;
                     int qE = j * nx + iE;
                     int qW = j * nx + iW;
@@ -2337,7 +2373,19 @@ public final class AdvectionDiffusionSolver {
                     double FsS = vS > 0 ? sS * vS : sC * vS;
                     double sNew = sC - dts / g.dx * (FeS - FwS) - dts / g.dy * (FnS - FsS);
                     if (!Double.isFinite(aNew) || !Double.isFinite(vNew) || !Double.isFinite(sNew)) continue;
-                    if (aNew < 1.0e-9) { aNew = 0.0; vNew = 0.0; sNew = 0.0; }
+                    // ★ 2026-12-07（守恒对称化，A0-①）：面积归零时，体积与雪**不能静默消失**。
+                    //   实测这一行才是丢冰的主项（末端阈值清理只占约 0.1%）。
+                    //   与雪同构地并入淡水通量，保证全系统水量守恒。
+                    if (aNew < 1.0e-9) {
+                        double dmV = Math.max(0.0, vNew) * OceanConstants.RHO_ICE;
+                        double dmS = Math.max(0.0, sNew) * OceanConstants.RHO_SNOW;
+                        if (dmV > 0.0 || dmS > 0.0) {
+                            st.snowMeltFlux[js] += (dmV + dmS) / dt;
+                            CellBudget.addW(CellBudget.W_ICE, js, dmV + dmS);
+                            LAST_ICE_CLEANUP_KG += dmV + dmS;
+                        }
+                        aNew = 0.0; vNew = 0.0; sNew = 0.0;
+                    }
                     if (aNew > 1.0) {
                         aNew = areaAfterRidging(aNew);   // 2026-11-28：无参数几何闭合，唯一路径
                     }
@@ -2367,8 +2415,20 @@ public final class AdvectionDiffusionSolver {
                     if (st.snowThickness[js] > 0.0) {
                         st.snowMeltFlux[js] += st.snowThickness[js]
                                 * OceanConstants.RHO_SNOW / dt;
+                                CellBudget.addW(CellBudget.W_ICE, js, st.snowThickness[js] * OceanConstants.RHO_SNOW);
                         LAST_SNOW_MELT_KG += st.snowThickness[js]
                                 * OceanConstants.RHO_SNOW;
+                    }
+                    // ★ 2026-12-07（守恒对称化，A0-①）：雪被还回淡水收支，**冰也必须还**。
+                    //   原实现直接 iceThickness = 0 ⟹ 那点冰既不在冰里、也不在海洋里，全系统丢水。
+                    //   现在与雪同构地并入淡水通量：总水量守恒。
+                    //   注意：这**不会**让 LAST_ICE_TRANSPORT_REL_ERR 变小 —— 那点冰确实离开了冰舱，
+                    //   残差仍约 -1e-8，但它现在是**进了海洋**，不是消失。
+                    if (st.iceThickness[js] > 0.0) {
+                        double dmIce = st.iceThickness[js] * OceanConstants.RHO_ICE;
+                        st.snowMeltFlux[js] += dmIce / dt;
+                        CellBudget.addW(CellBudget.W_ICE, js, dmIce);
+                        LAST_ICE_CLEANUP_KG += dmIce;
                     }
                     st.iceFraction[js] = 0.0;
                     st.iceThickness[js] = 0.0;
@@ -2376,7 +2436,25 @@ public final class AdvectionDiffusionSolver {
                 }
             }
         }
-        LAST_ICE_TRANSPORT_REL_ERR = (iceVolumeTotal(st) - vol0) / Math.max(1.0, vol0);
+        // 现在是**真的泄漏报警**：总水量（冰 + 雪 + 淡水）在一步输运里必须守恒。
+        LAST_ICE_TRANSPORT_REL_ERR = (totalWaterEq(st, dt) - water0) / Math.max(1.0, vol0);
+        // ★ 2026-12-07：输运守恒的最坏值（正值=造冰，负值=丢冰）。RIDGING 关闭时应当 ≈ 0。
+        if (Math.abs(LAST_ICE_TRANSPORT_REL_ERR) > Math.abs(LAST_ICE_TRANSPORT_REL_ERR_MAX))
+            LAST_ICE_TRANSPORT_REL_ERR_MAX = LAST_ICE_TRANSPORT_REL_ERR;
+    }
+
+    /**
+     * 输运守恒护栏用的**总水量**（单位：m，格平均水当量）。
+     * 冰厚 + 雪厚（折水当量）+ 本步已结算但尚未消费的淡水通量（× dt / ρ_fresh）。
+     */
+    static double totalWaterEq(OceanState st, double dt) {
+        double v = iceVolumeTotal(st);
+        for (int q = 0; q < st.snowThickness.length; q++)
+            v += Math.max(0.0, st.snowThickness[q])
+                    * OceanConstants.RHO_SNOW / OceanConstants.RHO_FRESH;
+        double flux = 0.0;
+        for (int q = 0; q < st.snowMeltFlux.length; q++) flux += st.snowMeltFlux[q];
+        return v + flux * dt / OceanConstants.RHO_FRESH;
     }
 
     static double iceVolumeTotal(OceanState st) {
@@ -2523,6 +2601,7 @@ public final class AdvectionDiffusionSolver {
                         if (DeepBudget.ON) {
                             DeepBudget.add(bandB, DeepBudget.T_CONV, k,
                                     (bT[t2] - st.t[q]) * g.dz[k] * cosB);
+                                    CellBudget.addT(CellBudget.T_CONV, q, bT[t2] - st.t[q]);
                         }
                         st.t[q] = bT[t2];
                         st.s[q] = bS[t2];
@@ -2569,6 +2648,45 @@ public final class AdvectionDiffusionSolver {
         return solve(g, st, surfaceT, 50000);
     }
 
+    /**
+     * ★ 2026-12-07（T2 账本）：在**解上**逐格求温度稳态方程的两项（adv / diff）。
+     *
+     * <p>温度在本模型里是**每季直接解稳态**（BiCGSTABT / SOR 两条路径解的是同一个方程），
+     * 不是时间推进 ⟹ 残差 = {@code adv + diff}（表层为 Dirichlet 边界，不参与）。
+     *
+     * <p>⚠ 下面的表达式必须与 {@code solve(...)} 迭代循环里那几行保持一致；改了循环要同步改这里。
+     */
+    public static void evaluateSteadyTerms(OceanGrid g, OceanState st) {
+        if (!CellBudget.ON) return;
+        int nx = g.nx, ny = g.ny, nz = g.nz;
+        double dx = g.dx, dy = g.dy;
+        for (int k = 1; k < nz; k++) {
+            double dzE = g.dz[k];
+            for (int j = 1; j < ny - 1; j++) {
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int qe = st.idx(i, j, k);
+                    double cvE = kvAt(g, st, i, j, k) / (dzE * dzE);
+                    double tE = st.t[qe];
+                    double twE = g.isWet(i - 1, j, k) ? st.t[st.idx(i - 1, j, k)] : tE;
+                    double teE = g.isWet(i + 1, j, k) ? st.t[st.idx(i + 1, j, k)] : tE;
+                    double tsE = g.isWet(i, j - 1, k) ? st.t[st.idx(i, j - 1, k)] : tE;
+                    double tnE = g.isWet(i, j + 1, k) ? st.t[st.idx(i, j + 1, k)] : tE;
+                    double tupE = st.t[st.idx(i, j, k - 1)];
+                    double tdnE = (k + 1 < g.wetLayers[g.idx(i, j)]) ? st.t[st.idx(i, j, k + 1)] : tE;
+                    double uE = st.u[qe], vE = st.v[qe];
+                    double advE = (uE >= 0 ? uE * (tE - twE) / dx : uE * (teE - tE) / dx)
+                                + (vE >= 0 ? vE * (tE - tsE) / dy : vE * (tnE - tE) / dy)
+                                + advZ(st, i, j, k, tE, dzE);
+                    double diffE = khAt(g, k) * (twE + teE - 2.0 * tE) / (dx * dx)
+                                 + KH * (tsE + tnE - 2.0 * tE) / (dy * dy)
+                                 + cvE * (tupE + tdnE - 2.0 * tE);
+                    CellBudget.addT(CellBudget.T_ADV, qe, advE);
+                    CellBudget.addT(CellBudget.T_DIFF, qe, diffE);
+                }
+            }
+        }
+    }
     public static Result solve(OceanGrid g, OceanState st, double[] surfaceT, int maxIter) {
         int nx = g.nx, ny = g.ny, nz = g.nz;
         double dx = g.dx, dy = g.dy;
@@ -2816,6 +2934,7 @@ public final class AdvectionDiffusionSolver {
                     if (DeepBudget.ON)
                         DeepBudget.add(DeepBudget.band(g, j), DeepBudget.T_FRZ_FINAL, k,
                                 deficit * g.dz[k] * Math.max(0.05, g.cosLat(j)));
+                                CellBudget.addT(CellBudget.T_FRZ, q, deficit);
                     st.t[q] = tf;
                     double massIce = RHO0 * CP_SEA * deficit / PrognosticT.L_FUSION;
                     double dhi = massIce * g.dz[k] / PrognosticT.RHO_ICE;
@@ -3337,6 +3456,7 @@ public final class AdvectionDiffusionSolver {
                 st.t[st.idx(i, j, k)] += dT;
                 if (DeepBudget.ON) DeepBudget.add(DeepBudget.band(g, j), DeepBudget.T_ML, k,
                         dT * g.dz[k] * Math.max(0.05, g.cosLat(j)));
+                        CellBudget.addT(CellBudget.T_ML, st.idx(i, j, k), dT);
                 dep += g.dz[k];
             }
             st.itd.thermoStep(st, f, theta, dtSub, tf, i, j, js);
@@ -3375,7 +3495,10 @@ public final class AdvectionDiffusionSolver {
     /** Pre-Phase2 ice thickness per cell, for the salt-flux total. */
     static double[] phase2IceStart = new double[0];
     /** Diagnostic-only: -Deoh.phase2=true. Default false => bitwise unchanged. */
-    private static final boolean PHASE2 = Boolean.getBoolean("eoh.phase2");
+    // ★ 2026-12-07（世界定义 v1）：Phase-2 冰物理成为**默认**（世界设定，见 World.ICE_PHASE2）；
+    //   系统属性仍可强制打开（-Deoh.phase2=true），用于诊断臂。
+    public static final boolean PHASE2 =
+            Boolean.getBoolean("eoh.phase2") || com.EyeOfHarmonyBuffer.sim.world.World.ICE_PHASE2;
     /** Diagnostic-only: opaque-ice shortwave test (-Deoh.icesw=true). Default false. */
     private static final boolean ICE_SW_OPAQUE = Boolean.getBoolean("eoh.icesw");
 }

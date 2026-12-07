@@ -40,7 +40,11 @@ public final class FloeSizeDistribution {
         double s = total(js);
         if (a <= 1.0e-12 || s <= 1.0e-12) {
             for (int k = 0; k < N; k++) area[k][js] = 0.0;
-            if (a > 0.0) area[0][js] = a;
+            // ★ 2026-12-07（A0-① 物理修复）：新冰（frazil / 初生冰）是**最小的**浮冰，
+            //   必须进最小档 N-1。原来写进 area[0]（diameter[0] = cell，**最大**的一档），
+            //   等于"新冰一出生就是最大浮冰"，物理方向反了；而且本世界从无冰起步，
+            //   initFromState 播的全是 0 ⟹ 全部冰永远滞留在最大档，尺寸分布形同虚设。
+            if (a > 0.0) area[N - 1][js] = a;
             return;
         }
         double f = a / s;

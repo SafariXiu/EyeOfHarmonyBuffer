@@ -1074,7 +1074,7 @@ public final class VelocityProjection {
             for (int i = 0; i < nx; i++) {
                 int c = j * nx + i;
                 if (!wet2[c]) { dst[c] = 0.0; continue; }
-                int iE = (i + 1) % nx, iW = (i - 1 + nx) % nx;
+                int iE = g.eastOf(i), iW = g.westOf(i);
                 double cc = src[c];
                 double pe = wet2[j * nx + iE] ? src[j * nx + iE] : cc;
                 double pw = wet2[j * nx + iW] ? src[j * nx + iW] : cc;
@@ -1117,7 +1117,7 @@ public final class VelocityProjection {
                 for (int i = 0; i < nx; i++) {
                     int c = j * nx + i;
                     if (!wetK[c]) continue;
-                    int iE = (i + 1) % nx, iW = (i - 1 + nx) % nx;
+                    int iE = g.eastOf(i), iW = g.westOf(i);
                     double uE = st.uF[st.idx(i, j, k)], uW = st.uF[st.idx(iW, j, k)];
                     double vN = st.vF[st.idx(i, j, k)], vS = st.vF[st.idx(i, j - 1, k)];
                     div[c] = (uE - uW) / (g.dx * cj) + (cn * vN - cs * vS) / (g.dy * cj);
@@ -1139,7 +1139,7 @@ public final class VelocityProjection {
                     for (int i = 0; i < nx; i++) {
                         int c = j * nx + i;
                         if (!wetK[c]) { ap[c] = 0.0; continue; }
-                        int iE = (i + 1) % nx, iW = (i - 1 + nx) % nx;
+                        int iE = g.eastOf(i), iW = g.westOf(i);
                         double pc = pp[c];
                         double pe = wetK[j * nx + iE] ? pp[j * nx + iE] : pc;
                         double pw = wetK[j * nx + iW] ? pp[j * nx + iW] : pc;
@@ -1170,7 +1170,7 @@ public final class VelocityProjection {
                 for (int i = 0; i < nx; i++) {
                     int c = j * nx + i;
                     if (!wetK[c]) continue;
-                    int iE = (i + 1) % nx;
+                    int iE = g.eastOf(i);
                     double pe = wetK[j * nx + iE] ? phi[j * nx + iE] : phi[c];
                     double pn = wetK[(j + 1) * nx + i] ? phi[(j + 1) * nx + i] : phi[c];
                     if (g.isWet(iE, j, k)) st.uF[st.idx(i, j, k)] -= (pe - phi[c]) / g.dx;
@@ -1307,7 +1307,7 @@ public final class VelocityProjection {
             for (int i = 0; i < nx; i++) {
                 int c = j * nx + i;
                 if (!wet2[c]) continue;
-                int iE = (i + 1) % nx;
+                int iE = g.eastOf(i);
                 double pE = wet2[j * nx + iE] ? phi[j * nx + iE] : phi[c];
                 double pN = wet2[(j + 1) * nx + i] ? phi[(j + 1) * nx + i] : phi[c];
                 int wl = g.wetLayers[c];
@@ -1422,9 +1422,41 @@ public final class VelocityProjection {
         recomputeVerticalVelocity(g, st);
     }
 
+    /** 调用计数（2026-12-07：验证投影是否真的跑到）。 */
+    public static long CALLS = 0;
+
+    /**
+     * ★ 2026-12-07（T2 账本）：把投影后的**逐格散度**记进账本，并刷新全局诊断。
+     *
+     * <p>必须放在 {@link #project} 的**各条返回路径**上——因为 {@code project} 会把工作
+     * 委派给 {@code projectV2} / {@code OpenXMACBridge} 后**提前返回**，
+     * 老路径底部那段（{@code LAST_DIV_AFTER} 所在处）在 V2 下根本不执行
+     * （实测：project 调用 18 次，而老路径的 {@code LAST_DIV_AFTER} 始终是初值 0.0）。
+     */
+    private static void fillMomDiv(OceanGrid g, OceanState st) {
+        LAST_DIV_AFTER = maxDiv(g, st);
+        if (!CellBudget.ON) return;
+        for (int j = 1; j < g.ny - 1; j++)
+            for (int i = 0; i < g.nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int wl = g.wetLayers[g.idx(i, j)];
+                for (int k = 0; k < wl; k++)
+                    CellBudget.setMomDiv(st.idx(i, j, k), faceDiv(g, st, i, j, k));
+            }
+    }
+
     public static double project(OceanGrid g, OceanState st, int maxIter) {
-        if (OPEN_X && OPEN_PARENT != null) return OpenXMACBridge.project(g, st, OPEN_PARENT, maxIter, 1.0e-8);
-        if (PROJECT_V2) return projectV2(g, st, maxIter);
+        CALLS++;
+        if (OPEN_X && OPEN_PARENT != null) {
+            double rOpen = OpenXMACBridge.project(g, st, OPEN_PARENT, maxIter, 1.0e-8);
+            fillMomDiv(g, st);
+            return rOpen;
+        }
+        if (PROJECT_V2) {
+            double rV2 = projectV2(g, st, maxIter);
+            fillMomDiv(g, st);
+            return rV2;
+        }
         int nx = g.nx, ny = g.ny, nz = g.nz, n = nx * ny * nz;
         double dx = g.dx, dy = g.dy;
 
@@ -1602,6 +1634,17 @@ public final class VelocityProjection {
 
         LAST_SEABED_MAX = seabedMax(g, st);
         LAST_DIV_AFTER = maxDiv(g, st);
+        // ★ 2026-12-07（T2 账本）：动量是**约束**（投影把散度压到零），不是收支。
+        //   这里记的是「压完还剩多少散度」，逐格。
+        if (CellBudget.ON) {
+            for (int jj = 1; jj < g.ny - 1; jj++)
+                for (int ii = 0; ii < g.nx; ii++) {
+                    if (!g.isWet(ii, jj)) continue;
+                    int wll = g.wetLayers[g.idx(ii, jj)];
+                    for (int kk = 0; kk < wll; kk++)
+                        CellBudget.setMomDiv(st.idx(ii, jj, kk), faceDiv(g, st, ii, jj, kk));
+                }
+        }
         LAST_CONVERGED = LAST_DIV_AFTER <= 1.0e-9;
         FACES_READY = true;
         if (CLOSE_MERIDIONAL) closeMeridional(g, st);

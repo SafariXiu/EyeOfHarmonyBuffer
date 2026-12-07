@@ -31,6 +31,31 @@ public final class World {
     /** 面积的换算规则：v1 §13。世界没有面积，全球量按"每单位 x、一个 Z 周期"计。 */
     public static final String AREA_RULE = "per-unit-x-over-Z";
 
+    // ------------------------------------------------------------------
+    // 冰的物理开关 —— **世界设定**（2026-12-07 裁决：物理上有的就要）
+    // ------------------------------------------------------------------
+
+    /** Phase-2 冰：ITD/FSD/雪/融池按子步处理（`AdvectionDiffusionSolver.phase2SurfaceStep`）。 */
+    public static final boolean ICE_PHASE2 = true;
+    /** 雪：降水相态为雪时在冰上累积，并从淡水通量里扣除。 */
+    public static final boolean ICE_SNOW = true;
+    /** 融池（CESM 参数化）。 */
+    public static final boolean ICE_MELT_POND = true;
+    /** 冰状态 V2：冰密集度是预报量（`transportIce` 的前提）。 */
+    public static final boolean ICE_STATE_V2 = true;
+    /** ITD 热力重映射：冰增厚/融化后在厚度档之间搬体积（ITD 的标准做法；不开则多档只是摆设）。 */
+    public static final boolean ICE_ITD_REMAP = true;
+    /** ITD 机械辐聚（ridging）。需要冰漂移**辐聚**才触发 ⟹ 先验证漂移场再开。 */
+    /**
+     * ITD 层的机械辐聚。
+     *
+     * <p>★ 2026-12-07（读完 transportIce 后裁决）：**恒为 false**。
+     * 脊化（面积开阖、体积保留、厚度上升）已经由 {@code transportIce} 的三连面积闭合实现，
+     * 在 ITD 层再做一遍就是同一份物理算两遍：要么面积扣两次，要么体积堆两次，两者都破坏守恒。
+     * ITD 只负责多档容器与档间重映射（{@link #ICE_ITD_REMAP}）。
+     */
+    public static final boolean ICE_RIDGING = false;
+
     /**
      * 世界定义的指纹：把"决定解"的量全部折进一个 64 位数。
      * 同 hash ⟹ 同一个世界，数字可比；不同 hash ⟹ 不可比，无论名字多像。
@@ -45,6 +70,13 @@ public final class World {
         h = mix(h, Double.doubleToLongBits(WorldContract.OBLIQUITY));
         h = mix(h, POLE_BC.hashCode());
         h = mix(h, AREA_RULE.hashCode());
+        // 冰的物理开关属于世界定义：换组合 = 换世界 ⟹ 缓存必须失效。
+        h = mix(h, ICE_PHASE2 ? 1 : 0);
+        h = mix(h, ICE_SNOW ? 1 : 0);
+        h = mix(h, ICE_MELT_POND ? 1 : 0);
+        h = mix(h, ICE_STATE_V2 ? 1 : 0);
+        h = mix(h, ICE_ITD_REMAP ? 1 : 0);
+        h = mix(h, ICE_RIDGING ? 1 : 0);
         return h;
     }
 
@@ -64,6 +96,31 @@ public final class World {
         System.out.println(tag());
         System.out.flush();
     }
+
+    // ==================================================================
+    // 访问模式（2026-12-07）：P = 程序化采样，S = 求解求值
+    // ==================================================================
+
+    /**
+     * 当前是否处于**求解求值**模式。
+     *
+     * <p><b>为什么必须有这个开关</b>：本仓的缓存（61 个 ThreadLocal + 152 个可变静态 + 实例缓存）
+     * 是按"程序化采样"设计的——同一个 `(x,z)` 的答案永不改变。但 `M(x)` 是**求解求值**：
+     * 同一个 `(x,z)` 的答案**随状态 x 改变**。两种模式共用一份缓存 ⟹ 缓存变成隐藏状态。
+     *
+     * <p>实测（2026-12-07）：小网格两次 `M` 逐位相同；大网格温启动差 1e-8；
+     * **任何清理都让差异恶化到 5.13～7868** ⟹ 不能靠清缓存修，只能靠**旁路**。
+     *
+     * <p>纪律：`if (World.inSolve())` 的缓存**不读也不写**，但也不清空——
+     * 清空会破坏一次性初始化（已实测），旁路不会。
+     */
+    private static volatile boolean SOLVE_MODE = false;
+
+    public static boolean inSolve() { return SOLVE_MODE; }
+
+    public static void beginSolve() { SOLVE_MODE = true; }
+
+    public static void endSolve() { SOLVE_MODE = false; }
 
     /**
      * 世界网格（一整圈 40,000 km，z 周期，guard row 接缝）。

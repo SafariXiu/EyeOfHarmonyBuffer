@@ -30,7 +30,7 @@ public final class MixedLayerSolver {
                 for (int i = 0; i < nx; i++) {
                     if (!g.isWet(i, j)) continue;
                     int js = j * nx + i;
-                    int iw = (i - 1 + nx) % nx, ie = (i + 1) % nx;
+                    int iw = g.westOf(i), ie = g.eastOf(i);
                     int jw = Math.max(1, j - 1), je = Math.min(ny - 2, j + 1);
                     double u = st.u[st.idx(i, j, 0)], v = st.v[st.idx(i, j, 0)];
                     double aW = dt * Math.max(u, 0.0) / g.dx;
