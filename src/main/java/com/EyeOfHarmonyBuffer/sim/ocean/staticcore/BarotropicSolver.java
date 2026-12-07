@@ -43,6 +43,13 @@ public final class BarotropicSolver {
      * 「风旋度 ⟶ 正压流函数」这条链（符号 + 接线都在里面）。
      */
     public static double[] LAST_CURL;
+    /** ★ 2026-12-08（诊断，默认不读）：最近一次正压求解的迭代数与残差。 */
+    public static int LAST_ITERS = -1;
+    public static double LAST_RESID = Double.NaN;
+    /** ★ 2026-12-08（B4-a 只测量，零物理改动）：本 JVM 内正压求解**被调用次数**。 */
+    public static int CALLS = 0;
+    /** 每次调用的迭代数（最近 64 次，供诊断看分布）。 */
+    public static final java.util.ArrayDeque<Integer> ITER_HIST = new java.util.ArrayDeque<>();
 
     private BarotropicSolver() {}
 
@@ -154,6 +161,11 @@ public final class BarotropicSolver {
         double residual = 0.0;
         int iter = 0;
         int maxIter = 50000;
+        // ★ 2026-12-08（guard-row 全周期）：接缝守卫行的 psi 必须先同步，否则首轮扫描会把接缝当墙。
+        if (g.zSeam) {
+            System.arraycopy(psi, (ny - 2) * nx, psi, 0, nx);
+            System.arraycopy(psi, 1 * nx, psi, (ny - 1) * nx, nx);
+        }
         for (; iter < maxIter; iter++) {
             residual = 0.0;
             for (int j = 1; j < ny - 1; j++) {
@@ -179,6 +191,11 @@ public final class BarotropicSolver {
                     if (d > residual) residual = d;
                 }
             }
+            if (g.zSeam) {
+                // 每轮扫描后同步守卫行 ⟹ 下一次扫描看到的是周期邻点，不是 psi=0 的墙。
+                System.arraycopy(psi, (ny - 2) * nx, psi, 0, nx);
+                System.arraycopy(psi, 1 * nx, psi, (ny - 1) * nx, nx);
+            }
             if (residual < 1.0e-12) break;
         }
 
@@ -188,6 +205,7 @@ public final class BarotropicSolver {
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
                 if (j == 0 || j == ny - 1) {
+                    if (g.zSeam) continue;      // 守卫行：循环后整体拷贝（见下）
                     // ★ 2c：ghost 行直接用父的 u/v（psi 差分在边界会越界）
                     double x = g.xOf(i), z = g.zOf(j);
                     for (int k = 0; k < g.nz; k++) {
@@ -218,6 +236,29 @@ public final class BarotropicSolver {
                     st.u[q] = u; st.v[q] = v;
                 }
             }
+        }
+        if (g.zSeam) {
+            // 守卫行 = 接缝另一侧的真实值（周期），不是"极点速度 0"。
+            for (int i = 0; i < nx; i++) {
+                for (int k = 0; k < g.nz; k++) {
+                    st.u[st.idx(i, 0, k)] = st.u[st.idx(i, ny - 2, k)];
+                    st.v[st.idx(i, 0, k)] = st.v[st.idx(i, ny - 2, k)];
+                    st.w[st.idx(i, 0, k)] = st.w[st.idx(i, ny - 2, k)];
+                    st.u[st.idx(i, ny - 1, k)] = st.u[st.idx(i, 1, k)];
+                    st.v[st.idx(i, ny - 1, k)] = st.v[st.idx(i, 1, k)];
+                    st.w[st.idx(i, ny - 1, k)] = st.w[st.idx(i, 1, k)];
+                }
+            }
+        }
+        LAST_ITERS = iter;
+        LAST_RESID = residual;
+        CALLS++;
+        ITER_HIST.addLast(iter);
+        while (ITER_HIST.size() > 64) ITER_HIST.removeFirst();
+        if (com.EyeOfHarmonyBuffer.sim.ocean.staticcore.AdvectionDiffusionSolver.STIFF_DIAG) {
+            System.out.println("BARO ny=" + g.ny + " zSeam=" + g.zSeam + " iters=" + iter + " resid=" + residual
+                    + " call=" + CALLS);
+            System.out.flush();
         }
         return new Result(st, iter, residual);
     }

@@ -1030,8 +1030,10 @@ public final class ClimlabEBM {
                     double f = (1.0 - al) * s - A_OLR;
                     rhv = f + B_OLR * 273.15;
                 }
-                double c = Math.max(1.0e-6, Math.cos(lat[i]));
-                double cm = Math.cos(lat[i] - dphi / 2.0), cp = Math.cos(lat[i] + dphi / 2.0);
+                // 2026-12-08（2x2 归属实验）：两个几何因子可分别关闭；默认 false ⟹ 逐位不变。
+                double c = GEOM_TEST_DIV ? 1.0 : Math.max(1.0e-6, Math.cos(lat[i]));
+                double cm = GEOM_TEST_FACE ? 1.0 : Math.cos(lat[i] - dphi / 2.0);
+                double cp = GEOM_TEST_FACE ? 1.0 : Math.cos(lat[i] + dphi / 2.0);
                 double coef = D_DIFF * dScale / (c * dphi * dphi);   // ★ dScale = 1 时逐位不变 ✓
                 double am = coef * cm, ap = coef * cp;
                 lo[i] = -am; up[i] = -ap; di[i] = B_OLR + am + ap;
@@ -1099,6 +1101,19 @@ public final class ClimlabEBM {
     // ★ 2026-10-16 用户裁决「改成真实的物理」+「持续打开」⟹ **A/B 轮：打开** ✓
     //   （剖面 T_OHT_W_37 已按 T2019 官方表填好 ✓；关掉即回纯扩散 EBM ✓）
     public static boolean OHT_CHANNEL_ON = true;
+
+    // ==================================================================================
+    // ★ 2026-12-08（阶段 2：大气平面化 2x2 归属实验，**探针专用，默认 false ⟹ 逐位不变**）
+    //
+    //   球面 EBM 的三对角算子 = (1/(cosφ dφ²)) · [cos(φ+dφ/2)(T+ − T) − cos(φ−dφ/2)(T − T−)]
+    //   它有两个可分离的几何因子：
+    //     · 散度分母 1/cosφ        → {@link #GEOM_TEST_DIV}
+    //     · 面权重 cos(φ±dφ/2)     → {@link #GEOM_TEST_FACE}
+    //   分别关掉它们，才能把 2026-12-07 那次"整体 cos→1 就掉雪球"归因到具体一项。
+    //   仅作用于 {@code solve37Core}（生产走的那条路）。不得作为生产配置（A3-④）。
+    // ==================================================================================
+    @Deprecated public static boolean GEOM_TEST_DIV = false;
+    @Deprecated public static boolean GEOM_TEST_FACE = false;
     /** 观测锚定的经向热输运剖面：**跨整条纬圈的总输运 Tcal(phi)**（W；37 节点 -90..+90，5 度）。
      *
      *  <p>★ 为什么用总量而不是「每单位经度」：辐合的**量纲正确**形式是

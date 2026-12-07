@@ -133,8 +133,34 @@ public final class WorldContract {
     // 说明：这里登记的是【世界定义输入】或【明确命名的模型口径】。Phase 1 会决定
     // S0/GRAVITY 的双口径如何统一；Phase 0 只保证不再有散落在各文件的字面量副本。
 
-    /** 辐射/地表能量平衡使用的太阳常数（W/m^2）：现代 TSI 标准 1361.0。 */
-    public static final double S0_TSI = 1361.0;
+    /** 基准太阳常数（W/m^2）：现代 TSI 标准 1361.0。**不要直接读这个**，读 {@link #S0_TSI}。 */
+    public static final double S0_TSI_BASE = 1361.0;
+
+    /**
+     * ★★ 2026-12-08（用户裁决"重推平面日射"）：**平面几何的日射归一因子**。
+     *
+     * <p>推导（详见 `工作目录/中期/平面日射推导-2026-12-08.md`）：
+     * 局地日平均日射只依赖纬度/赤纬/时角，**与全球拓扑无关**；变的只是面积权重。
+     * 球面按 `cosφ dφ` 加权，恒等式给出 mean = S0/4；
+     * 平面按均匀 `dφ` 加权，δ=0 时 mean = (S0/π)(2/π) = 0.20264·S0。
+     * 两者之比 = `2/π²·4` = **0.81057** ⟹ 要恢复同一个"每单位面积平均输入"需乘
+     * `1/0.81057` = **1.23370**。
+     *
+     * <p>★★ <b>2026-12-08 实测结论：暂取 N0（=1.0），补偿待裁决。</b>
+     * 试过 N1 后，2 年态是"热瞬态"（平均 SST **308 K**、冰几乎化尽、地表日射被水汽/云压到 166 W/m²），
+     * 远未平衡 ⟹ 2 年判不了，需数十年 spin-up 才能评。为避免在未裁决下改变行星能量收支，先保留 1.0。
+     * <p>性质：**几何归一，不是拟合**（无新自由参数、无目标温度）。
+     * 已知二阶残差 ~3%：真实比值依赖冰/反照率的纬度分布（实测 0.8375 vs 解析 0.8106）。
+     * <p>球面（`WorldGeometry.PLANE = false`）时为 1.0 ⟹ 逐位不变。
+     */
+    public static final double PLANE_SOLAR_SCALE = 1.0;
+
+    /**
+     * 辐射/地表能量平衡使用的太阳常数（W/m^2）= 基准 × {@link #PLANE_SOLAR_SCALE}。
+     * <p>★ 这是**唯一读取点**：{@code Radiation.S0} / {@code VerticalColumn.S0} / {@code S0_EBM} 都从它派生。
+     * <p>⚠ 它改变物理 ⟹ 已进 {@code ZonalClimateProvider} 的缓存戳；换几何/换归一必须重捕基线。
+     */
+    public static final double S0_TSI = S0_TSI_BASE * PLANE_SOLAR_SCALE;
     /** EBM 使用的 climlab 太阳常数（W/m^2）：1365.2；与 S0_TSI 的差异待 Phase 1 裁决。 */
     public static final double S0_EBM = S0_TSI;   // 统一：与 S0_TSI 同口径
 

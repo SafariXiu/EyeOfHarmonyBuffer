@@ -117,7 +117,8 @@ public final class AirSeaCoupling {
      */
     public static Result run(int seed, int cell, SeaSurfaceForcing forcing,
                              double theta, int season, int advMaxIter, int iterations) {
-        return run(OceanGrid.landV3(seed, cell, 0, 0), seed, forcing, theta, season, advMaxIter, iterations);
+        // 2026-12-07 世界定义 v1 / 4→2：整周网格（网格 z == 世界 z），不再用 landV3。
+        return run(com.EyeOfHarmonyBuffer.sim.world.World.grid(seed, cell, 0.0), seed, forcing, theta, season, advMaxIter, iterations);
     }
 
     /** ★ 2026-12-03（C）：纬向平均年平 SST 表（干行用邻行插值填充）。 */

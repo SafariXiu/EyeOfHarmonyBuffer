@@ -22,7 +22,18 @@ public final class StaticOceanSolver {
      * 缓存换代：v4 季节循环；v5 稳态短波源 + 海冰；v6 KT 卷吸 + 多年循环 + 分层 KV；
      * v7 prognostic S/T + C 网格投影；v8（2026-11-03）域宽 2 圈 -> 1 圈（40,000 km）+ 旋度配对修正。
      */
-    public static final int SOLVER_VERSION = 9;   // ★ 2026-11-04（A6）：干格层判、MOC 口径、内部冰点、海气耦合
+    /**
+     * 解算器版本 —— 折进缓存键与缓存文件名。
+     *
+     * <p>★ 2026-12-07（世界定义 v1 · v9 → v10）：
+     * <ul>
+     *   <li>生产网格改为 {@code fullCycle}（144×146×15，z 轴 == 世界 z，赤道接缝用 guard row）；</li>
+     *   <li>{@code northSign} 改为取该行自己的 z ⟹ 下行支（{@code MAX_D<z<3·MAX_D}）的
+     *       科氏方向与 Ekman 抽吸符号**反转**（实测旧写法 7/11 采样行是错的）。</li>
+     * </ul>
+     * 两者都改变解 ⟹ 必须让所有 v9 缓存失效。</p>
+     */
+    public static final int SOLVER_VERSION = 10;  // v9: 干格层判/MOC/冰点/海气耦合；v10: 世界定义 v1 + northSign 修复
 
     /**
      * 季节采样数：4 = 季（默认）；12 = 月。
@@ -536,6 +547,51 @@ public final class StaticOceanSolver {
         return s;
     }
     /** 逐年上层（z<2000 m）与深层（z>=2000 m）的热量（面积加权；深层慢漂诊断）。 */
+    /**
+     * ★ 2026-12-08（**诊断臂**，默认 false ⟹ 逐位不变）：每年打印**绝对热含量**
+     * {@code YEAR_HEAT}（口径 K·m·Σcos，与 dx·dy 差一个常数因子）。
+     *
+     * <p>用途：判 "REP_ENERGYBOOK 的 TOA_ALL 是真账错，还是状态还在升温"。
+     * 由 {@code dOHC/dt = ΔH·ρcp/(Σw·Δt)} 换算成 W/m² 后与 TOA_ALL 对比。
+     * <p>不得作为生产配置（A3-④）。
+     */
+    public static boolean YEAR_OHC = false;
+    /** Σ_wet cosLat（与 YEAR_HEAT 同权重），供 dOHC/dt 换算。 */
+    public static double sumWOf(OceanGrid g) {
+        double s = 0;
+        for (int j = 1; j < g.ny - 1; j++) {
+            double w = Math.max(0.05, g.cosLat(j));
+            for (int i = 0; i < g.nx; i++) if (g.isWet(i, j)) s += w;
+        }
+        return s;
+    }
+
+    /**
+     * ★ 2026-12-08（SFC 口径修复用）：**每年快照** {@code Σ QCELL_J·area} [J]。
+     * 只在 {@code AdvectionDiffusionSolver.QCELL_DIAG} 打开时填充（诊断臂）。
+     * 与 {@code YEAR_HEAT} 逐年对齐，才能把"交付的热"与"升温"按**同一年**比。
+     */
+    public static final java.util.ArrayList<Double> YEAR_QCELL = new java.util.ArrayList<>();
+    /**
+     * ★ 2026-12-08（SFC 账对齐）：每年的**瞬时**全球热含量（同口径 `Σ t·dz·cos`）。
+     * 与 {@link #YEAR_HEAT}（用年均 {@code tMean}）并列，用来判断"账不闭合"是不是
+     * "年均 vs 瞬时"造成的。诊断臂；不改变任何状态。
+     */
+    public static final java.util.ArrayList<Double> YEAR_INST = new java.util.ArrayList<>();
+    /**
+     * ★ 2026-12-08（SFC 账对齐 / 与盐同一类 bug）：**按湿层截断**的年热含量。
+     *
+     * <p>为什么需要：{@link #YEAR_HEAT} 的累加循环是 `for (k = 0; k < nz; k++)`，**没有**按
+     * `wetLayers` 截断 ⟹ 海底以下的干格（幽灵值=最湿层）也被当成海洋热含量，且按满 dz 计权。
+     * 一根 5 层水柱会按 25 层计 ⟹ 热含量被系统性放大，**年增量也被放大**。
+     *
+     * <p>本条**不改** YEAR_HEAT（它是当前收敛判据 LAST_CONV_REL 的来源，动它会改门）；
+     * 只并列一个正确口径用于对账。
+     */
+    public static final java.util.ArrayList<Double> YEAR_HEAT_WET = new java.util.ArrayList<>();
+    /** 旧口径（把海底以下的干格也计入）的年度热含量，**只用于对照**，不参与任何判据。 */
+    public static final java.util.ArrayList<Double> YEAR_HEAT_LEGACY = new java.util.ArrayList<>();
+    public static final java.util.ArrayList<Double> YEAR_INST_WET = new java.util.ArrayList<>();
     public static final java.util.ArrayList<Double> YEAR_HEAT_UP = new java.util.ArrayList<>();
     public static final java.util.ArrayList<Double> YEAR_HEAT_DEEP = new java.util.ArrayList<>();
     /** 逐年 |ΔT| 的年际残差分位数（p50/p90/p99；气候定常的稳健判据）。 */
@@ -575,7 +631,9 @@ public final class StaticOceanSolver {
     public static OceanSolution solve(int worldSeed, int cell, int x0, int z0,
                                       SeaSurfaceForcing forcing, double theta,
                                       int landVersion, int season, int advMaxIter) {
-        return solve(OceanGrid.landV3(worldSeed, cell, x0, z0), worldSeed, forcing, theta,
+        // 2026-12-07 世界定义 v1 / 4→2：整周网格没有 z 起点（它总是覆盖 0…4·MAX_D），
+        // z0 在此路径上不再有意义，保留形参只为不动调用方签名。
+        return solve(com.EyeOfHarmonyBuffer.sim.world.World.grid(worldSeed, cell, x0), worldSeed, forcing, theta,
             landVersion, season, advMaxIter);
     }
 
@@ -768,6 +826,11 @@ public final class StaticOceanSolver {
         YEAR_SALT.clear();
         YEAR_ICE.clear();
         YEAR_HEAT_UP.clear();
+        YEAR_QCELL.clear();
+        YEAR_INST.clear();
+        YEAR_HEAT_WET.clear();
+        YEAR_INST_WET.clear();
+        YEAR_HEAT_LEGACY.clear();
         YEAR_HEAT_DEEP.clear();
         YEAR_RESID_P50.clear();
         YEAR_RESID_P90.clear();
@@ -1023,21 +1086,58 @@ public final class StaticOceanSolver {
             YEAR_TRACE.add(new double[]{tr[0], tr[1], tr[2], tr[3], tr[4], tr[5], trMl[0]});
             double yearHeat = 0.0, yearSalt = 0.0, yearIce = 0.0;
             double yearHeatUp = 0.0, yearHeatDeep = 0.0;
+            double instHeat = 0.0, instHeatWet = 0.0, meanHeatWet = 0.0;
+            double yearHeatAll = 0.0;
             for (int j = 1; j < ny - 1; j++)
                 for (int i = 0; i < nx; i++) {
                     if (!grid.isWet(i, j)) continue;
                     int js = j * nx + i;
                     double w = Math.max(0.05, grid.cosLat(j));   // 2026-12-07: 几何唯一入口（PLANE ⟹ 1）
+                    // ★ 2026-12-08（修 bug，N6「查到了就修复」）：热含量**只数湿层**。
+                    //   旧循环跑到 nz，把海底以下的干格（幽灵值=最湿层）按满 dz 计入 ⟹
+                    //   5 层水柱按 25 层算，热含量与年增量一起被放大，convRel 被稀释。
+                    int wlk0 = Math.min(nz, grid.wetLayers[grid.idx(i, j)]);
                     for (int k = 0; k < nz; k++) {
                         int q = st.idx(i, j, k);
-                        double hq = tMean[q] * grid.dz[k] * w;
-                        yearHeat += hq;
-                        yearSalt += sMean[q] * grid.dz[k] * w;
-                        if (grid.zCenter[k] < 2000.0) yearHeatUp += hq; else yearHeatDeep += hq;
+                        double hqAll = tMean[q] * grid.dz[k] * w;
+                        yearHeatAll += hqAll;                       // 旧口径（对照）
+                        yearSalt += sMean[q] * grid.dz[k] * w;      // 盐：本批不动
+                        if (k < wlk0) {
+                            yearHeat += hqAll;                      // 修正口径
+                            if (grid.zCenter[k] < 2000.0) yearHeatUp += hqAll; else yearHeatDeep += hqAll;
+                        }
                     }
                     yearIce += iceMean[js] * w;
+                    // ★ 2026-12-08：干格（海底以下）不是海洋，两个累计都只数湿层。
+                    int wlk = Math.min(nz, grid.wetLayers[grid.idx(i, j)]);
+                    for (int k = 0; k < wlk; k++) {
+                        int qk = st.idx(i, j, k);
+                        instHeat += st.t[qk] * grid.dz[k] * w;
+                        instHeatWet += st.t[qk] * grid.dz[k] * w;
+                        meanHeatWet += tMean[qk] * grid.dz[k] * w;
+                    }
                 }
             YEAR_HEAT.add(yearHeat);
+            YEAR_HEAT_LEGACY.add(yearHeatAll);
+            YEAR_INST.add(instHeat);
+            YEAR_INST_WET.add(instHeatWet);
+            YEAR_HEAT_WET.add(meanHeatWet);
+            if (AdvectionDiffusionSolver.QCELL_DIAG && AdvectionDiffusionSolver.QCELL_J != null) {
+                double qsum = 0.0;
+                for (int j2 = 1; j2 < ny - 1; j2++) {
+                    double ar = grid.cellAreaM2(j2);
+                    for (int i2 = 0; i2 < nx; i2++) {
+                        if (!grid.isWet(i2, j2)) continue;
+                        double v = AdvectionDiffusionSolver.QCELL_J[j2 * nx + i2];
+                        if (Double.isFinite(v)) qsum += v * ar;
+                    }
+                }
+                YEAR_QCELL.add(qsum);
+            }
+            if (YEAR_OHC) {
+                System.out.println("YEAR_HEAT y=" + yearsRun + " heat=" + yearHeat
+                        + " up=" + yearHeatUp + " deep=" + yearHeatDeep + " sumW=" + sumWOf(grid));
+            }
             YEAR_HEAT_UP.add(yearHeatUp);
             YEAR_HEAT_DEEP.add(yearHeatDeep);
             YEAR_SALT.add(yearSalt);
@@ -1124,6 +1224,12 @@ public final class StaticOceanSolver {
                     // per-year heat contents that are already being tracked.
                     double h1 = u1 + d1, h0 = u0 + d0;
                     LAST_CONV_REL = Math.abs(h1 - h0) / Math.max(1.0e-12, Math.abs(h1));
+                }
+                if (YEAR_HEAT_LEGACY.size() >= 2) {
+                    int nl = YEAR_HEAT_LEGACY.size();
+                    double a1 = YEAR_HEAT_LEGACY.get(nl - 2), a2 = YEAR_HEAT_LEGACY.get(nl - 1);
+                    System.out.println("YEAR_PROGRESS_LEGACY y=" + yearsRun + " convRelLegacy="
+                            + (Math.abs(a2 - a1) / Math.max(1.0e-12, Math.abs(a2))));
                 }
                 System.out.println("YEAR_PROGRESS y=" + yearsRun
                         + " maxDT=" + maxDT + " maxDS=" + maxDS

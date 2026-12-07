@@ -21,7 +21,7 @@ public final class OceanRegionProduction {
         double maxX = OceanRegionGrid.patchMaxX(key.regionX);
         double minZ = OceanRegionGrid.patchMinZ(key.regionZ);
         double maxZ = OceanRegionGrid.patchMaxZ(key.regionZ);
-        OceanGrid g = OceanGrid.patch(key.worldSeed, StaticOceanProduction.CELL,
+        OceanGrid g = com.EyeOfHarmonyBuffer.sim.world.World.tile(key.worldSeed, StaticOceanProduction.CELL,
                 (int) Math.round(minX), (int) Math.round(minZ), nx, ny,
                 maxX - minX, maxZ - minZ, true);
         // ★ 2026-11-24（S0.3）：**不再翻转全局 REGION_ON**。原来整段求解（分钟级）里

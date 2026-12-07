@@ -60,7 +60,7 @@ public final class StaticOceanProduction {
     /**
      * ★ 2026-11-04（A6 收尾）：生产网格。
      *
-     * <p>false（默认）= 72×72 笛卡尔 5°、15 层、平底 1,800 m（`OceanGrid.landV3`）。
+     * <p>false（默认）= 平底 1,800 m、15 层（整周网格 `OceanGrid.fullCycle`，144×146×15）。
      * <p>true = **A′ 的球面 144×72×25（2.5°）+ 真实地形**（`OceanGrid.sphere` + `BATHY_ON`）。
      * <p>⚠ 成本实测：球面 + 地形单次求解 216 s ⟹ 带耦合 3 次 ≈ 650 s（11 min）世界首解，
      * 超架构 §8 的 1–2 min 目标；性能优化是**下一步**，先按用户裁决"把物理做完再优化"。
@@ -177,6 +177,10 @@ public final class StaticOceanProduction {
         h = h * 31 + Atmosphere.TROPIC_GATE_MODE;
         // 2026-11-20（审计修复）：经向闭合会改整条速度场 ⟹ 必须进缓存键。
         h = h * 31 + (VelocityProjection.CLOSE_MERIDIONAL ? 1 : 0);
+        // ★ 2026-12-07（世界定义 v1）：**世界定义的指纹无条件折入**。
+        //   换世界（拓扑/度量/极点 BC/辐照/自由参数）⟹ 缓存键与缓存文件名同时改变。
+        //   这是"不会再出现两个口径"的机械保证：不靠人记得改版本号。
+        h = h * 31 + com.EyeOfHarmonyBuffer.sim.world.World.hash();
         // D1b：沃克赤道风（默认关 ⟹ 哈希不变，N5）。
         if (Atmosphere.EQ_WALKER_ON) h = h * 31 + 1;
         // P3：冰输运 x 开边界（默认关 ⟹ 哈希不变，N5）。
@@ -351,15 +355,13 @@ public final class StaticOceanProduction {
             DiagnosticSeaSurfaceForcing raw = new DiagnosticSeaSurfaceForcing(worldSeed, CELL, 12500);
             OceanGrid grid;
             SeaSurfaceForcing f;
-            if (GRID_SPHERE) {
-                // A′：全球球面 144×72×25 + 地形。BATHY_ON 在造网格前设好（layersFor 读它）。
-                OceanGrid.BATHY_ON = SPHERE_BATHY;
-                grid = OceanGrid.sphere(worldSeed, CELL);
-                f = new SphereSeaSurfaceForcing(raw, OceanGrid.HEIGHT_SPHERE_M);
-            } else {
-                grid = OceanGrid.landV3(worldSeed, CELL, 0, 0);
-                f = raw;
-            }
+            // ★ 2026-12-07（世界定义 v1 · 4→2）：只保留整周网格。
+            //   fullCycle 的网格 z **就是**世界 z（0…4·MAX_D），所以抽头直接用 raw，
+            //   不再需要 SphereSeaSurfaceForcing 的 z 映射（那个映射只为旧的半球网格存在）。
+            //   GRID_SPHERE 现在只决定"是否开海底地形"，不再决定网格拓扑。
+            OceanGrid.BATHY_ON = GRID_SPHERE && SPHERE_BATHY;
+            grid = com.EyeOfHarmonyBuffer.sim.world.World.grid(worldSeed, CELL, 0.0);
+            f = raw;
             if (COUPLING_ON) {
                 AirSeaCoupling.Result cr = AirSeaCoupling.run(grid, worldSeed, f, 0.0, 0, 5000,
                         Math.max(1, COUPLING_ITERATIONS));

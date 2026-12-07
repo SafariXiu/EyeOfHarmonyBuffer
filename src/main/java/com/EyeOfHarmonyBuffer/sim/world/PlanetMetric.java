@@ -13,7 +13,17 @@ package com.EyeOfHarmonyBuffer.sim.world;
  *   MAX_D       = 10,000,000 m        极到赤道
  *   R_EFF       = MAX_D / (pi/2)      = 6,366,197.7 m
  *   CIRC        = 4 * MAX_D           = 40,000,000 m   （= Z_CYCLE = 2*pi*R，浮点上逐位相等）
- *   AREA        = 4 * pi * R^2        = 5.092958179e14 m^2
+ *
+ * <p>★ 2026-12-07（世界定义 v1 §13）：**本类不给"行星面积"。**
+ * 世界在 X 上无限 ⟹ ∫dA 发散，不存在总面积。能定义的只有：
+ * <ul>
+ *   <li>纬向周期 {@code Z = 4*MAX_D}（一个 z 周期的长度）—— 常量 {@link #CIRCUMFERENCE_M}；</li>
+ *   <li>窗口面积 {@code W * Z} —— 只对给定的窗口 W 有意义，由网格自己报告，不是世界常量。</li>
+ * </ul>
+ * "全球平均" 一律定义为**一个 z 周期上的均值** {@code (1/Z)∫_0^Z f dz}；
+ * "总量" 一律是**每单位 x 长度**的量。禁止任何以 {@code 4*pi*R^2} 为分母的行星平均。
+ * （原 {@code AREA_M2} / {@code circumferenceAt} / {@code cellAreaM2} 已删除：零消费者，
+ *   且它们编码的正是"球面有面积"这个在 v1 里不成立的假设。）
  * </pre>
  *
  * <p>⚠ 关于「无限世界」：X 无限、无周期（见 {@link WorldContract}）。任何周期箱都是
@@ -32,19 +42,6 @@ public final class PlanetMetric {
 
     /** 赤道周长（m）= 整条子午圈 = 4*MAX_D = 2*pi*R = 40,000,000。 */
     public static final double CIRCUMFERENCE_M = WorldContract.Z_CYCLE;
-
-    /** 行星表面积（m^2）= 4*pi*R^2 = 5.092958179e14（约 5.09e8 km^2）。 */
-    public static final double AREA_M2 = 4.0 * Math.PI * RADIUS_M * RADIUS_M;
-
-    /** 纬度 latRad 处的一圈长度（m）= CIRC*cos(lat)；极点为 0。 */
-    public static double circumferenceAt(double latRad) {
-        return CIRCUMFERENCE_M * Math.cos(latRad);
-    }
-
-    /** 一个 dx*dy 网格单元在纬度 latRad 处的真实面积（m^2）。 */
-    public static double cellAreaM2(double dx, double dy, double latRad) {
-        return dx * dy * Math.cos(latRad);
-    }
 
     /** 2*pi*R 与 CIRC 的相对差。定义正确时应 ≈ 0（浮点量级 1e-16）。 */
     public static double circumferenceDrift() {

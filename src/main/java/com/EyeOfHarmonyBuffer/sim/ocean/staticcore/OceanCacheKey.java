@@ -21,16 +21,27 @@ public final class OceanCacheKey {
     public final boolean sphere;
     public final int nx, ny, nz;
     public final boolean bathyMask;
+    /** 世界定义指纹（v1）：不同世界 ⟹ 不同键，无论其它字段多像。 */
+    public final long worldHash;
 
     /** 兼容构造器（无网格身份）：只给只测缓存语义的探针用。 */
     public OceanCacheKey(int worldSeed, int x0, int z0,
                          int landVersion, int solverVersion, int season) {
-        this(worldSeed, x0, z0, landVersion, solverVersion, season, false, 0, 0, 0, false);
+        this(worldSeed, x0, z0, landVersion, solverVersion, season, false, 0, 0, 0, false, 0L);
     }
 
     public OceanCacheKey(int worldSeed, int x0, int z0,
                          int landVersion, int solverVersion, int season,
                          boolean sphere, int nx, int ny, int nz, boolean bathyMask) {
+        this(worldSeed, x0, z0, landVersion, solverVersion, season, sphere, nx, ny, nz, bathyMask,
+                com.EyeOfHarmonyBuffer.sim.world.World.hash());
+    }
+
+    public OceanCacheKey(int worldSeed, int x0, int z0,
+                         int landVersion, int solverVersion, int season,
+                         boolean sphere, int nx, int ny, int nz, boolean bathyMask,
+                         long worldHash) {
+        this.worldHash = worldHash;
         this.worldSeed = worldSeed;
         this.x0 = x0; this.z0 = z0;
         this.landVersion = landVersion;
@@ -54,7 +65,7 @@ public final class OceanCacheKey {
             && landVersion == k.landVersion && solverVersion == k.solverVersion
             && season == k.season
             && sphere == k.sphere && bathyMask == k.bathyMask
-            && nx == k.nx && ny == k.ny && nz == k.nz;
+            && nx == k.nx && ny == k.ny && nz == k.nz && worldHash == k.worldHash;
     }
 
     @Override public int hashCode() {
@@ -69,12 +80,14 @@ public final class OceanCacheKey {
         h = 31 * h + ny;
         h = 31 * h + nz;
         h = 31 * h + (bathyMask ? 1 : 0);
+        h = 31 * h + Long.hashCode(worldHash);
         return h;
     }
 
     @Override public String toString() {
         return "OceanCacheKey(seed=" + worldSeed + ",x0=" + x0 + ",z0=" + z0
             + ",land=" + landVersion + ",solver=" + solverVersion + ",season=" + season
-            + ",sphere=" + sphere + "," + nx + "x" + ny + "x" + nz + ",bathyMask=" + bathyMask + ")";
+            + ",sphere=" + sphere + "," + nx + "x" + ny + "x" + nz + ",bathyMask=" + bathyMask
+            + ",world=" + String.format(java.util.Locale.ROOT, "%016x", worldHash) + ")";
     }
 }

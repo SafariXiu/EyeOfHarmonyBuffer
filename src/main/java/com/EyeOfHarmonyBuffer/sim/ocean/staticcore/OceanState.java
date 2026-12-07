@@ -133,6 +133,9 @@ public final class OceanState {
                     u[q] = 0.0; v[q] = 0.0; w[q] = 0.0;
                 }
             }
+        // ★ 2026-12-08（guard-row 全周期）：接缝守卫行必须在**每次**填完干格后同步一次，
+        //   否则算子首尾两步不对称（见 Z周期化施工计划 §4.1）。非 guard-row 网格上是空操作。
+        grid.syncSeam(this);
     }
 
     public double surfaceT(int i, int j) { return t[idx(i, j, 0)]; }

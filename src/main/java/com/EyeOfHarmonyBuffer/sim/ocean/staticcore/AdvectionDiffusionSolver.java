@@ -332,6 +332,12 @@ public final class AdvectionDiffusionSolver {
     public static boolean QCELL_DIAG = false;
     /** 逐格累积器（长度 nx*ny；由探针分配与本线程使用，求解器只做 +=）。 */
     public static double[] QCELL_J = null;
+    /**
+     * ★ 2026-12-08（SFC 口径修复）：`qsw0 − 第 0 层吸收` 的那部分短波**进入更深层**，
+     * 它是海洋真实收到的热，但 {@link #QCELL_J} 只记了第 0 层的切片 ⟹ 单独累加这里。
+     * 只在 `QCELL_DIAG` 打开且数组非 null 时累加（诊断臂，默认关 ⟹ 逐位不变）。
+     */
+    public static double[] QCELL_SW_DEEP = null;
 
     /**
      * ★ 2026-12-06（A3 诊断臂，**默认关**）：逐次 solveFluxBoundary 记录进入/离开时的 T 全局和。
@@ -473,8 +479,12 @@ public final class AdvectionDiffusionSolver {
                 fb = wB * (wB >= 0.0 ? fld[st.idx(i, j, k + 1)] : fld[q]);
             }
             // 2026-12-02 (S7 / B): pole faces are ghost boundaries -> zero tracer flux.
-            if (j == 1) fs = 0.0;
-            if (j == g.ny - 2) fn = 0.0;
+            if (!g.zSeam) {
+                // 半周期窗口：行 1 / ny-2 是**极点**，经向通量必须为零（墙）。
+                // guard-row 全周期：行 1 / ny-2 是**赤道**，通量必须通过（折叠在内部极点）。
+                if (j == 1) fs = 0.0;
+                if (j == g.ny - 2) fn = 0.0;
+            }
             // 2026-12-02 (S7 / B): spherical metric in the tracer divergence.
             double cjF = Math.max(1.0e-6, g.cosLat(j));
             double cnF = 0.5 * (g.cosLat(j) + g.cosLat(Math.min(g.ny - 1, j + 1)));
@@ -734,7 +744,7 @@ public final class AdvectionDiffusionSolver {
      *
      * <p>契约（实测钉死，2026-11-28 晚）：本类给 {@code f} 传的是<b>网格 z</b>
      * （球面：0…2·MAX_D 线性纬度轴，+90°→−90°），换算成世界 z 由
-     * {@link SphereSeaSurfaceForcing} 负责 —— 生产入口 {@code StaticOceanProduction}
+     * 海面强迫负责 —— 生产入口 {@code StaticOceanProduction}（整周网格下网格 z 就是世界 z，无需映射）
      * 在 {@code GRID_SPHERE} 时正是这么装饰的，其余消费者（IceDynamicsEVP /
      * IceThicknessDistribution / SurfaceTemperatureSolver / MixedLayerSolver /
      * KppBoundaryLayer）也一律传 {@code g.zOf(j)}。
@@ -942,12 +952,43 @@ public final class AdvectionDiffusionSolver {
     }
 
     /** 按 CFL 把子步数抬到够用（不降低调用方给的下限）。 */
+    /** ★ 2026-12-08（诊断臂，默认 false）：打印每季的 CFL 需求与峰值速度。 */
+    public static boolean STIFF_DIAG = false;
+    /** 冰 CFL 峰值出现的位置（诊断）。 */
+    public static String CFL_IJ = "-";
+    public static double CFL_VAL = Double.NaN;
+    public static String CFL_KIND = "-";
+
+    private static double maxAbs(double[] a) {
+        if (a == null) return Double.NaN;
+        double m = 0;
+        for (double v : a) if (Double.isFinite(v)) m = Math.max(m, Math.abs(v));
+        return m;
+    }
+
     public static int cflSteps(OceanGrid g, OceanState st, double seconds, int minSteps) {
         double rate = cflRate(g, st);
         int steps = Math.max(1, minSteps);
         if (rate > 0.0) {
             int need = (int) Math.ceil(seconds * rate / CFL_MAX);
             if (need > steps) steps = Math.min(need, Math.max(steps, CFL_MAX_STEPS));
+        }
+        if (STIFF_DIAG) {
+            double mu = 0, mv = 0;
+            for (int j = 0; j < g.ny; j++)
+                for (int i = 0; i < g.nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int wl = Math.min(g.nz, g.wetLayers[g.idx(i, j)]);
+                    for (int k = 0; k < wl; k++) {
+                        int q = st.idx(i, j, k);
+                        mu = Math.max(mu, Math.abs(st.u[q]));
+                        mv = Math.max(mv, Math.abs(st.v[q]));
+                    }
+                }
+            System.out.println("STIFF ny=" + g.ny + " zSeam=" + g.zSeam + " rate=" + rate
+                    + " seconds=" + (long) seconds + " steps=" + steps
+                    + " maxU=" + mu + " maxV=" + mv);
+            System.out.flush();
         }
         return steps;
     }
@@ -1048,7 +1089,9 @@ public final class AdvectionDiffusionSolver {
                 double af = Math.abs(f0);
                 double taper = af < EKMAN_F_MIN ? af / EKMAN_F_MIN : 1.0;
                 double fs = af < EKMAN_F_MIN ? (f0 < 0.0 ? -EKMAN_F_MIN : EKMAN_F_MIN) : f0;
-                int zW = OceanGrid.zWorldOfLat(Math.toDegrees(lat));   // 2026-12-07: z 支一致性（默认 0 = 逐位不变）
+                // ★ 2026-12-07（世界定义 v1 · 4→2）：用【该行自己的 z】，不再把纬度映射回生产支。
+                //   整周网格的下行支（MAX_D < z < 3·MAX_D）真实 northSign = -1，旧写法恒给 +1。
+                int zW = (int) Math.round(g.zOf(j));
                 double latP = Math.toDegrees(WorldContract.latOf(zW + 1000));
                 double latM = Math.toDegrees(WorldContract.latOf(zW - 1000));
                 double northSign = Math.signum(latP - latM);
@@ -1103,7 +1146,9 @@ public final class AdvectionDiffusionSolver {
                 double af = Math.abs(f0);
                 double taper = af < EKMAN_F_MIN ? af / EKMAN_F_MIN : 1.0;
                 double fs = af < EKMAN_F_MIN ? (f0 < 0.0 ? -EKMAN_F_MIN : EKMAN_F_MIN) : f0;
-                int zW = OceanGrid.zWorldOfLat(Math.toDegrees(lat));   // 2026-12-07: z 支一致性（默认 0 = 逐位不变）
+                // ★ 2026-12-07（世界定义 v1 · 4→2）：用【该行自己的 z】，不再把纬度映射回生产支。
+                //   整周网格的下行支（MAX_D < z < 3·MAX_D）真实 northSign = -1，旧写法恒给 +1。
+                int zW = (int) Math.round(g.zOf(j));
                 double latP = Math.toDegrees(WorldContract.latOf(zW + 1000));
                 double latM = Math.toDegrees(WorldContract.latOf(zW - 1000));
                 double northSign = Math.signum(latP - latM);
@@ -1369,6 +1414,7 @@ public final class AdvectionDiffusionSolver {
                     if (QCELL_DIAG && QCELL_J != null) {   // P0.4 诊断臂（默认关）
                         // 顶层那一份已含在 qEff 里；**穿透到次层的短波**必须补上，否则 q̄ 系统性偏小
                         QCELL_J[js] += qEff * dtS + Math.max(0.0, qsw0 - qswLayer(qsw0, g.dz, 0)) * dtS;
+
                     }
                     LAST_SURF_HEAT_IN_J += Math.abs(qEff * dtS);
                     LAST_SURF_HEAT_EXPECT_J += Math.abs(expectJ);
@@ -2166,14 +2212,25 @@ public final class AdvectionDiffusionSolver {
                     dv[js] = ICE_WIND_DRIFT_FACTOR * (s * wu + c * wv);
                     maxDrift = Math.max(maxDrift, Math.hypot(du[js], dv[js]));
                 }
-                maxCfl = Math.max(maxCfl, Math.abs(st.uF[q] + du[js]) * dt / g.dx);
-                maxCfl = Math.max(maxCfl, Math.abs(st.vF[q] + dv[js]) * dt / g.dy);
+                double cfU = Math.abs(st.uF[q] + du[js]) * dt / g.dx;
+                double cfV = Math.abs(st.vF[q] + dv[js]) * dt / g.dy;
+                if (STIFF_DIAG && cfU > maxCfl) { CFL_IJ = i + "," + j; CFL_VAL = st.uF[q]; CFL_KIND = "uF"; }
+                if (STIFF_DIAG && cfV > maxCfl) { CFL_IJ = i + "," + j; CFL_VAL = st.vF[q]; CFL_KIND = "vF"; }
+                if (cfU > maxCfl) maxCfl = cfU;
+                if (cfV > maxCfl) maxCfl = cfV;
             }
         }
         LAST_ICE_WIND_DRIFT_MAX = maxDrift;
         int nSub = Math.max(1, (int) Math.ceil(maxCfl / 0.5));
         LAST_ICE_TRANSPORT_CFL = maxCfl;
         LAST_ICE_TRANSPORT_SUBSTEPS = nSub;
+        if (STIFF_DIAG) {
+            System.out.println("ICECFL maxCfl=" + maxCfl + " nSub=" + nSub
+                    + " maxDrift=" + maxDrift + " dt=" + (long) dt
+                    + " at=" + CFL_IJ + " kind=" + CFL_KIND + " val=" + CFL_VAL
+                    + " maxPsi=" + maxAbs(st.psi) + " maxU=" + maxAbs(st.u));
+            System.out.flush();
+        }
         double dts = dt / nSub;
         double vol0 = iceVolumeTotal(st);
         if (ICE_TRANSPORT_REMAP_ON && !ICE_OPEN_X) {

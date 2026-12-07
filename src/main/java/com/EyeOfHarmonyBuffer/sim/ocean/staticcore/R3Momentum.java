@@ -206,7 +206,9 @@ public final class R3Momentum {
                 double f0 = WorldContract.coriolis(lat);
                 double af = Math.abs(f0);
                 double fs = af < 1.0e-5 ? (f0 < 0.0 ? -1.0e-5 : 1.0e-5) : f0;
-                int zW = OceanGrid.zWorldOfLat(Math.toDegrees(lat));   // 2026-12-07: z 支一致性（默认 0 = 逐位不变）
+                // ★ 2026-12-07（世界定义 v1 · 4→2）：用【该行自己的 z】，不再把纬度映射回生产支。
+                //   整周网格的下行支（MAX_D < z < 3·MAX_D）真实 northSign = -1，旧写法恒给 +1。
+                int zW = (int) Math.round(g.zOf(j));
                 double latP = Math.toDegrees(WorldContract.latOf(zW + 1000));
                 double latM = Math.toDegrees(WorldContract.latOf(zW - 1000));
                 double ns = Math.signum(latP - latM);

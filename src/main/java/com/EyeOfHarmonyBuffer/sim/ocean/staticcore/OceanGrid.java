@@ -110,6 +110,9 @@ public final class OceanGrid {
         this.dx = dx; this.dy = dy; this.dz = dz;
         this.wet = wet; this.wetLayers = wetLayers; this.x0 = x0; this.z0 = z0;
         this.sphere = sphere;
+        // ★ 2026-12-08（guard-row 全周期）：由几何唯一确定，**不需要额外字段或落盘**：
+        //   ny = 2·SPHERE_NY + 2 且 z0 < 0 ⟹ j=0 / j=ny-1 是接缝守卫行（行 1..ny-2 是物理周期）。
+        this.zSeam = (ny == 2 * SPHERE_NY + 2) && z0 < 0;
         this.zCenter = new double[nz];
         double zc = 0.0;
         for (int k = 0; k < nz; k++) { zCenter[k] = zc + 0.5 * dz[k]; zc += dz[k]; }
@@ -132,34 +135,10 @@ public final class OceanGrid {
         return n;
     }
 
-    public static OceanGrid landV3(int worldSeed, int cell, int x0, int z0) {
-        long seed = com.EyeOfHarmonyBuffer.sim.runtime.SimTerrain.seedOf(worldSeed);
-        double dx = WIDTH_M / NX;
-        double dy = HEIGHT_M / NY;
-        boolean[] wet = new boolean[NX * NY];
-        int[] wl = new int[NX * NY];
-        double[] dz = BATHY_ON ? DZ_BATHY : DZ;
-        for (int j = 0; j < NY; j++) {
-            double z = z0 + (j + 0.5) * dy;
-            for (int i = 0; i < NX; i++) {
-                double x = x0 + (i + 0.5) * dx;
-                x = x % WIDTH_M;
-                if (x < 0) x += WIDTH_M;
-                boolean wall = (j == 0 || j == NY - 1);
-                boolean land = PlateField.isLandWithCell(
-                    (int) Math.round(x), (int) Math.round(z), seed, cell);
-                int n = (wall || land) ? 0 : layersFor(seed, cell, (int) Math.round(x), (int) Math.round(z), dz);
-                wl[j * NX + i] = n;
-                wet[j * NX + i] = n > 0;
-            }
-        }
-        return new OceanGrid(NX, NY, dz.length, dx, dy, dz, wet, wl, x0, z0);
-    }
-
     /**
      * ★ 2026-11-03（阶段 2）：任意域 patch（无限世界架构 §2）。
      *
-     * <p>与 {@link #landV3} 的唯一区别：<b>不做 x 折叠</b>——世界无限、海陆不周期，
+     * <p>与整周网格的唯一区别：<b>不做 x 折叠、不跨 z 周期</b>——世界无限、海陆不周期，
      * patch 必须看到自己位置的真实 LandV3。y 两端暂用墙；sponge 边界在阶段 2b 接入
      * （届时墙只保留在真海岸）。
      */
@@ -202,6 +181,54 @@ public final class OceanGrid {
             for (int i = 0; i < NX; i++) { wet[j * NX + i] = true; wl[j * NX + i] = NZ; }
         }
         return new OceanGrid(NX, NY, NZ, WIDTH_M / NX, HEIGHT_M / NY, DZ, wet, wl, x0, z0);
+    }
+
+    /** guard-row 全周期窗口？由几何推导（见构造函数）。 */
+    public final boolean zSeam;
+
+    /**
+     * ★ 2026-12-08（施工第 2 步）：**接缝同步**——把物理周期两端的值写进守卫行。
+     *
+     * <p>调用点：{@link OceanState#fillDryGhosts()} 末尾（每个 substep 一次，与干格填充同一时机）。
+     * <p>为什么不是"周期取模"：187 处循环写的是 `j=1..ny-2`，守卫行只是让它们读到正确的邻居，
+     * 结果不写回 ⟹ 不引入额外自由度（见 `工作目录/中期/Z周期化施工计划-2026-12-08.md`）。
+     */
+    public void syncSeam(OceanState st) {
+        if (!zSeam) return;
+        int jA = 1, jB = ny - 2;              // 物理两端
+        copyRow(st, jB, 0);                   // 行 0 ← 接缝另一侧
+        copyRow(st, jA, ny - 1);              // 行 ny-1 ← 另一端
+    }
+
+    private void copyRow(OceanState st, int src, int dst) {
+        int n2 = nx;
+        for (int k = 0; k < nz; k++) {
+            int qs = st.idx(0, src, k);
+            int qd = st.idx(0, dst, k);
+            System.arraycopy(st.t, qs, st.t, qd, n2);
+            System.arraycopy(st.s, qs, st.s, qd, n2);
+            System.arraycopy(st.u, qs, st.u, qd, n2);
+            System.arraycopy(st.v, qs, st.v, qd, n2);
+            System.arraycopy(st.w, qs, st.w, qd, n2);
+            System.arraycopy(st.uF, qs, st.uF, qd, n2);
+            System.arraycopy(st.vF, qs, st.vF, qd, n2);
+            System.arraycopy(st.wF, qs, st.wF, qd, n2);
+        }
+        int js = src * nx, jd = dst * nx;
+        System.arraycopy(st.iceFraction, js, st.iceFraction, jd, n2);
+        System.arraycopy(st.iceThickness, js, st.iceThickness, jd, n2);
+        System.arraycopy(st.snowThickness, js, st.snowThickness, jd, n2);
+        System.arraycopy(st.mixedLayerDepth, js, st.mixedLayerDepth, jd, n2);
+        System.arraycopy(st.iceSaltFlux, js, st.iceSaltFlux, jd, n2);
+        System.arraycopy(st.snowMeltFlux, js, st.snowMeltFlux, jd, n2);
+        System.arraycopy(st.iceSurfaceTemp, js, st.iceSurfaceTemp, jd, n2);
+        System.arraycopy(st.meltPondArea, js, st.meltPondArea, jd, n2);
+        System.arraycopy(st.meltPondDepth, js, st.meltPondDepth, jd, n2);
+        for (int c = 0; c < com.EyeOfHarmonyBuffer.sim.ocean.staticcore.IceThicknessDistribution.NCAT; c++) {
+            System.arraycopy(st.itd.area[c], js, st.itd.area[c], jd, n2);
+            System.arraycopy(st.itd.volume[c], js, st.itd.volume[c], jd, n2);
+            System.arraycopy(st.itd.snow[c], js, st.itd.snow[c], jd, n2);
+        }
     }
 
     public int idx(int i, int j) {
@@ -308,74 +335,6 @@ public final class OceanGrid {
     public static int SPHERE_NX = 144;
     public static int SPHERE_NY = 72;
 
-    public static OceanGrid sphere(int worldSeed, int cell) {
-        return sphere(worldSeed, cell, 0, 0.0);
-    }
-
-    /**
-     * ★ 2026-12-07（焊缝检验 W1z/W1x，**探针专用**）：带 z 支与 X 起点的球面网格。
-     *
-     * <p>branch = 0 → {@link WorldContract#zOfLat}（生产支，逐位不变）；
-     * branch = 1 → {@link WorldContract#zOfLatMirror}（对称支；在网格坐标里是一条**连续**子午线）。
-     * <p>x0M 把窗口沿 X 平移（世界 X 无限无周期；平移用于检验 X 周期焊缝）。
-     *
-     * <p>★ 副作用：把 {@link #Z_BRANCH} 设为 branch，供 {@link #zWorldOfLat} 的各调用点使用。
-     * 默认入口 {@code sphere(seed,cell)} 传 (0, 0.0) ⟹ 与历史逐位相同。
-     * 不得作为生产配置（A3-④ 诊断臂）。
-     */
-    public static OceanGrid sphere(int worldSeed, int cell, int branch, double x0M) {
-        Z_BRANCH = branch;
-        long seed = com.EyeOfHarmonyBuffer.sim.runtime.SimTerrain.seedOf(worldSeed);
-        final int nxs = SPHERE_NX, nys = SPHERE_NY;
-        double dx = WIDTH_M / nxs;
-        double dy = HEIGHT_SPHERE_M / nys;
-        boolean[] wet = new boolean[nxs * nys];
-        int[] wl = new int[nxs * nys];
-        double[] dz = BATHY_ON ? DZ_BATHY : DZ;
-        for (int j = 0; j < nys; j++) {
-            double z = (j + 0.5) * dy;
-            double lat = Math.PI / 2.0 - (z / HEIGHT_SPHERE_M) * Math.PI;
-            double latDeg = Math.toDegrees(lat);
-            int zLand = zWorldOfLat(latDeg);
-            for (int i = 0; i < nxs; i++) {
-                double x = x0M + (i + 0.5) * dx;
-                boolean pole = (j == 0 || j == nys - 1);
-                boolean land = PlateField.isLandWithCell((int) Math.round(x), zLand, seed, cell);
-                if (PERTURB_MODE == 1 && inPerturbBox(x, zLand)) land = true;   // 阶段 1 微扰
-                int n = (pole || land) ? 0 : layersFor(seed, cell, (int) Math.round(x), zLand, dz);
-                wl[j * nxs + i] = n;
-                wet[j * nxs + i] = n > 0;
-            }
-        }
-        return new OceanGrid(nxs, nys, dz.length, dx, dy, dz, wet, wl, (int) Math.round(x0M), 0, true);
-    }
-
-    /**
-     * ★ 2026-12-07（焊缝检验，**探针专用**）：当前离线窗口采样的 z 支。
-     * <p>0 = 生产支（历史行为，逐位不变）；1 = 对称支。**不得作为生产配置**（A3-④）。
-     */
-    public static int Z_BRANCH = 0;
-
-    /**
-     * ★ 2026-12-07（阶段 1 格林函数，**探针专用**）：把一块方块强制变成陆地（mode=1）。
-     * <p>默认 0 = 无微扰（逐位不变）。由 {@code Fixture} 按 `RunSpec.perturb*` 设置；
-     * 微扰参数在 SPEC_HASH 里，缓存不会混淆。**不得作为生产配置**（A3-④）。
-     */
-    public static int PERTURB_MODE = 0;
-    public static double PERTURB_XM = 0.0, PERTURB_ZM = 0.0, PERTURB_SIZE_M = 0.0;
-
-    /** 该 (世界 x, 世界 z) 是否落在微扰方块内。 */
-    public static boolean inPerturbBox(double x, double z) {
-        if (PERTURB_MODE == 0 || PERTURB_SIZE_M <= 0.0) return false;
-        return Math.abs(x - PERTURB_XM) <= 0.5 * PERTURB_SIZE_M
-                && Math.abs(z - PERTURB_ZM) <= 0.5 * PERTURB_SIZE_M;
-    }
-
-    /** 纬度 → 世界 z，按当前 {@link #Z_BRANCH} 选支。网格/强迫/科氏方向必须走这同一个入口。 */
-    public static int zWorldOfLat(double latDeg) {
-        return WorldContract.zOfLatBranch(latDeg, Z_BRANCH);
-    }
-
     /**
      * ★ 2026-12-07（P3 几何底座，**探针专用**）：**一整个 Z 周期窗口**。
      *
@@ -394,18 +353,21 @@ public final class OceanGrid {
      */
     public static OceanGrid fullCycle(int worldSeed, int cell, double x0M) {
         long seed = com.EyeOfHarmonyBuffer.sim.runtime.SimTerrain.seedOf(worldSeed);
-        final int nxs = SPHERE_NX, nys = 2 * SPHERE_NY;
+        final int nxs = SPHERE_NX;
+        final int nPhys = 2 * SPHERE_NY;          // 物理周期 = 144 行
+        final int nys = nPhys + 2;                // ★ guard-row：j=0 与 j=ny-1 是接缝守卫
         double dx = WIDTH_M / nxs;
-        double dy = HEIGHT_M / nys;          // HEIGHT_M = Z_CYCLE = 40,000 km
+        double dy = HEIGHT_M / nPhys;             // 277.78 km（物理行距）
+        int z0i = -(int) Math.round(dy);          // 让 j=0 落在接缝另一侧（zOf 可为负，latOf 自动回卷）
         boolean[] wet = new boolean[nxs * nys];
         int[] wl = new int[nxs * nys];
         double[] dz = BATHY_ON ? DZ_BATHY : DZ;
         for (int j = 0; j < nys; j++) {
-            double z = (j + 0.5) * dy;        // 网格 z == 世界 z
-            double x0 = x0M;
+            double z = z0i + (j + 0.5) * dy;      // 网格 z == 世界 z（含守卫行）
             for (int i = 0; i < nxs; i++) {
-                double x = x0 + (i + 0.5) * dx;
+                double x = x0M + (i + 0.5) * dx;
                 boolean land = PlateField.isLandWithCell((int) Math.round(x), (int) Math.round(z), seed, cell);
+                // ★ 极点**不置干**：极点在平面公式里是一条线（折叠），不是墙。
                 int n = land ? 0
                         : layersFor(seed, cell, (int) Math.round(x), (int) Math.round(z), dz);
                 wl[j * nxs + i] = n;
@@ -413,7 +375,7 @@ public final class OceanGrid {
             }
         }
         return new OceanGrid(nxs, nys, dz.length, dx, dy, dz, wet, wl,
-                (int) Math.round(x0M), 0);
+                (int) Math.round(x0M), z0i);
     }
 
     public int wetCount() {
