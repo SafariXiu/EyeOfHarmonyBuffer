@@ -57,8 +57,8 @@ public final class SteadyOperator3D {
         }
         int wl = g.wetLayers[g.idx(i, j)];
         double dz = g.dz[k];
-        double dw = g.isWet(i - 1, j, k) ? d[st.idx(i - 1, j, k)] : d[q];
-        double de = g.isWet(i + 1, j, k) ? d[st.idx(i + 1, j, k)] : d[q];
+        double dw = g.isWet(g.westOf(i), j, k) ? d[st.idx(g.westOf(i), j, k)] : d[q];
+        double de = g.isWet(g.eastOf(i), j, k) ? d[st.idx(g.eastOf(i), j, k)] : d[q];
         double ds = g.isWet(i, j - 1, k) ? d[st.idx(i, j - 1, k)] : d[q];
         double dn = g.isWet(i, j + 1, k) ? d[st.idx(i, j + 1, k)] : d[q];
         double dup = (k == 1) ? 0.0 : d[st.idx(i, j, k - 1)];   // 表层诊断 ⟹ δ=0
@@ -103,7 +103,7 @@ public final class SteadyOperator3D {
         double diag = 0.0;
         double dz = g.dz[k];
         if (VelocityProjection.FACES_READY) {
-            double uE = st.uF[q], uW = st.uF[st.idx(i - 1, j, k)];
+            double uE = st.uF[q], uW = st.uF[st.idx(g.westOf(i), j, k)];
             double vN = st.vF[q], vS = st.vF[st.idx(i, j - 1, k)];
             double wT = st.wF[st.idx(i, j, k - 1)];
             double wB = st.wF[q];
@@ -112,15 +112,15 @@ public final class SteadyOperator3D {
             diag -= (Math.max(wT, 0.0) + Math.max(-wB, 0.0)) / dz;
         } else {
             double u = st.u[q], v = st.v[q];
-            double uW = st.u[st.idx(i - 1, j, k)];
+            double uW = st.u[st.idx(g.westOf(i), j, k)];
             double vS = st.v[st.idx(i, j - 1, k)];
             diag -= (Math.max(u, 0.0) + Math.max(-uW, 0.0)) / g.dx;
             diag -= (Math.max(v, 0.0) + Math.max(-vS, 0.0)) / g.dy;
             if (k > 0) diag -= Math.max(st.w[st.idx(i, j, k - 1)], 0.0) / dz;
             if (k + 1 < g.nz) diag -= Math.max(-st.w[st.idx(i, j, k + 1)], 0.0) / dz;
         }
-        int dryW = g.isWet(i - 1, j, k) ? 0 : 1;
-        int dryE = g.isWet(i + 1, j, k) ? 0 : 1;
+        int dryW = g.isWet(g.westOf(i), j, k) ? 0 : 1;
+        int dryE = g.isWet(g.eastOf(i), j, k) ? 0 : 1;
         int dryS = g.isWet(i, j - 1, k) ? 0 : 1;
         int dryN = g.isWet(i, j + 1, k) ? 0 : 1;
         diag += AdvectionDiffusionSolver.khAt(g, k)

@@ -171,7 +171,7 @@ public final class VelocityProjection {
             if (j == 1) cs = 0.0;
             if (j == g.ny - 2) cn = 0.0;
         }
-        double h = (st.uF[qq] - st.uF[st.idx(i - 1, j, k)]) / (g.dx * cj)
+        double h = (st.uF[qq] - st.uF[st.idx(g.westOf(i), j, k)]) / (g.dx * cj)
                  + (cn * st.vF[qq] - cs * st.vF[st.idx(i, j - 1, k)]) / (g.dy * cj);
         if (mode == DIV_H) return h;
         double wT = (k > 0) ? st.wF[st.idx(i, j, k - 1)]
@@ -1070,7 +1070,7 @@ public final class VelocityProjection {
                 int wl = g.wetLayers[j * nx + i];
                 for (int k = 0; k < wl; k++) {
                     int qq = q(g, i, j, k);
-                    st.uF[qq] = g.isWet(i + 1, j, k) ? 0.5 * (st.u[qq] + st.u[q(g, i + 1, j, k)]) : 0.0;
+                    st.uF[qq] = g.isWet(g.eastOf(i), j, k) ? 0.5 * (st.u[qq] + st.u[q(g, i + 1, j, k)]) : 0.0;
                     st.vF[qq] = g.isWet(i, j + 1, k) ? 0.5 * (st.v[qq] + st.v[q(g, i, j + 1, k)]) : 0.0;
                 }
             }
@@ -1276,9 +1276,19 @@ public final class VelocityProjection {
     }
 
     public static double projectV2(OceanGrid g, OceanState st, int maxIter) {
+        return projectV2(g, st, maxIter, true);
+    }
+
+    /**
+     * ★ 2026-12-09（T1）：`rebuildFaces=false` 供「GM 已加到面速度之后」的第二次投影使用。
+     * <p>WHY: 入口的 {@link #v2FaceFromCells} 用**格心**速度重写 uF/vF/wF，会把
+     * {@link com.EyeOfHarmonyBuffer.sim.ocean.staticcore.EddyTransport#apply} 刚加上的 GM 增量整段抹掉；
+     * 探针 `EDDYDEAD` 实测 MAX_AFTER_REPROJECT = 0.000000e+00（即 GM 在生产里是空操作）。
+     */
+    public static double projectV2(OceanGrid g, OceanState st, int maxIter, boolean rebuildFaces) {
         int nx = g.nx, ny = g.ny, nz = g.nz;
         int n2 = nx * ny;
-        v2FaceFromCells(g, st);
+        if (rebuildFaces) v2FaceFromCells(g, st);
         sealSeabed(g, st);
         perLevelProject(g, st);   // E42: each level made divergence-free
         LAST_DIV_BEFORE = maxDiv(g, st);
@@ -1438,7 +1448,7 @@ public final class VelocityProjection {
             for (int i = 0; i < nx; i++)
                 for (int k = 0; k < nz; k++) {
                     int qq = q(g, i, j, k);
-                    if (!(g.isWet(i, j, k) && g.isWet(i + 1, j, k))) st.uF[qq] = 0.0;
+                    if (!(g.isWet(i, j, k) && g.isWet(g.eastOf(i), j, k))) st.uF[qq] = 0.0;
                     if (!(g.isWet(i, j, k) && g.isWet(i, j + 1, k))) st.vF[qq] = 0.0;
                     if (!(g.isWet(i, j, k) && g.isWet(i, j, k + 1))) st.wF[qq] = 0.0;
                 }
@@ -1606,6 +1616,11 @@ public final class VelocityProjection {
     }
 
     public static double project(OceanGrid g, OceanState st, int maxIter) {
+        return project(g, st, maxIter, true);
+    }
+
+    /** 见 {@link #projectV2(OceanGrid, OceanState, int, boolean)}：rebuildFaces=false 保住面速度上的 GM 增量。 */
+    public static double project(OceanGrid g, OceanState st, int maxIter, boolean rebuildFaces) {
         CALLS++;
         // ★ 2026-12-08（guard-row 窗口的假墙修复）：**投影前先把守卫行同步成接缝另一侧**。
         //   否则 j=1 / ny-2 的散度模板会读到守卫行里尚未初始化的 0，等于在赤道上放了一堵假墙。
@@ -1620,7 +1635,7 @@ public final class VelocityProjection {
             return rOpen;
         }
         if (PROJECT_V2) {
-            double rV2 = projectV2(g, st, maxIter);
+            double rV2 = projectV2(g, st, maxIter, rebuildFaces);
             fillMomDiv(g, st);
             return rV2;
         }
@@ -1628,13 +1643,16 @@ public final class VelocityProjection {
         double dx = g.dx, dy = g.dy;
 
         // 1) 面速度由格心速度重建（仅在两侧都是 3D 湿格时；否则零通量）
+        //    2026-12-09（T1）：X 邻居改走 eastOf（回卷）；rebuildFaces=false 时整段跳过（保住 GM 增量）。
+        if (rebuildFaces)
         for (int j = 1; j < ny - 1; j++)
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
                 int wl = g.wetLayers[j * nx + i];
+                int ie = g.eastOf(i);
                 for (int k = 0; k < wl; k++) {
                     int qq = q(g, i, j, k);
-                    st.uF[qq] = g.isWet(i + 1, j, k) ? 0.5 * (st.u[qq] + st.u[q(g, i + 1, j, k)]) : 0.0;
+                    st.uF[qq] = g.isWet(ie, j, k) ? 0.5 * (st.u[qq] + st.u[q(g, ie, j, k)]) : 0.0;
                     st.vF[qq] = g.isWet(i, j + 1, k) ? 0.5 * (st.v[qq] + st.v[q(g, i, j + 1, k)]) : 0.0;
                     st.wF[qq] = g.isWet(i, j, k + 1) ? 0.5 * (st.w[qq] + st.w[q(g, i, j, k + 1)]) : 0.0;
                 }
@@ -1794,7 +1812,7 @@ public final class VelocityProjection {
                 int wl = g.wetLayers[j * nx + i];
                 for (int k = 0; k < wl; k++) {
                     int qq = q(g, i, j, k);
-                    if (!g.isWet(i + 1, j, k)) st.uF[qq] = 0.0;
+                    if (!g.isWet(g.eastOf(i), j, k)) st.uF[qq] = 0.0;
                     if (!g.isWet(i, j + 1, k)) st.vF[qq] = 0.0;
                 }
             }

@@ -33,7 +33,7 @@ public final class StaticOceanSolver {
      * </ul>
      * 两者都改变解 ⟹ 必须让所有 v9 缓存失效。</p>
      */
-    public static final int SOLVER_VERSION = 10;  // v9: 干格层判/MOC/冰点/海气耦合；v10: 世界定义 v1 + northSign 修复
+    public static final int SOLVER_VERSION = 12;  // v10: 世界定义 v1 + northSign；v11: GM 接线；v12: GM 改斜通量（只进示踪面的 uEF/vEF/wEF，不进动量、不进投影）
 
     /**
      * 季节采样数：4 = 季（默认）；12 = 月。

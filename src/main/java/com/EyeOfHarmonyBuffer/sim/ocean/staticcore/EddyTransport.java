@@ -59,7 +59,7 @@ public final class EddyTransport {
             * (1.0 - Thermohaline.ALPHA * (st.t[q] - 280.0) + Thermohaline.BETA * (st.s[q] - 35.0));
     }
 
-    /** Add the GM face-velocity increments to st.uF/vF/wF (call AFTER the projection). */
+    /** Compute the GM face velocities into st.uEF/vEF/wEF (tracer-only; never touches uF/vF/wF). */
     public static void apply(OceanGrid g, OceanState st) {
         int nx = g.nx, ny = g.ny, nz = g.nz;
         int n3 = nx * ny * nz;
@@ -100,10 +100,14 @@ public final class EddyTransport {
                 if (wl < 3) continue;
                 for (int k = 0; k < wl; k++) {
                     int q = st.idx(i, j, k);
-                    boolean xe = g.isWet(i + 1, j, k), xw = g.isWet(i - 1, j, k);
+                    // ★ 2026-12-09 (T1)：X 邻居必须走唯一入口 eastOf/westOf（回卷）。
+                    //   裸 i+1 在 i=nx-1 会落到下一行的第 0 列（idx() 不报错），是 12-08 那次
+                    //   冰 CFL 1.37e8 的同一类缺陷（只是那条链当时被误归因）。
+                    int ie = g.eastOf(i), iw = g.westOf(i);
+                    boolean xe = g.isWet(ie, j, k), xw = g.isWet(iw, j, k);
                     boolean yn = g.isWet(i, j + 1, k), ys = g.isWet(i, j - 1, k);
                     double rx = 0.0, ry = 0.0;
-                    if (xe && xw) rx = (rho[st.idx(i + 1, j, k)] - rho[st.idx(i - 1, j, k)]) / (2.0 * g.dx);
+                    if (xe && xw) rx = (rho[st.idx(ie, j, k)] - rho[st.idx(iw, j, k)]) / (2.0 * g.dx);
                     if (yn && ys) ry = (rho[st.idx(i, j + 1, k)] - rho[st.idx(i, j - 1, k)]) / (2.0 * g.dy);
                     // ★ rho_z must be d(rho)/d(z_UP). The model k index increases DOWNWARD,
                     // so (rho[k+1]-rho[k-1]) is d(rho)/d(z_down) = -d(rho)/d(z_up).
@@ -162,6 +166,10 @@ public final class EddyTransport {
                 System.arraycopy(t2, 0, py, 0, n3);
             }
         }
+        // 每次 apply 重算整张 GM 面速度表（不清零的话海底以下会留旧值）
+        java.util.Arrays.fill(st.uEF, 0.0);
+        java.util.Arrays.fill(st.vEF, 0.0);
+        java.util.Arrays.fill(st.wEF, 0.0);
         double uMax = 0, vMax = 0, wMax = 0, ape = 0.0, apeInt = 0.0;
         for (int j = 1; j < ny - 1; j++)
             for (int i = 0; i < nx; i++) {
@@ -177,22 +185,25 @@ public final class EddyTransport {
                     double qDn = (k + 1 < wl) ? 0.5 * (py[q] + py[st.idx(i, j, k + 1)]) : 0.0;
                     double vC = -(qUp - qDn) / g.dz[k];
                     double wC = 0.0;
-                    if (g.isWet(i + 1, j, k) && g.isWet(i - 1, j, k))
-                        wC += (px[st.idx(i + 1, j, k)] - px[st.idx(i - 1, j, k)]) / (2.0 * g.dx);
+                    int ie2 = g.eastOf(i), iw2 = g.westOf(i);
+                    if (g.isWet(ie2, j, k) && g.isWet(iw2, j, k))
+                        wC += (px[st.idx(ie2, j, k)] - px[st.idx(iw2, j, k)]) / (2.0 * g.dx);
                     if (g.isWet(i, j + 1, k) && g.isWet(i, j - 1, k))
                         wC += (py[st.idx(i, j + 1, k)] - py[st.idx(i, j - 1, k)]) / (2.0 * g.dy);
-                    double uF = g.isWet(i + 1, j, k) ? 0.5 * (uC + cellU(g, st, px, i + 1, j, k)) : 0.0;
+                    double uF = g.isWet(ie2, j, k) ? 0.5 * (uC + cellU(g, st, px, ie2, j, k)) : 0.0;
                     double vF = g.isWet(i, j + 1, k) ? 0.5 * (vC + cellV(g, st, py, i, j + 1, k)) : 0.0;
                     double wF = (k + 1 < wl) ? 0.5 * (wC + cellW(g, st, px, py, i, j, k + 1)) : 0.0;
-                    st.uF[q] += uF;
-                    st.vF[q] += vF;
-                    st.wF[q] += wF;
+                    // ★ 2026-12-09（T1 · 斜通量）：写【GM 专用面速度】，不碰 uF/vF/wF。
+                    //   原因见 OceanState.uEF 的注释：GM 逐层有散，第二次投影会把它抹掉。
+                    st.uEF[q] = uF;
+                    st.vEF[q] = vF;
+                    st.wEF[q] = wF;
                     if (Math.abs(uC) > uMax) { uMax = Math.abs(uC); LAST_U_J = j; LAST_U_K = k; LAST_U_AT_MAX = uC; }
                     vMax = Math.max(vMax, Math.abs(vC));
                     wMax = Math.max(wMax, Math.abs(wC));
                     double rx = 0.0, ry = 0.0, rz = 0.0;
-                    if (g.isWet(i + 1, j, k) && g.isWet(i - 1, j, k))
-                        rx = (rho[st.idx(i + 1, j, k)] - rho[st.idx(i - 1, j, k)]) / (2.0 * g.dx);
+                    if (g.isWet(ie2, j, k) && g.isWet(iw2, j, k))
+                        rx = (rho[st.idx(ie2, j, k)] - rho[st.idx(iw2, j, k)]) / (2.0 * g.dx);
                     if (g.isWet(i, j + 1, k) && g.isWet(i, j - 1, k))
                         ry = (rho[st.idx(i, j + 1, k)] - rho[st.idx(i, j - 1, k)]) / (2.0 * g.dy);
                     // same z_UP convention as the slope didiagnostic: k+1 is BELOW
@@ -232,8 +243,9 @@ public final class EddyTransport {
         int wl = g.wetLayers[g.idx(i, j)];
         if (k >= wl) return 0.0;
         double wC = 0.0;
-        if (g.isWet(i + 1, j, k) && g.isWet(i - 1, j, k))
-            wC += (px[st.idx(i + 1, j, k)] - px[st.idx(i - 1, j, k)]) / (2.0 * g.dx);
+        int ie = g.eastOf(i), iw = g.westOf(i);
+        if (g.isWet(ie, j, k) && g.isWet(iw, j, k))
+            wC += (px[st.idx(ie, j, k)] - px[st.idx(iw, j, k)]) / (2.0 * g.dx);
         if (g.isWet(i, j + 1, k) && g.isWet(i, j - 1, k))
             wC += (py[st.idx(i, j + 1, k)] - py[st.idx(i, j - 1, k)]) / (2.0 * g.dy);
         return wC;

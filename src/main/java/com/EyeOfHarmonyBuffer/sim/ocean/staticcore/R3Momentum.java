@@ -294,8 +294,8 @@ public final class R3Momentum {
      * 1.7 m/s 不是流，是单侧差分把陆海边界当成了锋面。地转平衡在岸格本来也不成立。
      */
     private static double gradX(OceanGrid g, OceanState st, int i, int j, int k) {
-        if (!g.isWet(i - 1, j, k) || !g.isWet(i + 1, j, k)) return 0.0;
-        return (P[st.idx(i + 1, j, k)] - P[st.idx(i - 1, j, k)]) / (2.0 * g.dx);
+        if (!g.isWet(g.westOf(i), j, k) || !g.isWet(g.eastOf(i), j, k)) return 0.0;
+        return (P[st.idx(g.eastOf(i), j, k)] - P[st.idx(g.westOf(i), j, k)]) / (2.0 * g.dx);
     }
 
     /** 沿**地理北**的导数：模型 +j 方向可能指南，乘 northSign 换成地理分量。 */
@@ -536,8 +536,8 @@ public final class R3Momentum {
     private static double lapH(OceanGrid g, OceanState st, double[] f, int i, int j, int k) {
         int q = st.idx(i, j, k);
         double f0 = f[q];
-        double fe = g.isWet(i + 1, j, k) ? f[st.idx(i + 1, j, k)] : f0;
-        double fw = g.isWet(i - 1, j, k) ? f[st.idx(i - 1, j, k)] : f0;
+        double fe = g.isWet(g.eastOf(i), j, k) ? f[st.idx(g.eastOf(i), j, k)] : f0;
+        double fw = g.isWet(g.westOf(i), j, k) ? f[st.idx(g.westOf(i), j, k)] : f0;
         double fn = g.isWet(i, j + 1, k) ? f[st.idx(i, j + 1, k)] : f0;
         double fs = g.isWet(i, j - 1, k) ? f[st.idx(i, j - 1, k)] : f0;
         return (fe + fw - 2.0 * f0) / (g.dx * g.dx) + (fn + fs - 2.0 * f0) / (g.dy * g.dy);
@@ -550,10 +550,10 @@ public final class R3Momentum {
      */
     private static double smagAhAt(OceanGrid g, OceanState st, double[] u, double[] v, int i, int j, int k) {
         double dx = g.dx, dy = g.dy;
-        boolean xe = g.isWet(i + 1, j, k), xw = g.isWet(i - 1, j, k);
+        boolean xe = g.isWet(g.eastOf(i), j, k), xw = g.isWet(g.westOf(i), j, k);
         boolean yn = g.isWet(i, j + 1, k), ys = g.isWet(i, j - 1, k);
-        double dudx = (xe && xw) ? (u[st.idx(i + 1, j, k)] - u[st.idx(i - 1, j, k)]) / (2.0 * dx) : 0.0;
-        double dvdx = (xe && xw) ? (v[st.idx(i + 1, j, k)] - v[st.idx(i - 1, j, k)]) / (2.0 * dx) : 0.0;
+        double dudx = (xe && xw) ? (u[st.idx(g.eastOf(i), j, k)] - u[st.idx(g.westOf(i), j, k)]) / (2.0 * dx) : 0.0;
+        double dvdx = (xe && xw) ? (v[st.idx(g.eastOf(i), j, k)] - v[st.idx(g.westOf(i), j, k)]) / (2.0 * dx) : 0.0;
         double dudy = (yn && ys) ? (u[st.idx(i, j + 1, k)] - u[st.idx(i, j - 1, k)]) / (2.0 * dy) : 0.0;
         double dvdy = (yn && ys) ? (v[st.idx(i, j + 1, k)] - v[st.idx(i, j - 1, k)]) / (2.0 * dy) : 0.0;
         double s2 = 2.0 * (dudx * dudx + dvdy * dvdy) + (dudy + dvdx) * (dudy + dvdx);
@@ -572,7 +572,7 @@ public final class R3Momentum {
             if (alat < 30.0 || alat > 60.0) continue;
             for (int i = 0; i < g.nx; i++) {
                 if (!g.isWet(i, j)) continue;
-                if (!g.isWet(i - 1, j) || !g.isWet(i + 1, j)) continue;
+                if (!g.isWet(g.westOf(i), j) || !g.isWet(g.eastOf(i), j)) continue;
                 int wl = g.wetLayers[g.idx(i, j)];
                 double ns = northSign(g, j);
                 for (int k = 0; k < wl; k++) {
@@ -653,7 +653,9 @@ public final class R3Momentum {
         // CONT 5.9e-23 -> 2.509e-07). Project again so the TOTAL transport is non-divergent;
         // a physically constructed GM (from a streamfunction) is already non-divergent, so this
         // only removes the part the current implementation adds spuriously.
-        if (EddyTransport.ON) VelocityProjection.project(g, st, 3000);
+        // ★ 2026-12-09（T1 · 斜通量）：GM 不再写进 uF/vF/wF，而是写进 st.uEF/vEF/wEF（只进示踪通量），
+        //   所以这里**不需要**第二次投影。原实现把 GM 加到面速度后再投影，投影入口按格心速度重写面速度，
+        //   等于把 GM 整段抹掉（探针 EDDYDEAD 实测 MAX_AFTER_REPROJECT=0.000000e+00）。
         diagnoseMoc(g, st);
     }
 
@@ -670,10 +672,10 @@ public final class R3Momentum {
                 int wl = g.wetLayers[g.idx(i, j)];
                 for (int k = 0; k < wl; k++) {
                     int q = st.idx(i, j, k);
-                    boolean xe = g.isWet(i + 1, j, k), xw = g.isWet(i - 1, j, k);
+                    boolean xe = g.isWet(g.eastOf(i), j, k), xw = g.isWet(g.westOf(i), j, k);
                     boolean yn = g.isWet(i, j + 1, k), ys = g.isWet(i, j - 1, k);
-                    double dudx = (xe && xw) ? (U[st.idx(i + 1, j, k)] - U[st.idx(i - 1, j, k)]) / (2.0 * dx) : 0.0;
-                    double dvdx = (xe && xw) ? (V[st.idx(i + 1, j, k)] - V[st.idx(i - 1, j, k)]) / (2.0 * dx) : 0.0;
+                    double dudx = (xe && xw) ? (U[st.idx(g.eastOf(i), j, k)] - U[st.idx(g.westOf(i), j, k)]) / (2.0 * dx) : 0.0;
+                    double dvdx = (xe && xw) ? (V[st.idx(g.eastOf(i), j, k)] - V[st.idx(g.westOf(i), j, k)]) / (2.0 * dx) : 0.0;
                     double dudy = (yn && ys) ? (U[st.idx(i, j + 1, k)] - U[st.idx(i, j - 1, k)]) / (2.0 * dy) : 0.0;
                     double dvdy = (yn && ys) ? (V[st.idx(i, j + 1, k)] - V[st.idx(i, j - 1, k)]) / (2.0 * dy) : 0.0;
                     double s2 = 2.0 * (dudx * dudx + dvdy * dvdy) + (dudy + dvdx) * (dudy + dvdx);
@@ -695,8 +697,8 @@ public final class R3Momentum {
                 for (int k = 0; k < wl; k++) {
                     int q = st.idx(i, j, k);
                     double u0 = U[q], v0 = V[q];
-                    int ie = g.isWet(i + 1, j, k) ? st.idx(i + 1, j, k) : q;
-                    int iw = g.isWet(i - 1, j, k) ? st.idx(i - 1, j, k) : q;
+                    int ie = g.isWet(g.eastOf(i), j, k) ? st.idx(g.eastOf(i), j, k) : q;
+                    int iw = g.isWet(g.westOf(i), j, k) ? st.idx(g.westOf(i), j, k) : q;
                     int inn = g.isWet(i, j + 1, k) ? st.idx(i, j + 1, k) : q;
                     int is = g.isWet(i, j - 1, k) ? st.idx(i, j - 1, k) : q;
                     double lu = (U[ie] + U[iw] - 2.0 * u0) / (dx * dx) + (U[inn] + U[is] - 2.0 * u0) / (dy * dy);
@@ -738,8 +740,8 @@ public final class R3Momentum {
                 double wAcc = 0.0;
                 for (int k = wl - 1; k >= 0; k--) {
                     int q = st.idx(i, j, k);
-                    double uE = g.isWet(i + 1, j, k) ? st.u[st.idx(i + 1, j, k)] : st.u[q];
-                    double uW = g.isWet(i - 1, j, k) ? st.u[st.idx(i - 1, j, k)] : st.u[q];
+                    double uE = g.isWet(g.eastOf(i), j, k) ? st.u[st.idx(g.eastOf(i), j, k)] : st.u[q];
+                    double uW = g.isWet(g.westOf(i), j, k) ? st.u[st.idx(g.westOf(i), j, k)] : st.u[q];
                     double vN = g.isWet(i, j + 1, k) ? st.v[st.idx(i, j + 1, k)] : st.v[q];
                     double vS = g.isWet(i, j - 1, k) ? st.v[st.idx(i, j - 1, k)] : st.v[q];
                     double divH = (uE - uW) / (2.0 * g.dx) + (vN - vS) / (2.0 * g.dy);

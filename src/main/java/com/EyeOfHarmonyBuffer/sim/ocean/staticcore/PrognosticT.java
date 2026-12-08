@@ -134,8 +134,8 @@ public final class PrognosticT {
                             // 2026-12-02 (S7 / F2): cell 0 participates (no SST Dirichlet).
                             // The surface layer then conserves heat like every other layer.
                             double t0 = st.t[q];
-                            double tw0 = g.isWet(i - 1, j, 0) ? st.t[st.idx(i - 1, j, 0)] : t0;
-                            double te0 = g.isWet(i + 1, j, 0) ? st.t[st.idx(i + 1, j, 0)] : t0;
+                            double tw0 = g.isWet(g.westOf(i), j, 0) ? st.t[st.idx(g.westOf(i), j, 0)] : t0;
+                            double te0 = g.isWet(g.eastOf(i), j, 0) ? st.t[st.idx(g.eastOf(i), j, 0)] : t0;
                             double ts0 = g.isWet(i, j - 1, 0) ? st.t[st.idx(i, j - 1, 0)] : t0;
                             double tnn0 = g.isWet(i, j + 1, 0) ? st.t[st.idx(i, j + 1, 0)] : t0;
                             double aj0 = g.cellAreaM2(j);
@@ -157,8 +157,8 @@ public final class PrognosticT {
                             continue;
                         }
                         double t = st.t[q], dz = g.dz[k];
-                        double tw = g.isWet(i - 1, j, k) ? st.t[st.idx(i - 1, j, k)] : t;
-                        double te = g.isWet(i + 1, j, k) ? st.t[st.idx(i + 1, j, k)] : t;
+                        double tw = g.isWet(g.westOf(i), j, k) ? st.t[st.idx(g.westOf(i), j, k)] : t;
+                        double te = g.isWet(g.eastOf(i), j, k) ? st.t[st.idx(g.eastOf(i), j, k)] : t;
                         double ts = g.isWet(i, j - 1, k) ? st.t[st.idx(i, j - 1, k)] : t;
                         double tnn = g.isWet(i, j + 1, k) ? st.t[st.idx(i, j + 1, k)] : t;
                         double tup = st.t[st.idx(i, j, k - 1)];
@@ -214,7 +214,7 @@ public final class PrognosticT {
                             System.out.println(String.format(java.util.Locale.ROOT,
                                 "DBG_FACES ready=%s uF=%.3e uW=%.3e vF=%.3e vS=%.3e wF=%.3e wTop=%.3e",
                                 VelocityProjection.FACES_READY,
-                                st.uF[q], st.uF[st.idx(i - 1, j, k)],
+                                st.uF[q], st.uF[st.idx(g.westOf(i), j, k)],
                                 st.vF[q], st.vF[st.idx(i, j - 1, k)],
                                 st.wF[q], k > 0 ? st.wF[st.idx(i, j, k - 1)] : 0.0));
                         }
@@ -336,8 +336,8 @@ public final class PrognosticT {
                         int q = st.idx(i, j, k);
                         if (k == 0) { tn[q] = t0; continue; }
                         double t = st.t[q];
-                        double tw = g.isWet(i - 1, j, k) ? st.t[st.idx(i - 1, j, k)] : t;
-                        double te = g.isWet(i + 1, j, k) ? st.t[st.idx(i + 1, j, k)] : t;
+                        double tw = g.isWet(g.westOf(i), j, k) ? st.t[st.idx(g.westOf(i), j, k)] : t;
+                        double te = g.isWet(g.eastOf(i), j, k) ? st.t[st.idx(g.eastOf(i), j, k)] : t;
                         double ts = g.isWet(i, j - 1, k) ? st.t[st.idx(i, j - 1, k)] : t;
                         double tnn = g.isWet(i, j + 1, k) ? st.t[st.idx(i, j + 1, k)] : t;
                         double lapH = AdvectionDiffusionSolver.khAt(g, k)

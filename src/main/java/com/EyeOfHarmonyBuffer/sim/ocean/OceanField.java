@@ -37,8 +37,15 @@ public final class OceanField {
 
     /**
      * 世界级安装：先清 provider，再同步建 3D 解，最后装 SST provider。
-     * 3D 首解 ~650 s（含耦合），按用户决定暂不优化；磁盘缓存仍由
-     * {@link StaticOceanProduction#CACHE_DIR} 控制。
+     *
+     * <p>★ 2026-12-09 实测口径（旧注释写的「~650 s」错了 50 倍）：
+     * <ul>
+     *   <li><b>单年映射</b>（生产窗口 144x146x25）：<b>约 500 s</b>（诊断关）/ 620 s（诊断开）；</li>
+     *   <li><b>无缓存首解</b>：3 轮耦合各 20 年 + 7 年深层平衡 = <b>67 个模式年</b>，
+     *       合计 <b>约 9–10 小时</b>；</li>
+     *   <li>缓存命中：秒级。</li>
+     * </ul>
+     * 磁盘缓存仍由 {@link StaticOceanProduction#CACHE_DIR} 控制。
      */
     public static synchronized void install(int worldSeedInt) {
         if (!OCEAN_ON) { uninstall(); return; }

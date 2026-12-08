@@ -75,10 +75,10 @@ public final class RediDiffusion {
                 if (wl < 3) continue;
                 for (int k = 0; k < wl; k++) {
                     int q = st.idx(i, j, k);
-                    boolean xe = g.isWet(i + 1, j, k), xw = g.isWet(i - 1, j, k);
+                    boolean xe = g.isWet(g.eastOf(i), j, k), xw = g.isWet(g.westOf(i), j, k);
                     boolean yn = g.isWet(i, j + 1, k), ys = g.isWet(i, j - 1, k);
                     double rx = 0.0, ry = 0.0;
-                    if (xe && xw) rx = (rho[st.idx(i + 1, j, k)] - rho[st.idx(i - 1, j, k)]) / (2.0 * g.dx);
+                    if (xe && xw) rx = (rho[st.idx(g.eastOf(i), j, k)] - rho[st.idx(g.westOf(i), j, k)]) / (2.0 * g.dx);
                     if (yn && ys) ry = (rho[st.idx(i, j + 1, k)] - rho[st.idx(i, j - 1, k)]) / (2.0 * g.dy);
                     double rz;
                     if (k == 0) rz = -(rho[st.idx(i, j, 1)] - rho[q]) / (0.5 * (g.dz[0] + g.dz[1]));
@@ -112,13 +112,13 @@ public final class RediDiffusion {
                     else if (k + 1 < wl) fz = (fld[st.idx(i, j, k + 1)] - f) / g.dz[k];
                     // fluxes at east / west faces of this cell (centred in y for the slope)
                     double fxE = 0.0, fxW = 0.0;
-                    if (g.isWet(i + 1, j, k)) {
-                        int qe = st.idx(i + 1, j, k);
+                    if (g.isWet(g.eastOf(i), j, k)) {
+                        int qe = st.idx(g.eastOf(i), j, k);
                         double fxe = (fld[qe] - f) / g.dx - 0.5 * (sx[q] + sx[qe]) * fz;
                         fxE = -KAPPA * fxe;
                     }
-                    if (g.isWet(i - 1, j, k)) {
-                        int qw = st.idx(i - 1, j, k);
+                    if (g.isWet(g.westOf(i), j, k)) {
+                        int qw = st.idx(g.westOf(i), j, k);
                         double fxw = (f - fld[qw]) / g.dx - 0.5 * (sx[q] + sx[qw]) * fz;
                         fxW = -KAPPA * fxw;
                     }

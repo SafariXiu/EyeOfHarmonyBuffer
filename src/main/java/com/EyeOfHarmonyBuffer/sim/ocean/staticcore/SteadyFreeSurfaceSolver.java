@@ -56,7 +56,7 @@ public final class SteadyFreeSurfaceSolver {
         for (int j = 1; j < ny - 1; j++) {
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
-                int uE = st.idx(i + 1, j, 0), uW = st.idx(i - 1, j, 0);
+                int uE = st.idx(g.eastOf(i), j, 0), uW = st.idx(g.westOf(i), j, 0);
                 int vN = st.idx(i, j + 1, 0), vS = st.idx(i, j - 1, 0);
                 // REP-METRIC: spherical divergence.
                 double cj = Math.max(1.0e-6, g.cosLat(j));
@@ -179,9 +179,9 @@ public final class SteadyFreeSurfaceSolver {
                 double eta = -R_FRICTION * phi[q] / G + etaSteric;
                 st.eta[q] = eta;
                 etaSum += eta; etaN++;
-                int uE = st.idx(i + 1, j, 0), uW = st.idx(i - 1, j, 0);
+                int uE = st.idx(g.eastOf(i), j, 0), uW = st.idx(g.westOf(i), j, 0);
                 int vN = st.idx(i, j + 1, 0), vS = st.idx(i, j - 1, 0);
-                double du = (phi[g.idx(i + 1, j)] - phi[g.idx(i - 1, j)]) / (2.0 * dx);
+                double du = (phi[g.idx(g.eastOf(i), j)] - phi[g.idx(g.westOf(i), j)]) / (2.0 * dx);
                 double dv = (phi[g.idx(i, j + 1)] - phi[g.idx(i, j - 1)]) / (2.0 * dy);
                 for (int k = 0; k < g.nz; k++) {
                     int qq = st.idx(i, j, k);

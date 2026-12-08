@@ -217,6 +217,9 @@ public final class OceanGrid {
             System.arraycopy(st.w, qs, st.w, qd, n2);
             System.arraycopy(st.uF, qs, st.uF, qd, n2);
             System.arraycopy(st.vF, qs, st.vF, qd, n2);
+            System.arraycopy(st.uEF, qs, st.uEF, qd, n2);
+            System.arraycopy(st.vEF, qs, st.vEF, qd, n2);
+            System.arraycopy(st.wEF, qs, st.wEF, qd, n2);
             System.arraycopy(st.wF, qs, st.wF, qd, n2);
         }
         int js = src * nx, jd = dst * nx;

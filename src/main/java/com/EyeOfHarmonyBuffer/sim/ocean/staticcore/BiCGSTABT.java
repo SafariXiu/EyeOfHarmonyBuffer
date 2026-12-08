@@ -55,8 +55,8 @@ public final class BiCGSTABT {
                         out[q] = t;
                         continue;
                     }
-                    double tw = g.isWet(i - 1, j, k) ? x[idx(g, i - 1, j, k)] : t;
-                    double te = g.isWet(i + 1, j, k) ? x[idx(g, i + 1, j, k)] : t;
+                    double tw = g.isWet(g.westOf(i), j, k) ? x[idx(g, g.westOf(i), j, k)] : t;
+                    double te = g.isWet(g.eastOf(i), j, k) ? x[idx(g, g.eastOf(i), j, k)] : t;
                     double ts = g.isWet(i, j - 1, k) ? x[idx(g, i, j - 1, k)] : t;
                     double tn = g.isWet(i, j + 1, k) ? x[idx(g, i, j + 1, k)] : t;
                     double tup = x[idx(g, i, j, k - 1)];
@@ -93,8 +93,8 @@ public final class BiCGSTABT {
                     double t = x[q];
                     if (fixed[q]) { out[q] = t; continue; }   // 恒等行（b 里放 tf）
                     if (k == 0) { out[q] = t; continue; }      // 恒等行（b 里放 surfaceT）
-                    double tw = g.isWet(i - 1, j, k) ? x[idx(g, i - 1, j, k)] : t;
-                    double te = g.isWet(i + 1, j, k) ? x[idx(g, i + 1, j, k)] : t;
+                    double tw = g.isWet(g.westOf(i), j, k) ? x[idx(g, g.westOf(i), j, k)] : t;
+                    double te = g.isWet(g.eastOf(i), j, k) ? x[idx(g, g.eastOf(i), j, k)] : t;
                     double ts = g.isWet(i, j - 1, k) ? x[idx(g, i, j - 1, k)] : t;
                     double tn = g.isWet(i, j + 1, k) ? x[idx(g, i, j + 1, k)] : t;
                     double tup = x[idx(g, i, j, k - 1)];

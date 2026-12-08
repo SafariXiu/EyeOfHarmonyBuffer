@@ -67,6 +67,13 @@ public final class OceanState {
      * 投影/有限体积输运都读它，不再用格心速度直接做差分。
      */
     public final double[] uF, vF, wF;
+    /**
+     * ★ 2026-12-09（T1 · 斜通量）：**涡动（GM）面速度**，只进示踪通量，不进动量、不进投影。
+     * <p>为什么不加进 uF：GM 的水平散度由 w* 平衡（3D 无散、逐层有散），而 `perLevelProject`
+     * 强制**每层水平无散** ⟹ 第二次投影会把 GM 整段抹掉（探针 EDDYDEAD 实测 MAX_AFTER=0）。
+     * 分开存面速度后，投影永远碰不到它，示踪输运照常用（flux form，守恒）。
+     */
+    public final double[] uEF, vEF, wEF;
 
     public OceanState(OceanGrid grid) {
         this.grid = grid;
@@ -81,6 +88,9 @@ public final class OceanState {
         uF = new double[n];
         vF = new double[n];
         wF = new double[n];
+        uEF = new double[n];
+        vEF = new double[n];
+        wEF = new double[n];
         eta = new double[grid.nx * grid.ny];
         surfaceLayer = new double[grid.nx * grid.ny];
         mixedLayerDepth = new double[grid.nx * grid.ny];

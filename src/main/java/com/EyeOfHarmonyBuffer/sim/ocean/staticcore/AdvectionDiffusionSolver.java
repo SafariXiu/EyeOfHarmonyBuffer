@@ -474,14 +474,16 @@ public final class AdvectionDiffusionSolver {
         int q = st.idx(i, j, k);
         double dx = g.dx, dy = g.dy, dz = g.dz[k];
         if (VelocityProjection.FACES_READY) {
-            double uE = st.uF[q], uW = st.uF[st.idx(i - 1, j, k)];
+            double uE = st.uF[q], uW = st.uF[st.idx(g.westOf(i), j, k)];
             double vN = st.vF[q], vS = st.vF[st.idx(i, j - 1, k)];
             // 2026-11-11 (ruling 甲): the surface face must carry the free-surface velocity,
             // exactly as VelocityProjection.faceDiv does. Otherwise the advection scheme sees a
             // divergence that the projection has already removed (measured: divFlux reported
             // 1.16e-06 while faceDiv reported 5.5e-23 for the same state).
-            double wT = (k > 0) ? st.wF[st.idx(i, j, k - 1)] : VelocityProjection.surfW(i, j, g.nx);
-            double wB = st.wF[q];
+            double wT = (k > 0)
+                    ? st.wF[st.idx(i, j, k - 1)] + st.wEF[st.idx(i, j, k - 1)]
+                    : VelocityProjection.surfW(i, j, g.nx);
+            double wB = st.wF[q] + st.wEF[q];
             // 2026-12-02 (S7 / B): divU must use the SAME metric weights as divFlux, otherwise
             // the ADVECTIVE_FORM correction (-T*divU) is not the divergence of the advective flux
             // and the scheme stops conserving heat (+300 W/m2 in a zero-flux run).
@@ -491,8 +493,8 @@ public final class AdvectionDiffusionSolver {
             return (uE - uW) / (dx * cjU) + (cnU * vN - csU * vS) / (dy * cjU) + (wT - wB) / dz;
         }
         double u = st.u[q], v = st.v[q], w = st.w[q];
-        double fe = g.isWet(i + 1, j, k) ? u : 0.0;
-        double fw = g.isWet(i - 1, j, k) ? st.u[st.idx(i - 1, j, k)] : 0.0;
+        double fe = g.isWet(g.eastOf(i), j, k) ? u : 0.0;
+        double fw = g.isWet(g.westOf(i), j, k) ? st.u[st.idx(g.westOf(i), j, k)] : 0.0;
         double fn = g.isWet(i, j + 1, k) ? v : 0.0;
         double fs = g.isWet(i, j - 1, k) ? st.v[st.idx(i, j - 1, k)] : 0.0;
         double ft = (k > 0) ? w : 0.0;
@@ -513,23 +515,27 @@ public final class AdvectionDiffusionSolver {
         double dx = g.dx, dy = g.dy, dz = g.dz[k];
         if (VelocityProjection.FACES_READY) {
             // C 网格面速度分支（投影后）；迎风取面两侧的供体格
-            double uE = st.uF[q];
-            double fe = uE * (uE >= 0.0 ? fld[q] : fld[st.idx(i + 1, j, k)]);
-            int qw = st.idx(i - 1, j, k);
-            double uW = st.uF[qw];
+            // ★ 2026-12-09（T1 · 斜通量）：示踪通量的面速度 = 动量面速度 + GM 面速度。
+            //   GM 只在这里出现 ⟹ 投影永远看不到它（旧的 uF += GM 会被第二次投影抹掉）。
+            double uE = st.uF[q] + st.uEF[q];
+            double fe = uE * (uE >= 0.0 ? fld[q] : fld[st.idx(g.eastOf(i), j, k)]);
+            int qw = st.idx(g.westOf(i), j, k);
+            double uW = st.uF[qw] + st.uEF[qw];
             double fw = uW * (uW >= 0.0 ? fld[qw] : fld[q]);
-            double vN = st.vF[q];
+            double vN = st.vF[q] + st.vEF[q];
             double fn = vN * (vN >= 0.0 ? fld[q] : fld[st.idx(i, j + 1, k)]);
             int qs = st.idx(i, j - 1, k);
-            double vS = st.vF[qs];
+            double vS = st.vF[qs] + st.vEF[qs];
             double fs = vS * (vS >= 0.0 ? fld[qs] : fld[q]);
-            double wT = (k > 0) ? st.wF[st.idx(i, j, k - 1)] : VelocityProjection.surfW(i, j, g.nx);
+            double wT = (k > 0)
+                    ? st.wF[st.idx(i, j, k - 1)] + st.wEF[st.idx(i, j, k - 1)]
+                    : VelocityProjection.surfW(i, j, g.nx);
             // At k = 0 there is no cell above: a DOWNWARD surface flow (wT < 0) must not read
             // fld[k-1] (index -1 -> AIOOBE). Zero-gradient is the consistent choice.
             double ft = (k > 0) ? wT * (wT >= 0.0 ? fld[q] : fld[st.idx(i, j, k - 1)]) : wT * fld[q];
             double fb = 0.0;
             if (k + 1 < g.nz) {
-                double wB = st.wF[q];
+                double wB = st.wF[q] + st.wEF[q];
                 fb = wB * (wB >= 0.0 ? fld[st.idx(i, j, k + 1)] : fld[q]);
             }
             // 2026-12-02 (S7 / B): pole faces are ghost boundaries -> zero tracer flux.
@@ -547,11 +553,11 @@ public final class AdvectionDiffusionSolver {
         }
         double u = st.u[q], v = st.v[q], w = st.w[q];
         double fe, fw, fn, fs, ft, fb;
-        if (g.isWet(i + 1, j, k)) {
-            fe = u >= 0.0 ? u * fld[q] : u * fld[st.idx(i + 1, j, k)];
+        if (g.isWet(g.eastOf(i), j, k)) {
+            fe = u >= 0.0 ? u * fld[q] : u * fld[st.idx(g.eastOf(i), j, k)];
         } else fe = 0.0;
-        if (g.isWet(i - 1, j, k)) {
-            int qw = st.idx(i - 1, j, k);
+        if (g.isWet(g.westOf(i), j, k)) {
+            int qw = st.idx(g.westOf(i), j, k);
             double uw = st.u[qw];
             fw = uw >= 0.0 ? uw * fld[qw] : uw * fld[q];
         } else fw = 0.0;
@@ -591,10 +597,12 @@ public final class AdvectionDiffusionSolver {
         double dz = g.dz[k];
         double ft, fb, divV;
         if (VelocityProjection.FACES_READY) {
-            double wT = (k > 0) ? st.wF[st.idx(i, j, k - 1)] : VelocityProjection.surfW(i, j, g.nx);
+            double wT = (k > 0)
+                    ? st.wF[st.idx(i, j, k - 1)] + st.wEF[st.idx(i, j, k - 1)]
+                    : VelocityProjection.surfW(i, j, g.nx);
             ft = (k > 0) ? wT * (wT >= 0.0 ? fld[q] : fld[st.idx(i, j, k - 1)]) : wT * fld[q];
             fb = 0.0;
-            double wB = st.wF[q];
+            double wB = st.wF[q] + st.wEF[q];
             if (k + 1 < g.nz) fb = wB * (wB >= 0.0 ? fld[st.idx(i, j, k + 1)] : fld[q]);
             divV = (wT - wB) / dz;
         } else {
@@ -620,7 +628,7 @@ public final class AdvectionDiffusionSolver {
     public static double diagAdv(OceanGrid g, OceanState st, int i, int j, int k) {
         int q = st.idx(i, j, k);
         if (VelocityProjection.FACES_READY) {
-            double uE = st.uF[q], uW = st.uF[st.idx(i - 1, j, k)];
+            double uE = st.uF[q], uW = st.uF[st.idx(g.westOf(i), j, k)];
             double vN = st.vF[q], vS = st.vF[st.idx(i, j - 1, k)];
             double wT = (k > 0) ? st.wF[st.idx(i, j, k - 1)] : VelocityProjection.surfW(i, j, g.nx);
             double wB = st.wF[q];
@@ -633,7 +641,7 @@ public final class AdvectionDiffusionSolver {
         double u = st.u[q], v = st.v[q], w = st.w[q];
         double d = 0.0;
         d += (u >= 0.0 ? u : 0.0) / g.dx;
-        if (g.isWet(i - 1, j, k)) { double uw = st.u[st.idx(i - 1, j, k)]; d += (uw < 0.0 ? -uw : 0.0) / g.dx; }
+        if (g.isWet(g.westOf(i), j, k)) { double uw = st.u[st.idx(g.westOf(i), j, k)]; d += (uw < 0.0 ? -uw : 0.0) / g.dx; }
         d += (v >= 0.0 ? v : 0.0) / g.dy;
         if (g.isWet(i, j - 1, k)) { double vs = st.v[st.idx(i, j - 1, k)]; d += (vs < 0.0 ? -vs : 0.0) / g.dy; }
         if (k > 0) d += (w >= 0.0 ? w : 0.0) / g.dz[k];
@@ -1170,8 +1178,8 @@ public final class AdvectionDiffusionSolver {
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
                 int q = j * nx + i;
-                double mxE = g.isWet(i + 1, j) ? 0.5 * (mx[q] + mx[g.idx(i + 1, j)]) : 0.0;
-                double mxW = g.isWet(i - 1, j) ? 0.5 * (mx[q] + mx[g.idx(i - 1, j)]) : 0.0;
+                double mxE = g.isWet(g.eastOf(i), j) ? 0.5 * (mx[q] + mx[g.idx(g.eastOf(i), j)]) : 0.0;
+                double mxW = g.isWet(g.westOf(i), j) ? 0.5 * (mx[q] + mx[g.idx(g.westOf(i), j)]) : 0.0;
                 double myN = g.isWet(i, j - 1) ? 0.5 * (my[q] + my[g.idx(i, j - 1)]) : 0.0;
                 double myS = g.isWet(i, j + 1) ? 0.5 * (my[q] + my[g.idx(i, j + 1)]) : 0.0;
                 double we = (mxE - mxW) / g.dx + (myN - myS) / g.dy;
@@ -2348,7 +2356,7 @@ public final class AdvectionDiffusionSolver {
                     int qN = (j + 1) * nx + i;
                     int qS = (j - 1) * nx + i;
                     double uE = st.uF[q] + 0.5 * (du[js] + du[qE]);
-                    double uW = st.uF[st.idx(i - 1, j, 0)] + 0.5 * (du[qW] + du[js]);
+                    double uW = st.uF[st.idx(g.westOf(i), j, 0)] + 0.5 * (du[qW] + du[js]);
                     double vN = j + 1 < ny - 1
                             ? st.vF[q] + 0.5 * (dv[js] + dv[qN]) : 0.0;
                     double vS = j - 1 > 0
@@ -2711,8 +2719,8 @@ public final class AdvectionDiffusionSolver {
                     int qe = st.idx(i, j, k);
                     double cvE = kvAt(g, st, i, j, k) / (dzE * dzE);
                     double tE = st.t[qe];
-                    double twE = g.isWet(i - 1, j, k) ? st.t[st.idx(i - 1, j, k)] : tE;
-                    double teE = g.isWet(i + 1, j, k) ? st.t[st.idx(i + 1, j, k)] : tE;
+                    double twE = g.isWet(g.westOf(i), j, k) ? st.t[st.idx(g.westOf(i), j, k)] : tE;
+                    double teE = g.isWet(g.eastOf(i), j, k) ? st.t[st.idx(g.eastOf(i), j, k)] : tE;
                     double tsE = g.isWet(i, j - 1, k) ? st.t[st.idx(i, j - 1, k)] : tE;
                     double tnE = g.isWet(i, j + 1, k) ? st.t[st.idx(i, j + 1, k)] : tE;
                     double tupE = st.t[st.idx(i, j, k - 1)];
@@ -2756,8 +2764,8 @@ public final class AdvectionDiffusionSolver {
                         int q = st.idx(i, j, k);
                         double cv = kvAt(g, st, i, j, k) / (dz * dz);
                         double t = st.t[q];
-                        double tw = g.isWet(i - 1, j, k) ? st.t[st.idx(i - 1, j, k)] : t;
-                        double te = g.isWet(i + 1, j, k) ? st.t[st.idx(i + 1, j, k)] : t;
+                        double tw = g.isWet(g.westOf(i), j, k) ? st.t[st.idx(g.westOf(i), j, k)] : t;
+                        double te = g.isWet(g.eastOf(i), j, k) ? st.t[st.idx(g.eastOf(i), j, k)] : t;
                         double ts = g.isWet(i, j - 1, k) ? st.t[st.idx(i, j - 1, k)] : t;
                         double tn = g.isWet(i, j + 1, k) ? st.t[st.idx(i, j + 1, k)] : t;
                         double tup = st.t[st.idx(i, j, k - 1)];
@@ -2820,8 +2828,8 @@ public final class AdvectionDiffusionSolver {
                         int q = st.idx(i, j, k);
                         double cv = kvAt(g, st, i, j, k) / (dz * dz);
                         double t = st.t[q];
-                        double tw = g.isWet(i - 1, j, k) ? st.t[st.idx(i - 1, j, k)] : t;
-                        double te = g.isWet(i + 1, j, k) ? st.t[st.idx(i + 1, j, k)] : t;
+                        double tw = g.isWet(g.westOf(i), j, k) ? st.t[st.idx(g.westOf(i), j, k)] : t;
+                        double te = g.isWet(g.eastOf(i), j, k) ? st.t[st.idx(g.eastOf(i), j, k)] : t;
                         double ts = g.isWet(i, j - 1, k) ? st.t[st.idx(i, j - 1, k)] : t;
                         double tn = g.isWet(i, j + 1, k) ? st.t[st.idx(i, j + 1, k)] : t;
                         double tup = st.t[st.idx(i, j, k - 1)];
@@ -3071,8 +3079,8 @@ public final class AdvectionDiffusionSolver {
                         double baseC = KV_DEEP / delta;
                         double fwC = fw / RHO0;
                         double s = st.s[q0];
-                        double sw = g.isWet(i - 1, j) ? st.s[st.idx(i - 1, j, 0)] : s;
-                        double se = g.isWet(i + 1, j) ? st.s[st.idx(i + 1, j, 0)] : s;
+                        double sw = g.isWet(g.westOf(i), j) ? st.s[st.idx(g.westOf(i), j, 0)] : s;
+                        double se = g.isWet(g.eastOf(i), j) ? st.s[st.idx(g.eastOf(i), j, 0)] : s;
                         double ss = g.isWet(i, j - 1) ? st.s[st.idx(i, j - 1, 0)] : s;
                         double sn = g.isWet(i, j + 1) ? st.s[st.idx(i, j + 1, 0)] : s;
                         double u0 = st.u[q0], v0 = st.v[q0];
@@ -3102,8 +3110,8 @@ public final class AdvectionDiffusionSolver {
                         int q = st.idx(i, j, k);
                         double cv = kvAt(g, st, i, j, k) / (dz * dz);
                         double s = st.s[q];
-                        double sw = g.isWet(i - 1, j, k) ? st.s[st.idx(i - 1, j, k)] : s;
-                        double se = g.isWet(i + 1, j, k) ? st.s[st.idx(i + 1, j, k)] : s;
+                        double sw = g.isWet(g.westOf(i), j, k) ? st.s[st.idx(g.westOf(i), j, k)] : s;
+                        double se = g.isWet(g.eastOf(i), j, k) ? st.s[st.idx(g.eastOf(i), j, k)] : s;
                         double ss = g.isWet(i, j - 1, k) ? st.s[st.idx(i, j - 1, k)] : s;
                         double sn = g.isWet(i, j + 1, k) ? st.s[st.idx(i, j + 1, k)] : s;
                         double sup = st.s[st.idx(i, j, k - 1)];
@@ -3228,8 +3236,8 @@ public final class AdvectionDiffusionSolver {
                         int q = st.idx(i, j, k);
                         double cv = kvAt(g, st, i, j, k) / (dz * dz);
                         double t = st.t[q];
-                        double tw = g.isWet(i - 1, j, k) ? st.t[st.idx(i - 1, j, k)] : t;
-                        double te = g.isWet(i + 1, j, k) ? st.t[st.idx(i + 1, j, k)] : t;
+                        double tw = g.isWet(g.westOf(i), j, k) ? st.t[st.idx(g.westOf(i), j, k)] : t;
+                        double te = g.isWet(g.eastOf(i), j, k) ? st.t[st.idx(g.eastOf(i), j, k)] : t;
                         double ts = g.isWet(i, j - 1, k) ? st.t[st.idx(i, j - 1, k)] : t;
                         double tn = g.isWet(i, j + 1, k) ? st.t[st.idx(i, j + 1, k)] : t;
                         double tup = st.t[st.idx(i, j, k - 1)];

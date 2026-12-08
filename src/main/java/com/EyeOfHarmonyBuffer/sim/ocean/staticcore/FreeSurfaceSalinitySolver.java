@@ -45,14 +45,14 @@ public final class FreeSurfaceSalinitySolver {
                     double fw = AdvectionDiffusionSolver.effectiveFreshwaterKgM2S(f, st, i, j, theta);
                     // hS 方程的表面散度源：+淡水使 S 降低，-蒸发使 S 升高。
                     m -= st.s[q0] * (fw / RHO) * DT;
-                    int qW = g.idx(i - 1, j), qE = g.idx(i + 1, j);
+                    int qW = g.idx(g.westOf(i), j), qE = g.idx(g.eastOf(i), j);
                     int qS = g.idx(i, j - 1), qN = g.idx(i, j + 1);
                     double hW = Math.max(H_MIN, dz0 + st.eta[qW]);
                     double hE = Math.max(H_MIN, dz0 + st.eta[qE]);
                     double hS = Math.max(H_MIN, dz0 + st.eta[qS]);
                     double hN = Math.max(H_MIN, dz0 + st.eta[qN]);
-                    double sW = st.s[st.idx(i - 1, j, 0)];
-                    double sE = st.s[st.idx(i + 1, j, 0)];
+                    double sW = st.s[st.idx(g.westOf(i), j, 0)];
+                    double sE = st.s[st.idx(g.eastOf(i), j, 0)];
                     double sS = st.s[st.idx(i, j - 1, 0)];
                     double sN = st.s[st.idx(i, j + 1, 0)];
                     double u0 = st.u[q0], v0 = st.v[q0];
@@ -78,8 +78,8 @@ public final class FreeSurfaceSalinitySolver {
                         if (!g.isWet(i, j)) continue;
                         int q = st.idx(i, j, k);
                         double s = st.s[q];
-                        double sw = g.isWet(i - 1, j, k) ? st.s[st.idx(i - 1, j, k)] : s;
-                        double se = g.isWet(i + 1, j, k) ? st.s[st.idx(i + 1, j, k)] : s;
+                        double sw = g.isWet(g.westOf(i), j, k) ? st.s[st.idx(g.westOf(i), j, k)] : s;
+                        double se = g.isWet(g.eastOf(i), j, k) ? st.s[st.idx(g.eastOf(i), j, k)] : s;
                         double ss = g.isWet(i, j - 1, k) ? st.s[st.idx(i, j - 1, k)] : s;
                         double sn = g.isWet(i, j + 1, k) ? st.s[st.idx(i, j + 1, k)] : s;
                         double sup = st.s[st.idx(i, j, k - 1)];

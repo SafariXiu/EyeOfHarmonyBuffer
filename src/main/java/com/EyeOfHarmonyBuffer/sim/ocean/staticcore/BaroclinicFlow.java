@@ -220,11 +220,11 @@ public final class BaroclinicFlow {
      * 与生产的三维湿判 + 单侧差分不同源 ⟹ 同号率在 0.5 附近，什么都证明不了。
      */
     public static double zonalGrad(OceanGrid g, OceanState st, double[] v, int i, int j, int k) {
-        boolean west = g.isWet(i - 1, j, k), east = g.isWet(i + 1, j, k);
+        boolean west = g.isWet(g.westOf(i), j, k), east = g.isWet(g.eastOf(i), j, k);
         double c = v[st.idx(i, j, k)];
-        if (west && east) return (v[st.idx(i + 1, j, k)] - v[st.idx(i - 1, j, k)]) / (2.0 * g.dx);
-        if (east) return (v[st.idx(i + 1, j, k)] - c) / g.dx;
-        if (west) return (c - v[st.idx(i - 1, j, k)]) / g.dx;
+        if (west && east) return (v[st.idx(g.eastOf(i), j, k)] - v[st.idx(g.westOf(i), j, k)]) / (2.0 * g.dx);
+        if (east) return (v[st.idx(g.eastOf(i), j, k)] - c) / g.dx;
+        if (west) return (c - v[st.idx(g.westOf(i), j, k)]) / g.dx;
         return 0.0;
     }
 
@@ -316,7 +316,7 @@ public final class BaroclinicFlow {
                 // 前沿，不是盆地尺度 MOC。实测（seed 0）：-67.5 行 MOC_all=1642 Sv vs
                 // MOC_int=373 Sv；海岸 14/121 格却贡献 4.4 倍；maxVbc 达 4.3 m/s。
                 // ⟹ 纬向平均只取两侧都湿的内区格；整行无内区时退回全部湿格。
-                boolean interior = g.isWet(i - 1, j) && g.isWet(i + 1, j);
+                boolean interior = g.isWet(g.westOf(i), j) && g.isWet(g.eastOf(i), j);
                 for (int k = 0; k < wl; k++) {
                     double dv = vbc[k] - mean;
                     vbar[k] += dv;
@@ -376,8 +376,8 @@ public final class BaroclinicFlow {
                     double wAcc = 0.0;   // 底面 w=0，向上积分
                     for (int k = nz - 1; k >= 0; k--) {
                         int q = st.idx(i, j, k);
-                        double uE = g.isWet(i + 1, j) ? st.u[st.idx(i + 1, j, k)] : st.u[q];
-                        double uW = g.isWet(i - 1, j) ? st.u[st.idx(i - 1, j, k)] : st.u[q];
+                        double uE = g.isWet(g.eastOf(i), j) ? st.u[st.idx(g.eastOf(i), j, k)] : st.u[q];
+                        double uW = g.isWet(g.westOf(i), j) ? st.u[st.idx(g.westOf(i), j, k)] : st.u[q];
                         double vN = g.isWet(i, j + 1) ? st.v[st.idx(i, j + 1, k)] : st.v[q];
                         double vS = g.isWet(i, j - 1) ? st.v[st.idx(i, j - 1, k)] : st.v[q];
                         double divH = (uE - uW) / (2.0 * g.dx) + (vN - vS) / (2.0 * g.dy);
