@@ -116,7 +116,15 @@ public final class SteadyNewtonKrylov {
     }
 
     private static void jvp(AnnualMap map, double[] x, double[] v, double[] f0, double[] out) {
-        double eps = 1e-6 * Math.max(1.0, norm2(x));
+        // ★ 2026-12-08（T3 前置）：步长必须由 **v 的大小**定，而不是由 ‖x‖ 定。
+        // 旧式 eps = 1e-6·max(1,‖x‖) 直接乘 v ⟹ 扰动大小 = eps·‖v‖，
+        // 在 30 万维上 ‖x‖≈1.5e5、‖v‖ 同量级时扰动可达 1e1，FD 早已非线性。
+        // 现在：把扰动总量固定为 1e-6 × x 的 RMS（每个分量 ~0.3 mK / 3e-4 psu）。
+        int n = x.length;
+        double vn = norm2(v);
+        if (!(vn > 0.0) || !Double.isFinite(vn)) { Arrays.fill(out, 0.0); return; }
+        double xrms = norm2(x) / Math.sqrt(n);
+        double eps = 1.0e-6 * Math.max(1.0, xrms) / vn;
         double[] xp = new double[x.length];
         for (int i = 0; i < x.length; i++) xp[i] = x[i] + eps * v[i];
         double[] fp = map.apply(xp);

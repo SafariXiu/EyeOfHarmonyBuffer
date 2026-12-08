@@ -58,22 +58,26 @@ public final class StaticOceanProduction {
     public static int COUPLING_ITERATIONS = 2;
 
     /**
-     * ★ 2026-11-04（A6 收尾）：生产网格。
+     * ★ 2026-12-08 改名（原名 `GRID_SPHERE`）：**生产是否启用真实水深**（不是"网格是不是球"）。
      *
-     * <p>false（默认）= 平底 1,800 m、15 层（整周网格 `OceanGrid.fullCycle`，144×146×15）。
-     * <p>true = **A′ 的球面 144×72×25（2.5°）+ 真实地形**（`OceanGrid.sphere` + `BATHY_ON`）。
-     * <p>⚠ 成本实测：球面 + 地形单次求解 216 s ⟹ 带耦合 3 次 ≈ 650 s（11 min）世界首解，
-     * 超架构 §8 的 1–2 min 目标；性能优化是**下一步**，先按用户裁决"把物理做完再优化"。
+     * <p>世界定义 v1 之后**只有一种拓扑**：{@code World.grid()} → {@code OceanGrid.fullCycle}
+     * （144×146×15、平面度量、Z 周期、极点在内部）。旧名"GRID_SPHERE"会让人以为还有第二个世界 ⟹
+     * 2026-12-08 改名为 {@code PROD_BATHY_ON}。**改名不改行为**：字段值与哈希位置都不变。
+     *
+     * <p>false = 平底 1,800 m、15 层（同一整周网格，只是不读地形）。
+     * <p>true（默认）= 同一网格 + 真实水深（{@code OceanGrid.BATHY_ON = PROD_BATHY_ON && BATHY_DATA_ON}）。
+     * <p>⚠ 成本：带地形 + 耦合的生产首解约 10 分钟量级（历史实测 216 s/次 × 3 次）；
+     * 性能优化排在物理之后（用户裁决）。
      */
-    public static boolean GRID_SPHERE = true;
+    public static boolean PROD_BATHY_ON = true;
     /**
-     * ★ 2026-11-09（阶段 5 / C5+B10）：删除 `R3_ON` 死开关。
+     * ★ 2026-12-08 改名（原名 `SPHERE_BATHY`）：**是否使用真实水深数据**。
      *
-     * <p>求解器实际读 {@link R3Momentum#ON}；旧 `R3_ON` 只进哈希、不接线，导致
-     * “R3 默认开”的裁决从未生效（生产一直跑 v1）。现在唯一开关是 {@code R3Momentum.ON}，
-     * 默认 false（v1 fallback），由探针/裁决显式打开。
+     * <p>与 {@link #PROD_BATHY_ON} 取 AND 得到 {@code OceanGrid.BATHY_ON}；两者默认都 true。
+     * 保留两级是因为探针要在"平底 / 真实水深"之间切换而不动世界哈希里的其余项。
+     * <p>（原 javadoc 误抄了 `R3_ON` 删除说明，2026-12-08 一并更正。）
      */
-    public static boolean SPHERE_BATHY = true;
+    public static boolean BATHY_DATA_ON = true;
     /** 生产格子的 cell 尺寸（与探针一致）。 */
     public static final int CELL = 160_000;
     /**
@@ -140,8 +144,8 @@ public final class StaticOceanProduction {
         h = h * 31 + Double.doubleToLongBits(VelocityProjection.CG_TOL);
         h = h * 31 + (COUPLING_ON ? 1 : 0);
         h = h * 31 + COUPLING_ITERATIONS;
-        h = h * 31 + (GRID_SPHERE ? 1 : 0);
-        h = h * 31 + (SPHERE_BATHY ? 1 : 0);
+        h = h * 31 + (PROD_BATHY_ON ? 1 : 0);
+        h = h * 31 + (BATHY_DATA_ON ? 1 : 0);
         h = h * 31 + CELL;
         // ★ 2026-11-09（阶段 5 / C5+B10）：用实际求解器开关，不再用死 R3_ON。
         h = h * 31 + (R3Momentum.ON ? 1 : 0);
@@ -246,8 +250,8 @@ public final class StaticOceanProduction {
         h = h * 31 + (VelocityProjection.PROJECT_V2 ? 1 : 0);
         h = h * 31 + (VelocityProjection.FREE_SURFACE_W ? 1 : 0);
         // Resolution experiment: only mix in when the sphere grid is NOT the default.
-        if (OceanGrid.SPHERE_NY != 72) h = h * 31 + OceanGrid.SPHERE_NY;
-        if (OceanGrid.SPHERE_NX != 144) h = h * 31 + OceanGrid.SPHERE_NX;
+        if (OceanGrid.WORLD_NY != 72) h = h * 31 + OceanGrid.WORLD_NY;
+        if (OceanGrid.WORLD_NX != 144) h = h * 31 + OceanGrid.WORLD_NX;
         // ★ 2026-11-23（D1 生产接线核查）：深层平衡会改缓存解 ⟹ 开关必须失效旧解（A3-⑤）。
         if (SteadyOperator3D.DEEP_EQ_ON) h = h * 31 + 0xDEE9L;
         return h;
@@ -318,10 +322,10 @@ public final class StaticOceanProduction {
     }
 
     public static synchronized OceanSolution solution(int worldSeed) {
-        // ★ 2026-11-06：先归一化由 SPHERE_BATHY 派生的 OceanGrid.BATHY_ON，再算开关指纹。
+        // ★ 2026-11-06：先归一化由 BATHY_DATA_ON 派生的 OceanGrid.BATHY_ON，再算开关指纹。
         //   否则第一次调用（BATHY_ON 还是别人留下的旧值）与构建内部设好的值不一致 ⟹
         //   指纹变化 ⟹ 第二次调用又重建一次（实测多花一整次 400 s）。
-        OceanGrid.BATHY_ON = SPHERE_BATHY;
+        OceanGrid.BATHY_ON = BATHY_DATA_ON;
         long fh = solveFlagsHash();
         final boolean needSolve = (sol == null || seed != worldSeed || flagsHash != fh);
         boolean hitDisk = false;
@@ -360,8 +364,8 @@ public final class StaticOceanProduction {
             // ★ 2026-12-07（世界定义 v1 · 4→2）：只保留整周网格。
             //   fullCycle 的网格 z **就是**世界 z（0…4·MAX_D），所以抽头直接用 raw，
             //   不再需要 SphereSeaSurfaceForcing 的 z 映射（那个映射只为旧的半球网格存在）。
-            //   GRID_SPHERE 现在只决定"是否开海底地形"，不再决定网格拓扑。
-            OceanGrid.BATHY_ON = GRID_SPHERE && SPHERE_BATHY;
+            //   PROD_BATHY_ON 现在只决定"是否开海底地形"，不再决定网格拓扑。
+            OceanGrid.BATHY_ON = PROD_BATHY_ON && BATHY_DATA_ON;
             grid = com.EyeOfHarmonyBuffer.sim.world.World.grid(worldSeed, CELL, 0.0);
             f = raw;
             if (COUPLING_ON) {

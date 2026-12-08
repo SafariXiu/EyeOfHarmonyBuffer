@@ -116,8 +116,8 @@ public final class OceanGrid {
         this.wet = wet; this.wetLayers = wetLayers; this.x0 = x0; this.z0 = z0;
         this.sphere = sphere;
         // ★ 2026-12-08（guard-row 全周期）：由几何唯一确定，**不需要额外字段或落盘**：
-        //   ny = 2·SPHERE_NY + 2 且 z0 < 0 ⟹ j=0 / j=ny-1 是接缝守卫行（行 1..ny-2 是物理周期）。
-        this.zSeam = (ny == 2 * SPHERE_NY + 2) && z0 < 0;
+        //   ny = 2·WORLD_NY + 2 且 z0 < 0 ⟹ j=0 / j=ny-1 是接缝守卫行（行 1..ny-2 是物理周期）。
+        this.zSeam = (ny == 2 * WORLD_NY + 2) && z0 < 0;
         this.zCenter = new double[nz];
         double zc = 0.0;
         for (int k = 0; k < nz; k++) { zCenter[k] = zc + 0.5 * dz[k]; zc += dz[k]; }
@@ -229,6 +229,11 @@ public final class OceanGrid {
         System.arraycopy(st.iceSurfaceTemp, js, st.iceSurfaceTemp, jd, n2);
         System.arraycopy(st.meltPondArea, js, st.meltPondArea, jd, n2);
         System.arraycopy(st.meltPondDepth, js, st.meltPondDepth, jd, n2);
+        // ★ 2026-12-08：**eta 与 psi 也必须同步**。它们虽然是"每季重解"的诊断量，
+        //   但自由面/正压的模板会读 j-1 / j+1 ⟹ 守卫行是 0 就等于假墙。
+        //   实测：生产窗口第 1 年 j=1 的 eta = 21.8 m（正常 ~1 m），uF 被投影修正到 −7.4e4。
+        System.arraycopy(st.eta, js, st.eta, jd, n2);
+        System.arraycopy(st.psi, js, st.psi, jd, n2);
         for (int c = 0; c < com.EyeOfHarmonyBuffer.sim.ocean.staticcore.IceThicknessDistribution.NCAT; c++) {
             System.arraycopy(st.itd.area[c], js, st.itd.area[c], jd, n2);
             System.arraycopy(st.itd.volume[c], js, st.itd.volume[c], jd, n2);
@@ -334,23 +339,26 @@ public final class OceanGrid {
      * 纬度映射回世界 z），所以海陆与大气/陆地场一致。
      */
     /**
-     * ★ 2026-11-08（分辨率对照）：球面网格的纬向/经向格数。
-     * 默认 144x72 与历史逐位一致；改这两个值只用于分辨率实验（缓存键会变）。
+     * ★ 2026-12-08 改名（原名 `SPHERE_NX/SPHERE_NY`）：**世界窗口的分辨率**。
+     *
+     * <p>世界只有一种拓扑（{@link #fullCycle}）：144 列 × 144 个物理纬行（+2 守卫行）× 15 层。
+     * 旧名带 "sphere"，会让人以为这里还有一个球面世界；2026-12-08 改名为 WORLD_NX/NY。
+     * 默认 144×72 与历史逐位一致；改这两个值只用于分辨率实验（缓存键会变）。
      */
-    public static int SPHERE_NX = 144;
-    public static int SPHERE_NY = 72;
+    public static int WORLD_NX = 144;
+    public static int WORLD_NY = 72;
 
     /**
      * ★ 2026-12-07（P3 几何底座，**探针专用**）：**一整个 Z 周期窗口**。
      *
-     * <p>为什么要它：用户裁决「极点是线、X 无限无周期」。半个周期（`sphere`）把两个极点放在
-     * 上下两条边界上、只能当墙；**整周期窗口里两个极点变成内部的两条线**，赤道落在周期的
-     * 接缝上（z=0 ≡ z=Z_CYCLE），这才谈得上"极点去墙"。
+     * <p>为什么要它：用户裁决「极点是线、X 无限无周期」。旧的**半周期**网格（已删除，曾名
+     * `OceanGrid.sphere`）把两个极点放在上下两条边界上、只能当墙；**整周期窗口里两个极点变成
+     * 内部的两条线**，赤道落在周期的接缝上（z=0 ≡ z=Z_CYCLE），这才谈得上"极点去墙"。
      *
      * <p>★ 关键简化：整周期窗口里**网格 z 就是世界 z**（0…40,000 km），
      * 因此 terrain/水深直接用 `PlateField(x, z)` 采样，**不需要** `zOfLat` 的任何支映射。
      *
-     * <p>行数 = 2 × {@link #SPHERE_NY}（默认 144），格距与 `sphere` 同（HEIGHT/Z_CYCLE / 144）。
+     * <p>行数 = 2 × {@link #WORLD_NY}（默认 144），格距 = HEIGHT/Z_CYCLE / 144（与历史一致）。
      * 极点行**不置干**（极点是一条线，不是墙）；赤道在 j=0 与 j=ny-1 的接缝两侧。
      *
      * <p>⚠ 里程碑边界：本方法只**造网格**。Z 方向仍是 `j=1..ny-2` 的循环边界（187 处），
@@ -358,8 +366,8 @@ public final class OceanGrid {
      */
     public static OceanGrid fullCycle(int worldSeed, int cell, double x0M) {
         long seed = com.EyeOfHarmonyBuffer.sim.runtime.SimTerrain.seedOf(worldSeed);
-        final int nxs = SPHERE_NX;
-        final int nPhys = 2 * SPHERE_NY;          // 物理周期 = 144 行
+        final int nxs = WORLD_NX;
+        final int nPhys = 2 * WORLD_NY;          // 物理周期 = 144 行
         final int nys = nPhys + 2;                // ★ guard-row：j=0 与 j=ny-1 是接缝守卫
         double dx = WIDTH_M / nxs;
         double dy = HEIGHT_M / nPhys;             // 277.78 km（物理行距）

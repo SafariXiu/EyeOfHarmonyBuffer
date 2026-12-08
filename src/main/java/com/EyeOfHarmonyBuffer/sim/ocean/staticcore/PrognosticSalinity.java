@@ -135,6 +135,8 @@ public final class PrognosticSalinity {
                 for (int i = 0; i < nx; i++) {
                     if (!g.isWet(i, j)) continue;
                     int js = j * nx + i;
+                    // ★ 2026-12-08（T1T2 对照 P3）：干格不许进累加器（total() 只数 k < wetLayers）。
+                    int wl = g.wetLayers[js];
                     double hMl = Math.max(g.dz[0], st.mixedLayerDepth[js]);
                     for (int k = 0; k < nz; k++) {
                         int q = st.idx(i, j, k);
@@ -162,20 +164,29 @@ public final class PrognosticSalinity {
                         }
                         double vRaw = s + dt * (-adv[q] + lapH + lapZ + src + redi[q]);
                         // ★ 2026-11-27（P1 盐收支取证）：**加面积权重**，否则三项与 total() 不可比。
+                        // ★ 2026-12-08（T1T2 对照 P3）：累加器只数湿层。
+                        //   原来跑 k < nz，干格的扩散倾向被记进分项、却永远不进 total()：
+                        //   球面上 93% 的盐变化被记成"未归因"（2026-12-07 实测）。
+                        //   只动累加器、不动状态（st.s 的写在下面 ns[q]）⟹ 求解行为逐位不变。
                         double ar = g.cellAreaM2(j);
-                        LAST_D_ADV += (-adv[q]) * dt * dz * ar;
-                        LAST_D_DIFF += (lapH + lapZ) * dt * dz * ar;
-                        LAST_D_SURF += src * dt * dz * ar;
-                        LAST_D_REDI += redi[q] * dt * dz * ar;
+                        boolean accWet = k < wl;
+                        if (accWet) {
+                            LAST_D_ADV += (-adv[q]) * dt * dz * ar;
+                            LAST_D_DIFF += (lapH + lapZ) * dt * dz * ar;
+                            LAST_D_SURF += src * dt * dz * ar;
+                            LAST_D_REDI += redi[q] * dt * dz * ar;
+                        }
                         double v = vRaw;
-                        if (v < 0.0) { LAST_D_CLIP += (0.0 - vRaw) * dz; LAST_CLIP_LO++; v = 0.0; }
-                        if (v > 50.0) { LAST_D_CLIP += (50.0 - vRaw) * dz; LAST_CLIP_HI++; v = 50.0; }
+                        if (v < 0.0) { if (accWet) LAST_D_CLIP += (0.0 - vRaw) * dz; LAST_CLIP_LO++; v = 0.0; }
+                        if (v > 50.0) { if (accWet) LAST_D_CLIP += (50.0 - vRaw) * dz; LAST_CLIP_HI++; v = 50.0; }
                         // ★ 2026-12-07（T2 账本）：盐度是**时间推进**（不是稳态解）⟹ 逐格逐项累计。
                         //   这里与上面那三个 LAST_D_* 全球累加器同源，保证口径一致。
-                        CellBudget.addS(CellBudget.S_ADV, q, -adv[q] * dt);
-                        CellBudget.addS(CellBudget.S_DIFF, q, (lapH + lapZ) * dt);
-                        CellBudget.addS(CellBudget.S_SURF, q, src * dt);
-                        CellBudget.addS(CellBudget.S_CLIP, q, v - vRaw);
+                        if (accWet) {
+                            CellBudget.addS(CellBudget.S_ADV, q, -adv[q] * dt);
+                            CellBudget.addS(CellBudget.S_DIFF, q, (lapH + lapZ) * dt);
+                            CellBudget.addS(CellBudget.S_SURF, q, src * dt);
+                            CellBudget.addS(CellBudget.S_CLIP, q, v - vRaw);
+                        }
                         maxd = Math.max(maxd, Math.abs(v - s));
                         ns[q] = v;
                     }

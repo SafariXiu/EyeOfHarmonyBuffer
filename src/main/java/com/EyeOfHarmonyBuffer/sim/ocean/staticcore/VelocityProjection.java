@@ -148,36 +148,63 @@ public final class VelocityProjection {
     // 面散度
     // ------------------------------------------------------------------
 
-    static double faceDiv(OceanGrid g, OceanState st, int i, int j, int k) {
+    /**
+     * ★ 2026-12-08（A0-⑥-5 唯一实现）：**散度只有这一个函数**。
+     *
+     * <p>此前仓库里有三套散度（faceDiv 3-D / perLevelProject 内联 2-D / v2HDiv 2-D），
+     * 其中 v2HDiv 与 applyLcos 会在 j=1 / ny-2 把经向面**置零**（半球网格的"极点面"），
+     * 而 perLevelProject 不置零 ⟹ 在 guard-row 全周期网格上，那两行其实是**赤道接缝**，
+     * 置零等于在赤道放墙，深度积分那一级于是永远无法在接缝处把散度消掉（实测残留 11.5）。
+     *
+     * <p>规则：置零只在 ¦!g.zSeam¦（半周期、极点面）时成立；全周期网格用真实周期面。
+     *
+     * <p>@param mode DIV_3D（含 w，验收用）或 DIV_H（只水平，求解器用）
+     */
+    public static final int DIV_3D = 0, DIV_H = 1;
+
+    public static double div(OceanGrid g, OceanState st, int i, int j, int k, int mode) {
         int qq = st.idx(i, j, k);
-        double dx = g.dx, dy = g.dy, dz = g.dz[k];
-        double uE = st.uF[qq], uW = st.uF[st.idx(i - 1, j, k)];
-        double vN = st.vF[qq], vS = st.vF[st.idx(i, j - 1, k)];
-        // 2026-11-11: with a rigid lid the column-integrated horizontal divergence must vanish
-        // PER COLUMN, but a depth-uniform correction can only zero the component MEAN when the
-        // depth H varies (Neumann compatibility of laplacian(phi)=S/H fails). The leftover is
-        // d(eta)/dt -- physical, not a solver error. Letting the top face carry it closes the 3D
-        // divergence exactly. Default false = rigid lid (historical).
-        double wT;
-        if (k > 0) wT = st.wF[st.idx(i, j, k - 1)];
-        else if (FREE_SURFACE_W && SURF_W != null) wT = SURF_W[j * g.nx + i];
-        else wT = 0.0;
-        double wB = st.wF[qq];
-        return (uE - uW) / dx + (vN - vS) / dy + (wT - wB) / dz;
+        double cj = Math.max(1.0e-6, g.cosLat(j));
+        double cn = 0.5 * (g.cosLat(j) + g.cosLat(Math.min(g.ny - 1, j + 1)));
+        double cs = 0.5 * (g.cosLat(j) + g.cosLat(Math.max(0, j - 1)));
+        if (!g.zSeam) {                 // 半周期：j=1 / ny-2 是极点面（墙）
+            if (j == 1) cs = 0.0;
+            if (j == g.ny - 2) cn = 0.0;
+        }
+        double h = (st.uF[qq] - st.uF[st.idx(i - 1, j, k)]) / (g.dx * cj)
+                 + (cn * st.vF[qq] - cs * st.vF[st.idx(i, j - 1, k)]) / (g.dy * cj);
+        if (mode == DIV_H) return h;
+        double wT = (k > 0) ? st.wF[st.idx(i, j, k - 1)]
+                : (FREE_SURFACE_W && SURF_W != null ? SURF_W[j * g.nx + i] : 0.0);
+        return h + (wT - st.wF[qq]) / g.dz[k];
+    }
+
+    static double faceDiv(OceanGrid g, OceanState st, int i, int j, int k) {
+        return div(g, st, i, j, k, DIV_3D);
     }
 
     /** 全湿域的 max|div|（3D 层判；与修正循环同一掩膜）。 */
     public static double maxDiv(OceanGrid g, OceanState st) {
         double mx = 0.0;
+        int ai = -1, aj = -1, ak = -1;
         for (int j = 1; j < g.ny - 1; j++)
             for (int i = 0; i < g.nx; i++) {
                 if (!g.isWet(i, j)) continue;
                 int wl = g.wetLayers[g.idx(i, j)];
-                for (int k = 0; k < wl; k++)
-                    mx = Math.max(mx, Math.abs(faceDiv(g, st, i, j, k)));
+                for (int k = 0; k < wl; k++) {
+                    double d = Math.abs(faceDiv(g, st, i, j, k));
+                    if (d > mx) { mx = d; ai = i; aj = j; ak = k; }
+                }
             }
+        // ★ 2026-12-08（诊断）：顺手记下 argmax 的格点 —— 大散度在哪，比"有多大"更重要。
+        LAST_DIV_AT = ai < 0 ? "-" : (ai + "," + aj + "," + ak);
         return mx;
     }
+
+    /** ★ 2026-12-08（诊断）：最近一次 maxDiv 的 argmax 格点 "i,j,k"。 */
+    public static String LAST_DIV_AT = "-";
+    /** 投影前那次 maxDiv 的 argmax（由 projectV2 在算完 LAST_DIV_BEFORE 后立刻抄下）。 */
+    public static String DIV_BEFORE_AT = "-";
 
     // ------------------------------------------------------------------
     // 垂直三对角预条件（按每个可能的 wetLayers 预生成）
@@ -1055,14 +1082,8 @@ public final class VelocityProjection {
     }
 
     private static double v2HDiv(OceanGrid g, OceanState st, int i, int j, int k) {
-        int qq = q(g, i, j, k);
-        double uE = st.uF[qq], uW = st.uF[q(g, i - 1, j, k)];
-        double vN = st.vF[qq], vS = st.vF[q(g, i, j - 1, k)];
-        // REP-METRIC: spherical divergence (x periodic, cos(phi) weighting).
-        double cj = Math.max(1.0e-6, g.cosLat(j));
-        double cn = (j == g.ny - 2) ? 0.0 : 0.5 * (g.cosLat(j) + g.cosLat(Math.min(g.ny - 1, j + 1)));
-        double cs = (j == 1) ? 0.0 : 0.5 * (g.cosLat(j) + g.cosLat(Math.max(0, j - 1)));
-        return (uE - uW) / (g.dx * cj) + (cn * vN - cs * vS) / (g.dy * cj);
+        // 2026-12-08：统一到 div(..., DIV_H)（含「半周期才把极点面置零」的规则）。
+        return div(g, st, i, j, k, DIV_H);
     }
 
     /**
@@ -1081,10 +1102,15 @@ public final class VelocityProjection {
                 double pn = wet2[(j + 1) * nx + i] ? src[(j + 1) * nx + i] : cc;
                 double ps = wet2[(j - 1) * nx + i] ? src[(j - 1) * nx + i] : cc;
                 double cj = Math.max(1.0e-6, g.cosLat(j));
-                // E21: v2HDiv zeroes the pole faces (cn at j=ny-2, cs at j=1); the operator must match
-                // EXACTLY or the correction cannot cancel the divergence on those two rows.
-                double cn = (j == ny - 2) ? 0.0 : 0.5 * (g.cosLat(j) + g.cosLat(Math.min(ny - 1, j + 1)));
-                double cs = (j == 1) ? 0.0 : 0.5 * (g.cosLat(j) + g.cosLat(Math.max(0, j - 1)));
+                // E21: operator must match v2HDiv EXACTLY, otherwise the correction cannot cancel
+                // the divergence. 2026-12-08: the pole-face zeroing applies ONLY to the half-cycle
+                // grid; on the guard-row window j=1 / ny-2 are the equator seam, not poles.
+                double cn = 0.5 * (g.cosLat(j) + g.cosLat(Math.min(ny - 1, j + 1)));
+                double cs = 0.5 * (g.cosLat(j) + g.cosLat(Math.max(0, j - 1)));
+                if (!g.zSeam) {
+                    if (j == ny - 2) cn = 0.0;
+                    if (j == 1) cs = 0.0;
+                }
                 dst[c] = -((pe + pw - 2.0 * cc) / (g.dx * g.dx * cj)
                          + (cn * (pn - cc) - cs * (cc - ps)) / (g.dy * g.dy * cj));
             }
@@ -1093,6 +1119,13 @@ public final class VelocityProjection {
     /** E42: per-level 2D projection. REP_PCG proved maxDiv goes 2.1e-6 -> 1.7e-18 on this grid
      *  with a Jacobi-preconditioned CG in the area metric. Each level is solved on its own mask,
      *  so the depth-uniform limitation of the column formulation disappears. */
+    /**
+     * ★ 2026-12-08（诊断臂，默认关）：逐层打印 CG 迭代数/收敛标志/修正后的层内最大散度。
+     * <p>用途：定位「perLevelProject 之后仍有 div=44」是哪一层、是不是没收敛。
+     * <p>只打印，不参与计算；生产保持 false。
+     */
+    public static boolean PERLEVEL_DIAG = false;
+
     static void perLevelProject(OceanGrid g, OceanState st) {
         int nx = g.nx, ny = g.ny, n2 = nx * ny;
         double[] lapIn = new double[n2], lapOut = new double[n2];
@@ -1117,19 +1150,61 @@ public final class VelocityProjection {
                 for (int i = 0; i < nx; i++) {
                     int c = j * nx + i;
                     if (!wetK[c]) continue;
-                    int iE = g.eastOf(i), iW = g.westOf(i);
-                    double uE = st.uF[st.idx(i, j, k)], uW = st.uF[st.idx(iW, j, k)];
-                    double vN = st.vF[st.idx(i, j, k)], vS = st.vF[st.idx(i, j - 1, k)];
-                    div[c] = (uE - uW) / (g.dx * cj) + (cn * vN - cs * vS) / (g.dy * cj);
+                    div[c] = div(g, st, i, j, k, DIV_H);   // 2026-12-08: 统一实现
                     diag[c] = 2.0 * cx + cyN + cyS;
                 }
             }
-            for (int c = 0; c < n2; c++) if (wetK[c]) { rr[c] = -div[c]; zz[c] = rr[c] / diag[c]; pp[c] = zz[c]; }
+            // ★ 2026-12-08（Neumann 相容性）：**按连通块去均值**再解。
+            //   闭合块上 lap(phi)=div 有解的必要条件是每块 Σ(area*div)=0；不去均值 ⟹ RHS 不相容
+            //   ⟹ CG 发散（实测 k=6 的残差从 2.5e17 涨到 3.8e19，div 残留 1.2e-2）。
+            //   与 projectV2 里 comp2/cmean 的处理同源。
+            int nComp = 0;
+            int[] comp = new int[n2];
+            java.util.Arrays.fill(comp, -1);
+            int[] stackL = new int[n2];
+            for (int c0 = 0; c0 < n2; c0++) {
+                if (!wetK[c0] || comp[c0] >= 0) continue;
+                int top = 0; stackL[top++] = c0; comp[c0] = nComp;
+                while (top > 0) {
+                    int cc = stackL[--top];
+                    int jj = cc / nx, ii = cc % nx;
+                    for (int dd = 0; dd < 4; dd++) {
+                        int i2 = ii + (dd == 0 ? 1 : dd == 1 ? -1 : 0);
+                        int j2 = jj + (dd == 2 ? 1 : dd == 3 ? -1 : 0);
+                        if (g.zSeam) { if (j2 < 1) j2 = ny - 2; else if (j2 > ny - 2) j2 = 1; }
+                        else if (j2 < 1 || j2 > ny - 2) continue;
+                        int iw = ((i2 % nx) + nx) % nx;
+                        int c2 = j2 * nx + iw;
+                        if (!wetK[c2] || comp[c2] >= 0) continue;
+                        comp[c2] = nComp; stackL[top++] = c2;
+                    }
+                }
+                nComp++;
+            }
+            double[] csumD = new double[Math.max(1, nComp)];
+            double[] careaD = new double[Math.max(1, nComp)];
+            for (int c = 0; c < n2; c++) {
+                if (!wetK[c]) continue;
+                double ar = g.cellAreaM2(c / nx);
+                csumD[comp[c]] += ar * div[c];
+                careaD[comp[c]] += ar;
+            }
+            for (int c = 0; c < n2; c++) {
+                if (!wetK[c]) continue;
+                double mean = careaD[comp[c]] > 0.0 ? csumD[comp[c]] / careaD[comp[c]] : 0.0;
+                rr[c] = -(div[c] - mean);
+                zz[c] = rr[c] / diag[c];
+                pp[c] = zz[c];
+            }
             double rz = 0.0;
             for (int c = 0; c < n2; c++) if (wetK[c]) rz += g.cellAreaM2(c / nx) * rr[c] * zz[c];
             double rz0 = rz;
             int it = 0;
             boolean conv = false;
+            // ★ 2026-12-08（guard-row 窗口）：层内泊松必须**跨接缝周期**，否则 j=1 / ny-2 是假墙，
+            //   域封闭而 Σdiv≠0 ⟹ 方程不相容 ⟹ CG 永远不收敛（实测：每层 4000 次用满、conv=false，
+            //   k=4 残留 div=44.27）。半周期网格（zSeam=false）保持原来的墙 ⟹ 逐位不变。
+            final boolean wrapJ = g.zSeam;
             for (; it < 4000; it++) {
                 // ap = -laplacian(p)
                 for (int j = 1; j < ny - 1; j++) {
@@ -1140,11 +1215,13 @@ public final class VelocityProjection {
                         int c = j * nx + i;
                         if (!wetK[c]) { ap[c] = 0.0; continue; }
                         int iE = g.eastOf(i), iW = g.westOf(i);
+                        int jN = (wrapJ && j == ny - 2) ? 1 : j + 1;
+                        int jS = (wrapJ && j == 1) ? ny - 2 : j - 1;
                         double pc = pp[c];
                         double pe = wetK[j * nx + iE] ? pp[j * nx + iE] : pc;
                         double pw = wetK[j * nx + iW] ? pp[j * nx + iW] : pc;
-                        double pn = wetK[(j + 1) * nx + i] ? pp[(j + 1) * nx + i] : pc;
-                        double ps = wetK[(j - 1) * nx + i] ? pp[(j - 1) * nx + i] : pc;
+                        double pn = wetK[jN * nx + i] ? pp[jN * nx + i] : pc;
+                        double ps = wetK[jS * nx + i] ? pp[jS * nx + i] : pc;
                         ap[c] = -((pe + pw - 2.0 * pc) / (g.dx * g.dx * cj)
                                 + (cn * (pn - pc) - cs * (pc - ps)) / (g.dy * g.dy * cj));
                     }
@@ -1171,11 +1248,30 @@ public final class VelocityProjection {
                     int c = j * nx + i;
                     if (!wetK[c]) continue;
                     int iE = g.eastOf(i);
+                    int jNc = (wrapJ && j == ny - 2) ? 1 : j + 1;
                     double pe = wetK[j * nx + iE] ? phi[j * nx + iE] : phi[c];
-                    double pn = wetK[(j + 1) * nx + i] ? phi[(j + 1) * nx + i] : phi[c];
+                    double pn = wetK[jNc * nx + i] ? phi[jNc * nx + i] : phi[c];
                     if (g.isWet(iE, j, k)) st.uF[st.idx(i, j, k)] -= (pe - phi[c]) / g.dx;
                     if (g.isWet(i, j + 1, k)) st.vF[st.idx(i, j, k)] -= (pn - phi[c]) / g.dy;
                 }
+            if (PERLEVEL_DIAG) {
+                // 2026-12-08：连通块数在 CG 之前已经算过（用于去均值），这里直接复用。
+                double dmax = 0.0; int di = -1, dj = -1; int nWet = 0;
+                for (int j = 1; j < ny - 1; j++) {
+                    double cj = Math.max(1.0e-6, g.cosLat(j));
+                    double cn = 0.5 * (g.cosLat(j) + g.cosLat(Math.min(ny - 1, j + 1)));
+                    double cs = 0.5 * (g.cosLat(j) + g.cosLat(Math.max(0, j - 1)));
+                    for (int i = 0; i < nx; i++) {
+                        if (!wetK[j * nx + i]) continue;
+                        nWet++;
+                        double d = Math.abs(div(g, st, i, j, k, DIV_H));
+                        if (d > dmax) { dmax = d; di = i; dj = j; }
+                    }
+                }
+                System.out.println("PERLEVEL k=" + k + " iters=" + it + " conv=" + conv
+                        + " wet=" + nWet + " comps=" + nComp + " r0=" + rz0
+                        + " rz=" + rz + " divAfterMax=" + dmax + " at=" + di + "," + dj);
+            }
         }
     }
 
@@ -1186,6 +1282,7 @@ public final class VelocityProjection {
         sealSeabed(g, st);
         perLevelProject(g, st);   // E42: each level made divergence-free
         LAST_DIV_BEFORE = maxDiv(g, st);
+        DIV_BEFORE_AT = LAST_DIV_AT;   // 2026-12-08 诊断：投影前散度最大的格点
 
         // ---- depth-integrated divergence S(i,j) and column depth H(i,j) ----
         double[] S = new double[n2];
@@ -1350,7 +1447,70 @@ public final class VelocityProjection {
         LAST_DIV_AFTER = maxDiv(g, st);
         LAST_CONVERGED = LAST_DIV_AFTER <= 1.0e-9;
         FACES_READY = true;
+        trapFaces(g, st, "project_v2");
         return LAST_DIV_BEFORE;
+    }
+
+    /**
+     * ★ 2026-12-08（**诊断臂，默认关**）：面速度 |uF| 超过阈值时打印位置 + 调用栈，并只报一次。
+     *
+     * <p>用途：定位"谁把 uF 写成 −2.3e19"（生产窗口第 1 年、j=105 南极点邻域；见 T1T2 核对 §12.5）。
+     * <p>0 = 关（生产配置）。探针里设 {@code VelocityProjection.FACE_TRAP = 1.0} 即可打开。
+     * <p>按 A3-④：只读/只打印、默认关、不进 configStamp、**不得作为生产配置**。
+     */
+    public static double FACE_TRAP = 0.0;
+
+    private static double maxAbsOf(double[] a) {
+        double m = 0.0;
+        for (double v : a) if (Double.isFinite(v) && Math.abs(v) > m) m = Math.abs(v);
+        return m;
+    }
+
+    static void trapFaces(OceanGrid g, OceanState st, String where) {
+        double thr = FACE_TRAP;
+        if (!(thr > 0.0)) return;
+        for (int q = 0; q < st.uF.length; q++) {
+            if (Math.abs(st.uF[q]) > thr) {
+                int nx = g.nx, ny = g.ny;
+                int i = q % nx, rest = q / nx, j = rest % ny, k = rest / ny;
+                System.out.println("FACE_TRAP divBeforeAt=" + DIV_BEFORE_AT + " (lastMaxDivAt=" + LAST_DIV_AT + ")");
+                if (!DIV_BEFORE_AT.equals("-")) {
+                    String[] pp = DIV_BEFORE_AT.split(",");
+                    try {
+                        int di = Integer.parseInt(pp[0]), dj = Integer.parseInt(pp[1]), dk = Integer.parseInt(pp[2]);
+                        int dq = st.idx(di, dj, dk);
+                        System.out.println("DIV_MAX_CELL i=" + di + " j=" + dj + " k=" + dk
+                                + " lat=" + Math.toDegrees(g.latAt(dj))
+                                + " wet=" + g.isWet(di, dj, dk)
+                                + " wl=" + g.wetLayers[g.idx(di, dj)]
+                                + " dz=" + g.dz[dk]
+                                + " u=" + st.u[dq] + " v=" + st.v[dq] + " w=" + st.w[dq]
+                                + " uF_e=" + st.uF[dq] + " uF_w=" + st.uF[st.idx(di - 1, dj, dk)]
+                                + " vF_n=" + st.vF[dq] + " vF_s=" + st.vF[st.idx(di, dj - 1, dk)]
+                                + " eta=" + st.eta[di + dj * g.nx]);
+                    } catch (RuntimeException ignore) { }
+                }
+                System.out.println("FACE_TRAP where=" + where + " i=" + i + " j=" + j + " k=" + k
+                        + " uF=" + st.uF[q] + " vF=" + st.vF[q] + " u=" + st.u[q] + " v=" + st.v[q]
+                        + " divBefore=" + LAST_DIV_BEFORE + " divAfter=" + LAST_DIV_AFTER
+                        + " v2iter=" + V2_ITER + " v2res=" + V2_RES + " v2conv=" + V2_CONVERGED
+                        + " cgIter=" + LAST_CG_ITER + " conv=" + LAST_CONVERGED
+                        + " maxU=" + maxAbsOf(st.u) + " maxV=" + maxAbsOf(st.v));
+                int bi = q % g.nx, bb = q / g.nx, bj = bb % g.ny, bk = bb / g.ny;
+                int jm = Math.max(0, bj - 1), jp = Math.min(g.ny - 1, bj + 1);
+                System.out.println("FACE_TRAP faces uF_e=" + st.uF[st.idx(bi, bj, bk)]
+                        + " uF_w=" + st.uF[st.idx(bi - 1, bj, bk)]
+                        + " vF_n=" + st.vF[st.idx(bi, bj, bk)]
+                        + " vF_s=" + st.vF[st.idx(bi, jm, bk)]
+                        + " wet_s=" + g.isWet(bi, jm, bk)
+                        + " wet_c=" + g.isWet(bi, bj, bk)
+                        + " eta=" + st.eta[bi + bj * g.nx]
+                        + " psi_s=" + st.psi[bi + jm * g.nx]);
+                new Exception("FACE_TRAP").printStackTrace();
+                FACE_TRAP = 0.0;   // 只报一次
+                return;
+            }
+        }
     }
     /**
      * ★★★ 2026-11-20（审计修复，默认 ON）：**逐行除去净经向体积输运**。
@@ -1447,6 +1607,13 @@ public final class VelocityProjection {
 
     public static double project(OceanGrid g, OceanState st, int maxIter) {
         CALLS++;
+        // ★ 2026-12-08（guard-row 窗口的假墙修复）：**投影前先把守卫行同步成接缝另一侧**。
+        //   否则 j=1 / ny-2 的散度模板会读到守卫行里尚未初始化的 0，等于在赤道上放了一堵假墙。
+        //   实测（生产窗口第 1 年，FACE_TRAP）：phi 被推到 1e18，uF/vF 出 −9.6e17 / +9.6e17
+        //   （格心 u/v 只有 1e−6/1e−4）⟹ 随后冰输运 CFL 6.6e20、nSub 饱和到 Integer.MAX_VALUE，
+        //   那一年永远跑不完。半周期网格（zSeam=false）走不到这一行 ⟹ 逐位不变。
+        //   与 BarotropicSolver:165 的 psi 守卫同步是同一类修复（那里只修了 psi）。
+        if (g.zSeam) st.fillDryGhosts();
         if (OPEN_X && OPEN_PARENT != null) {
             double rOpen = OpenXMACBridge.project(g, st, OPEN_PARENT, maxIter, 1.0e-8);
             fillMomDiv(g, st);
@@ -1648,6 +1815,7 @@ public final class VelocityProjection {
         LAST_CONVERGED = LAST_DIV_AFTER <= 1.0e-9;
         FACES_READY = true;
         if (CLOSE_MERIDIONAL) closeMeridional(g, st);
+        trapFaces(g, st, "project");
         return LAST_DIV_BEFORE;
     }
 

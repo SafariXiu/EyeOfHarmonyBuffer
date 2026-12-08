@@ -165,11 +165,43 @@ public final class AnnualMap {
      * 并且**首次调用自动预热**——见 {@link #WARMED}。
      */
     public static double[] apply(double[] x, OceanGrid grid, int worldSeed, SeaSurfaceForcing f) {
+        // ★ 2026-12-08（T3 前置 P2-2d）：**fail fast**。
+        // 实测：一个 NaN 格点会被静默扩散到 559,800 / 990,146 个分量，而且不抛异常
+        // （T3_GATE CASE 2d）。Newton 线搜索必然经过非物理状态，静默传播会让
+        // ‖F‖ 变 NaN、Armijo 只能靠"fcn 非有限"兜底，排查成本从小时级变周级。
+        for (int i = 0; i < x.length; i++) {
+            if (!Double.isFinite(x[i])) {
+                throw new IllegalArgumentException("AnnualMap.apply: non-finite input x[" + i + "]=" + x[i]);
+            }
+        }
         if (!WARMED) {
             WARMED = true;
             applyOnce(x, grid, worldSeed, f);   // 预热：结果丢弃
         }
         return applyOnce(x, grid, worldSeed, f);
+    }
+
+    /**
+     * ★ 2026-12-08（T3 前置）：**预后量子集上的年度映射** M_p —— T3 的 x 就定义在这里。
+     *
+     * <p>证据（probe T3_XDEF，2026-12-08 实测，allWet 72x72x15）：
+     * <ol>
+     *   <li>把全部非预后量（u, v, w, uF, vF, wF, psi, eta, surfaceLayer, hT*, sig*, iceU, iceV）
+     *       扰动 +-1e-2..1e-3 后，M 的预后量输出 **0 处差异**（maxAbsDiff=0.000e+00）；</li>
+     *   <li>把 1246 个可变静态还原成原始快照后再调 M，输出与第一次**逐位相同**。</li>
+     * </ol>
+     * ⟹ x 取 {@link #packPrognostic} 是良定义的，非预后量用 {@code new OceanState(grid)}
+     * 的默认值即可，不需要"基座状态"这个隐藏输入。
+     *
+     * <p>这样 {@code F(x) = applyPrognostic(x) - x} 才是一个有定义的方程。
+     */
+    public static double[] applyPrognostic(double[] xp, OceanGrid grid, int worldSeed, SeaSurfaceForcing f) {
+        OceanState in = new OceanState(grid);
+        unpackPrognostic(xp, in);
+        double[] y = apply(pack(in), grid, worldSeed, f);
+        OceanState out = new OceanState(grid);
+        unpack(y, out);
+        return packPrognostic(out);
     }
 
     private static double[] applyOnce(double[] x, OceanGrid grid, int worldSeed, SeaSurfaceForcing f) {

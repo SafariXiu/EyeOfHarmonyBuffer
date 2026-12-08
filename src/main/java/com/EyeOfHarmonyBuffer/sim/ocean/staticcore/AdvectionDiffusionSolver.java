@@ -421,6 +421,24 @@ public final class AdvectionDiffusionSolver {
     public static double LAST_LATERAL_DT_MAX = 0.0;
     public static double LAST_ICE_TRANSPORT_CFL = 0.0;
     public static int LAST_ICE_TRANSPORT_SUBSTEPS = 0;
+    /**
+     * ★ 2026-12-08：冰输运子步数的**硬上限**（数值护栏，不是物理常数）。
+     *
+     * <p>正常值：CFL &lt; 0.5 ⟹ 子步是个位数（u~0.03 m/s、dt=30 d、dx≈278 km ⟹ CFL≈0.3）。
+     * 1e4 已是正常值的 200 倍以上 ⟹ 撞到它一定是数值坏了，必须**立刻报错**而不是静默循环。
+     *
+     * <p>为什么要它：旧式 `(int) Math.ceil(6.6e20)` 会**饱和**到 `Integer.MAX_VALUE`
+     * （Java 窄化转换的定义），于是冰输运去跑 21 亿个子步 —— 实测生产窗口第 1 年
+     * 40 分钟跑不完，而且**只有一行 WARN，没有任何报错**。
+     */
+    public static final int MAX_ICE_SUBSTEPS = 10_000;
+
+    /**
+     * ★ 2026-12-08（诊断臂，默认 0 = 关）：把冰输运的子步数**钉死**成这个值。
+     * 用途：冰 nSub 由 maxCfl 决定，是一个**全局离散决定**；若它随 1e-8 的输入抖动翻档，
+     * M 就会全局跳变（实测 43% 的格子变化 >1e-6）。钉死它可以判定这一条是不是主因。
+     */
+    public static int ICE_NSUB_FIXED = 0;
     public static double LAST_ICE_TRANSPORT_MOVED_KG = 0.0;
     public static double LAST_ICE_TRANSPORT_REL_ERR = 0.0;
     /** 本 JVM 内 |输运体积相对误差| 的最坏值（2026-12-07，守恒护栏）。 */
@@ -781,7 +799,7 @@ public final class AdvectionDiffusionSolver {
      * <p>契约（实测钉死，2026-11-28 晚）：本类给 {@code f} 传的是<b>网格 z</b>
      * （球面：0…2·MAX_D 线性纬度轴，+90°→−90°），换算成世界 z 由
      * 海面强迫负责 —— 生产入口 {@code StaticOceanProduction}（整周网格下网格 z 就是世界 z，无需映射）
-     * 在 {@code GRID_SPHERE} 时正是这么装饰的，其余消费者（IceDynamicsEVP /
+     * 在 {@code PROD_BATHY_ON} 时正是这么装饰的，其余消费者（IceDynamicsEVP /
      * IceThicknessDistribution / SurfaceTemperatureSolver / MixedLayerSolver /
      * KppBoundaryLayer）也一律传 {@code g.zOf(j)}。
      *
@@ -1034,6 +1052,14 @@ public final class AdvectionDiffusionSolver {
      * 默认关；A/B 用 NPROGT=1。
      */
     public static boolean PROGNOSTIC_T_ON = true;
+
+    /**
+     * ★ 2026-12-08（诊断臂，默认关）：冻结混合层深度（不再由 ML 重写 / MLD 判据改写）。
+     *
+     * <p>用途：判定 M 不可微的主因是不是 ML 参数化（实测 mld 是残差敏感度的最大贡献块，
+     * 且它的年变化高达 1700 m）。打开后 MLD 保持输入值，只用于 A/B，绝不能作生产配置。
+     */
+    public static boolean ML_FREEZE = false;
 
     /**
      * ★ 2026-11-03（stage 3 步序）：盐度求解后重钳【表层】T 到最终的 Tf(S)。
@@ -1533,7 +1559,11 @@ public final class AdvectionDiffusionSolver {
                         //   插值后的 hLimit 是剖面变量的**连续函数**，不引入任何新常数
                         //   （只是在已有阈值 MLD_JUMP_KGM3 上做线性定位）。
                         hLimit = 1.0;
-                        double hAcc = 0.0, rPrev = rho0;
+                        // ★ 2026-12-08 修复：原实现 hAcc 从 0 起、第一次自加的是 dz[1]，
+                        //   漏掉表层 dz[0] ⟹ hLimit 系统性少算一层，再被 Math.max(dz[0], …) 拉回 dz[0]，
+                        //   实测 97% 的列 MLD 恰好等于 dz[0]（MLD 退化成常数）。
+                        //   正确做法：从表层开始累加（hAcc = dz[0]）。
+                        double hAcc = g.dz[0], rPrev = rho0;
                         for (int k = 1; k < g.nz; k++) {
                             int qk = st.idx(i, j, k);
                             double rk = 1027.8 * (1.0 - Thermohaline.ALPHA * (st.t[qk] - 285.0)
@@ -1980,7 +2010,7 @@ public final class AdvectionDiffusionSolver {
                         dep += g.dz[k];
                     }
                     st.t[q0] = tbar; surfaceT[js] = tbar;
-                    st.mixedLayerDepth[js] = hNew;
+                    if (!ML_FREEZE) st.mixedLayerDepth[js] = hNew;
                     st.hTNew[js] = hNew * tbar;
                     // stage 2：旧路径由本步表层 T 更新；V2 面积是预报量，只在体积>0且面积=0时补初值。
                     if (!ICE_STATE_V2) {
@@ -2247,14 +2277,23 @@ public final class AdvectionDiffusionSolver {
                 }
                 double cfU = Math.abs(st.uF[q] + du[js]) * dt / g.dx;
                 double cfV = Math.abs(st.vF[q] + dv[js]) * dt / g.dy;
-                if (STIFF_DIAG && cfU > maxCfl) { CFL_IJ = i + "," + j; CFL_VAL = st.uF[q]; CFL_KIND = "uF"; }
-                if (STIFF_DIAG && cfV > maxCfl) { CFL_IJ = i + "," + j; CFL_VAL = st.vF[q]; CFL_KIND = "vF"; }
-                if (cfU > maxCfl) maxCfl = cfU;
-                if (cfV > maxCfl) maxCfl = cfV;
+                // ★ 2026-12-08：argmax 改成**无条件**记录（只在刷新最大值时赋值，热循环代价可忽略），
+                //   这样下面的护栏异常能直接指出格点与速度，不必再开 STIFF_DIAG。
+                if (cfU > maxCfl) { maxCfl = cfU; CFL_IJ = i + "," + j; CFL_VAL = st.uF[q]; CFL_KIND = "uF"; }
+                if (cfV > maxCfl) { maxCfl = cfV; CFL_IJ = i + "," + j; CFL_VAL = st.vF[q]; CFL_KIND = "vF"; }
             }
         }
         LAST_ICE_WIND_DRIFT_MAX = maxDrift;
-        int nSub = Math.max(1, (int) Math.ceil(maxCfl / 0.5));
+        // ★ 2026-12-08（护栏，见 MAX_ICE_SUBSTEPS 的 javadoc）：先算 double 再判上限。
+        //   旧式 (int) 截断会把 6.6e20 饱和成 Integer.MAX_VALUE ⟹ 21 亿个子步、无报错。
+        double nSubD = Math.ceil(maxCfl / 0.5);
+        if (!(nSubD <= MAX_ICE_SUBSTEPS)) {   // NaN 也会在这里被抓住
+            throw new IllegalStateException("ICE_CFL_TOO_LARGE maxCfl=" + maxCfl
+                    + " nSub=" + nSubD + " cap=" + MAX_ICE_SUBSTEPS
+                    + " at=" + CFL_IJ + " kind=" + CFL_KIND + " vel=" + CFL_VAL
+                    + " dt=" + (long) dt + " dx=" + g.dx + " dy=" + g.dy);
+        }
+        int nSub = ICE_NSUB_FIXED > 0 ? ICE_NSUB_FIXED : Math.max(1, (int) nSubD);
         LAST_ICE_TRANSPORT_CFL = maxCfl;
         LAST_ICE_TRANSPORT_SUBSTEPS = nSub;
         if (STIFF_DIAG) {
@@ -2631,7 +2670,11 @@ public final class AdvectionDiffusionSolver {
                         + Thermohaline.BETA * (st.s[q0] - 35.0));
                 int wl = g.wetLayers[g.idx(i, j)];
                 if (wl <= 0) continue;
-                double hAcc = 0.0, h = g.dz[0];
+                // ★ 2026-12-08 修复：原实现 hAcc 从 0 起、第一次自加的是 dz[1]，
+                //   于是 h = dz[1]（**漏掉表层 dz[0]**），再被 Math.max(dz[0], h) 拉回 dz[0] ⟹
+                //   实测 97% 的列 MLD 恰好等于 dz[0]（MLD 退化成一个常数）。
+                //   正确做法：从表层开始累加，h = dz[0] + … + dz[k]。
+                double hAcc = g.dz[0], h = g.dz[0];
                 for (int k = 1; k < wl; k++) {
                     int qk = st.idx(i, j, k);
                     double rk = 1027.8 * (1.0 - Thermohaline.ALPHA * (st.t[qk] - 285.0)
@@ -2640,7 +2683,7 @@ public final class AdvectionDiffusionSolver {
                     h = hAcc;
                     if (rk - r0 > MLD_JUMP_KGM3) break;
                 }
-                st.mixedLayerDepth[j * nx + i] = Math.min(Math.max(g.dz[0], h), g.columnDepthM(i, j));
+                if (!ML_FREEZE) st.mixedLayerDepth[j * nx + i] = Math.min(Math.max(g.dz[0], h), g.columnDepthM(i, j));
             }
     }
 
