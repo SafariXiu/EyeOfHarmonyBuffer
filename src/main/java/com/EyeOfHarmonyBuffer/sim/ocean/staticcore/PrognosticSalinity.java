@@ -13,6 +13,14 @@ import com.EyeOfHarmonyBuffer.sim.ocean.SeaSurfaceForcing;
  * <p>守恒性：内部面通量严格抵消；总量只随 E−P/冰盐变化（物理上就该变）。
  */
 public final class PrognosticSalinity {
+    /**
+     * ★ 2026-12-10（S-a）：垂向扩散用**通量形式**（默认开）。
+     *
+     * <p>为什么是「修」不是「调」：{@code kvAt} 通过 MLD 随 (i,j) 变化，格心拉普拉斯形式
+     * 在零通量边界下不满足 {@code Σ lap·dV = 0}（实测 S_DIFF=+8.9 / 年，凭空造盐）。
+     * 通量形式是同一连续算子的正确离散，不含任何新参数。false 分支仅供 A/B。
+     */
+    public static boolean SALT_DIFF_FLUX_FORM = true;
 
     public static double LAST_TOTAL0 = 0.0, LAST_TOTAL1 = 0.0;
     /**
@@ -147,11 +155,22 @@ public final class PrognosticSalinity {
                         double sn = g.isWet(i, j + 1, k) ? st.s[st.idx(i, j + 1, k)] : s;
                         double sup = (k > 0) ? st.s[st.idx(i, j, k - 1)] : s;
                         double sdn = (k + 1 < nz) ? st.s[st.idx(i, j, k + 1)] : s;
-                        double lapH = AdvectionDiffusionSolver.khAt(g, k)
-                                * ((sw + se - 2.0 * s) / (g.dx * g.dx)
-                                 + (ss + sn - 2.0 * s) / (g.dy * g.dy));
-                        double kv = AdvectionDiffusionSolver.kvAt(g, st, i, j, k) / (dz * dz);
-                        double lapZ = kv * (sup + sdn - 2.0 * s);
+                        double lapH;
+                        if (SALT_DIFF_FLUX_FORM) {
+                            lapH = AdvectionDiffusionSolver.horizontalDiffusionLapFlux(g, st, i, j, k, s);
+                        } else {
+                            lapH = AdvectionDiffusionSolver.khAt(g, k)
+                                    * ((sw + se - 2.0 * s) / (g.dx * g.dx)
+                                     + (ss + sn - 2.0 * s) / (g.dy * g.dy));
+                        }
+                        // ★ 2026-12-10（S-a）：垂向扩散改通量形式（守恒）；旧写法保留做 A/B。
+                        double lapZ;
+                        if (SALT_DIFF_FLUX_FORM) {
+                            lapZ = AdvectionDiffusionSolver.verticalDiffusionLapFlux(g, st, i, j, k, s);
+                        } else {
+                            double kv = AdvectionDiffusionSolver.kvAt(g, st, i, j, k) / (dz * dz);
+                            lapZ = kv * (sup + sdn - 2.0 * s);
+                        }
                         // ★ 表面 E−P/冰盐按混合层厚度均摊（所有 z<h 的层同源），
                         // 不再只堆在 k=0 —— 后者在 30 天里把表层 S 打到 20/49（实测）。
                         double src = 0.0;

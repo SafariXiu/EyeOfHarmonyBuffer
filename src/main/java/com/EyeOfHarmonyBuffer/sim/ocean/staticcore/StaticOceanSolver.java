@@ -33,7 +33,7 @@ public final class StaticOceanSolver {
      * </ul>
      * 两者都改变解 ⟹ 必须让所有 v9 缓存失效。</p>
      */
-    public static final int SOLVER_VERSION = 12;  // v10: 世界定义 v1 + northSign；v11: GM 接线；v12: GM 改斜通量（只进示踪面的 uEF/vEF/wEF，不进动量、不进投影）
+    public static final int SOLVER_VERSION = 14;  // v11: GM 接线；v12: GM 斜通量；v13: P1-4（MLD 判据唯一化 + 对流回写 h）；v14: S-a（盐垂向扩散改通量形式）
 
     /**
      * 季节采样数：4 = 季（默认）；12 = 月。
@@ -733,6 +733,9 @@ public final class StaticOceanSolver {
         SeaSurfaceForcing periodic = new PeriodicSeaSurfaceForcing(forcing);
         int nx = grid.nx, ny = grid.ny, nz = grid.nz;
         int n3 = nx * ny * nz, n2 = nx * ny;
+        // 2026-12-09（T1 计时）：给 YEAR_PROGRESS 加累计秒数——否则整段日志没有时间戳，
+        // 「一个模式年多少钱」只能靠文件 mtime 猜（T3_PROD2 的口径事故就是这么来的）。
+        final long tSolve0 = System.currentTimeMillis();
 
         double[] fallback = new double[n2];
         for (int j = 0; j < ny; j++) {
@@ -1281,6 +1284,7 @@ public final class StaticOceanSolver {
                             + (Math.abs(a2 - a1) / Math.max(1.0e-12, Math.abs(a2))));
                 }
                 System.out.println("YEAR_PROGRESS y=" + yearsRun
+                        + " tSec=" + ((System.currentTimeMillis() - tSolve0) / 1000)
                         + " maxDT=" + maxDT + " maxDS=" + maxDS
                         + " convRel=" + LAST_CONV_REL
                         + " relDT=" + LAST_REL_DT

@@ -108,6 +108,14 @@ public final class CellBudget {
         if (Math.abs(v) > Math.abs(momDiv[q])) momDiv[q] = v;
     }
 
+    /** 只读：投影后散度的最大值（供探针判门；`ON=false` 时返回 0）。 */
+    public static double momDivMax() {
+        if (!ON) return 0.0;
+        double m = 0.0;
+        for (double v : momDiv) m = Math.max(m, Math.abs(v));
+        return m;
+    }
+
     public static String reportMom() {
         if (!ON) return "mom: off";
         double mx = 0.0, s2 = 0.0, sum = 0.0;
@@ -179,6 +187,17 @@ public final class CellBudget {
         return r;
     }
 
+    /**
+     * ★ 2026-12-10（S-a）：取盐度某一项的逐格增量（**未加权**）。
+     *
+     * <p>调用方必须自己乘 dz·area 才是「盐量」；{@link #reportS()} 只是未加权求和，
+     * 不能用来判守恒（实测：守恒的格式其未加权和也不为零）。
+     */
+    public static double[] termSumS(int term) {
+        double[] out = new double[accS[term].length];
+        System.arraycopy(accS[term], 0, out, 0, out.length);
+        return out;
+    }
     /** 盐度分项全球和（时间推进类变量的账本）。 */
     public static String reportS() {
         StringBuilder sb = new StringBuilder();

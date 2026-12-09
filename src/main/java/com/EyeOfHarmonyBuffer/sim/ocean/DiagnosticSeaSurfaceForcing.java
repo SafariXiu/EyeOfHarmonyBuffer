@@ -296,6 +296,8 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
      * 用同一套通量算出后写入，保证"扣掉的量"与"测到的量"是同一个积分。
      */
     public static boolean FW_ZERO_MEAN = false;
+    /** ★ 2026-12-10（S-b 诊断）：最近一次调用的 E 分解量（qs, qa, chv, Ts）。 */
+    public static double LAST_QS = 0.0, LAST_QA = 0.0, LAST_CHV = 0.0, LAST_TS = 0.0;
     /** ★ 2026-11-27（Q2）：最近一次 freshwaterFluxKgM2S 调用的三项分解。 */
     public static double LAST_P_MMDAY = 0.0, LAST_E_MMDAY = 0.0, LAST_RUNOFF_KGM2S = 0.0;
     /** 全球面积加权平均 P−E（kg/m2/s），由调用方写入；仅当 {@link #FW_ZERO_MEAN} 为真时生效。 */
@@ -313,6 +315,10 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         LAST_P_MMDAY = pMmDay;
         LAST_E_MMDAY = eMmDay;
         LAST_RUNOFF_KGM2S = runoff;
+        LAST_QS = com.EyeOfHarmonyBuffer.sim.atmos.PrecipField.qSat(sstK);
+        LAST_QA = qa;
+        LAST_CHV = chv;
+        LAST_TS = sstK;
         return FW_ZERO_MEAN ? fw - FW_MEAN_KGM2S : fw;
     }
 }

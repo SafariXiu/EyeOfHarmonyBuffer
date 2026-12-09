@@ -51,6 +51,58 @@ public final class AdvectionDiffusionSolver {
     static double kvAt(OceanGrid g, OceanState st, int i, int j, int k) {
         return g.zCenter[k] < st.mixedLayerDepth[j * g.nx + i] ? KV : KV_DEEP;
     }
+
+    /**
+     * ★ 2026-12-10（S-a，盐守恒）：**通量形式**的垂向扩散散度。
+     *
+     * <p>旧写法 {@code kv(i,j,k) * (sup + sdn - 2s) / dz^2} 是「格心系数 × 拉普拉斯」；
+     * 当 {@code kv} 随 (i,j) 变化时（它经 MLD 变化），它**不守恒**：实测一次年映射
+     * 在 2-D 系统上凭空造盐 +8.9（CellBudget 的 S_DIFF 通道）。
+     *
+     * <p>通量形式把面扩散率取两侧格心的算术平均，面通量只算一次、两侧格点共用
+     * ⟹ 逐层望远镜求和，海底/海面零通量，总盐严格守恒，与 kv 如何随 (i,j) 变化无关。
+     *
+     * <p>水平方向不必改：{@code khAt(g,k)} 只随层变化，格心拉普拉斯在同层内本就守恒。
+     */
+    /**
+     * ★ 2026-12-10（S-a，续）：**通量形式**的水平扩散散度（含 cos-lat 面积权）。
+     *
+     * <p>旧写法 {@code kh*[(se+sw-2s)/dx^2 + (sn+ss-2s)/dy^2]} 漏了经向面的 cos 因子：
+     * 面积权是 {@code cosLat(j)}，格心拉普拉斯按 {\cos} 加权求和不为零 ⟹ 一次年映射残余
+     * S_DIFF=+1.07（把垂向改成通量形式后剩下的那一块）。
+     *
+     * <p>经向面用两侧 cosLat 的算术平均，与 {@code divFlux} 的 cn/cs 口径一致。
+     */
+    public static double horizontalDiffusionLapFlux(OceanGrid g, OceanState st, int i, int j, int k, double s) {
+        double dx = g.dx, dy = g.dy;
+        double kh = khAt(g, k);
+        double cj = Math.max(1.0e-6, g.cosLat(j));
+        double cn = 0.5 * (g.cosLat(j) + g.cosLat(Math.min(g.ny - 1, j + 1)));
+        double cs = 0.5 * (g.cosLat(j) + g.cosLat(Math.max(0, j - 1)));
+        double sw = g.isWet(g.westOf(i), j, k) ? st.s[st.idx(g.westOf(i), j, k)] : s;
+        double se = g.isWet(g.eastOf(i), j, k) ? st.s[st.idx(g.eastOf(i), j, k)] : s;
+        double ss = (j > 0 && g.isWet(i, j - 1, k)) ? st.s[st.idx(i, j - 1, k)] : s;
+        double sn = (j + 1 < g.ny && g.isWet(i, j + 1, k)) ? st.s[st.idx(i, j + 1, k)] : s;
+        return kh * ((se - 2.0 * s + sw) / (dx * dx)
+                + (cn * (sn - s) - cs * (s - ss)) / (dy * dy * cj));
+    }
+    public static double verticalDiffusionLapFlux(OceanGrid g, OceanState st, int i, int j, int k, double s) {
+        int wl = g.wetLayers[g.idx(i, j)];
+        double sup = (k > 0) ? st.s[st.idx(i, j, k - 1)] : s;
+        double sdn = (k + 1 < wl) ? st.s[st.idx(i, j, k + 1)] : s;
+        double kvC = kvAt(g, st, i, j, k);
+        double fT = 0.0;
+        if (k > 0) {
+            double dzF = 0.5 * (g.dz[k - 1] + g.dz[k]);
+            fT = 0.5 * (kvC + kvAt(g, st, i, j, k - 1)) * (sup - s) / dzF;
+        }
+        double fB = 0.0;
+        if (k + 1 < wl) {
+            double dzF = 0.5 * (g.dz[k] + g.dz[k + 1]);
+            fB = 0.5 * (kvC + kvAt(g, st, i, j, k + 1)) * (s - sdn) / dzF;
+        }
+        return (fT - fB) / g.dz[k];
+    }
     public static final double SW_R = 0.58, SW_Z1 = 0.35, SW_Z2 = 23.0;
     public static double qswLayer(double qsw0, double[] dz, int k) {
         double zt = 0.0;
@@ -1070,6 +1122,15 @@ public final class AdvectionDiffusionSolver {
     public static boolean ML_FREEZE = false;
 
     /**
+     * ★ 2026-12-09（诊断臂，默认 0 = 关）：给混合层深度设上限（米），0 表示不设。
+     *
+     * <p>用途（P1-7b）：判定「平衡态上层 2 km 无层结」是 (a) h 深 ⟹ ML 混合抹平 ⟹ h 更深 的正反馈，
+     * 还是 (b) 外部强迫太弱。把 hNew 钳在 e.g. 200 m 跑几年：若层结重建 ⟹ (a)；若仍弱 ⟹ (b)。
+     * <p>**不是**物理常数、**不是**可调参数：只在探针里用，绝不进生产配置。
+     */
+    public static double ML_H_CAP_M = 0.0;
+
+    /**
      * ★ 2026-11-03（stage 3 步序）：盐度求解后重钳【表层】T 到最终的 Tf(S)。
      * 默认关；A/B 用 NSURF=1。修的是"ML/冰步用旧 sbar 的 Tf、盐度后又变"的步序缺口。
      */
@@ -1566,27 +1627,8 @@ public final class AdvectionDiffusionSolver {
                         //
                         //   插值后的 hLimit 是剖面变量的**连续函数**，不引入任何新常数
                         //   （只是在已有阈值 MLD_JUMP_KGM3 上做线性定位）。
-                        hLimit = 1.0;
-                        // ★ 2026-12-08 修复：原实现 hAcc 从 0 起、第一次自加的是 dz[1]，
-                        //   漏掉表层 dz[0] ⟹ hLimit 系统性少算一层，再被 Math.max(dz[0], …) 拉回 dz[0]，
-                        //   实测 97% 的列 MLD 恰好等于 dz[0]（MLD 退化成常数）。
-                        //   正确做法：从表层开始累加（hAcc = dz[0]）。
-                        double hAcc = g.dz[0], rPrev = rho0;
-                        for (int k = 1; k < g.nz; k++) {
-                            int qk = st.idx(i, j, k);
-                            double rk = 1027.8 * (1.0 - Thermohaline.ALPHA * (st.t[qk] - 285.0)
-                                    + Thermohaline.BETA * (st.s[qk] - 35.0));
-                            double d0 = rPrev - rho0, d1 = rk - rho0;
-                            if (d1 > MLD_JUMP_KGM3) {
-                                double frac = (d1 > d0) ? (MLD_JUMP_KGM3 - d0) / (d1 - d0) : 0.0;
-                                frac = Math.min(1.0, Math.max(0.0, frac));
-                                hLimit = Math.max(1.0, hAcc + frac * g.dz[k]);
-                                break;
-                            }
-                            hAcc += g.dz[k];
-                            hLimit = Math.max(1.0, hAcc);
-                            rPrev = rk;
-                        }
+                        // ★ 2026-12-09（P1-4 #3）：改用唯一实现 jumpDepthM（先判后加 + 层内插值）。
+                        hLimit = Math.max(1.0, jumpDepthM(g, st, i, j, rho0, g.wetLayers[g.idx(i, j)]));
                     }
                     double qsw0h = f.shortwaveWm2((int) Math.round(g.xOf(i)), (int) Math.round(g.zOf(j)), theta, ts);
                     double qeff = q - qsw0h + qswLayer(qsw0h, g.dz, 0);
@@ -1595,16 +1637,26 @@ public final class AdvectionDiffusionSolver {
                     //   K = (2.5u*^3 - 0.5Bh) / (g α ΔT)。
                     //   K>0 卷吸（受层结因子 1-h/hLimit 限制）；K<0 去卷吸（不受该因子限制）。
                     //   不再有"B<0 ⟹ h=hLimit"的瞬时整柱对流。
+                    // ★ 2026-12-09（P1-4 #1）：**db ≤ 0 不是「不卷吸」，而是「卷吸不受能量限制」**。
+                    //   混合层底没有稳定层结 ⟹ 搅动这层水不需要克服浮力，混合层只能被
+                    //   「第一条稳定界面」限制（= hLimit）。旧写法 K=0 让 h 冻结在 dz0，
+                    //   而同一列的 T/S 早已被对流抹平到几百米 ⟹ h 与剖面解耦（实测 62% 贴底、
+                    //   其中 74% 的列 Δρ=−0.19、判据深度 ~880 m）。
+                    //   注意与 2026-11-02 否决的写法不同：那条是「B<0（表面失热）⇒ h=hLimit」，
+                    //   会整柱瞬时对流；这里只在**基底层结已消失**时放开 hLimit，仍受密度判据约束。
                     double K;
+                    double hEnt;
                     if (db <= 1.0e-9) {
-                        K = 0.0;   // 无层结/不稳定：不做卷吸（对流由独立判据处理）
+                        K = 0.0;
+                        hEnt = Math.max(h, hLimit);
                     } else {
                         K = (2.5 * ustar * ustar * ustar - 0.5 * B * h) / db;
+                        if (K > 0.0) K *= Math.max(0.0, 1.0 - h / hLimit);
+                        double h2 = h * h + 2.0 * K * dt;
+                        hEnt = Math.sqrt(Math.max(g.dz[0] * g.dz[0], h2));
                     }
-                    if (K > 0.0) K *= Math.max(0.0, 1.0 - h / hLimit);
-                    double h2 = h * h + 2.0 * K * dt;
-                    double hEnt = Math.sqrt(Math.max(g.dz[0] * g.dz[0], h2));
                     double hNew = Math.max(g.dz[0], Math.min(hEnt, hLimit));
+                    if (ML_H_CAP_M > 0.0 && hNew > ML_H_CAP_M) hNew = ML_H_CAP_M;   // 诊断臂（默认关）
                     // 阶段 3：混合层深度不能超过该列洋底深度（浅海/陆架）
                     double colDepth = g.columnDepthM(i, j);
                     if (hNew > colDepth) hNew = colDepth;
@@ -2654,12 +2706,50 @@ public final class AdvectionDiffusionSolver {
                         st.s[q] = bS[t2];
                     }
                 }
+                // ★ 2026-12-09（P1-4 #2）：对流**把 T/S 混到多深，h 就必须跟到多深**。
+                //   原实现只改 T/S、不回写 h ⟹ 剖面被抹平到几百米而 h 仍是 dz0；
+                //   下一季 db = g·(α(ts−tb) − β(ss−sb)) ≈ 0 ⟹ 走 K=0 分支 ⟹ h 永远卡在 dz0
+                //   （实测 62% 的列贴底，其中 74% 的列 Δρ = −0.19、按判据该混到 ~880 m）。
+                //   顶层块 bN[0] 的底深就是这次对流实际混合的深度；只增不减（卷吸进来的深度不能因对流丢失）。
+                if (!ML_FREEZE) {
+                    double dmix = 0.0;
+                    for (int k2 = 0; k2 < bN[0]; k2++) dmix += g.dz[k2];
+                    dmix = Math.min(dmix, g.columnDepthM(i, j));
+                    int js = j * nx + i;
+                    if (dmix > st.mixedLayerDepth[js]) {
+                        st.mixedLayerDepth[js] = Math.max(g.dz[0], dmix);
+                    }
+                }
             }
         }
         LAST_CONV_CELLS = cells;
         LAST_CONV_DT = sumdT;
         TOTAL_CONV_CELLS += cells;
         CONV_CALLS++;
+    }
+
+    /**
+     * ★ 2026-12-09（P1-4 #3）：密度判据的**混合层底深度**，唯一实现。
+     * <p>从表层起找第一条 Δρ > {@link #MLD_JUMP_KGM3} 的界面，在层内线性插值定位；找不到就给整柱深度。
+     * <p>WHY: 之前有两份口径——`hLimit`（先判后加 + 插值，正确）与 `diagnoseMixedLayer`（先加后判，多算一层，
+     * 对 wl≥2 的列最小只能报 dz0+dz1）。同一份物理两套口径 = A0-⑥-5 违规，且报告值比物理真值系统性偏深一层。
+     */
+    static double jumpDepthM(OceanGrid g, OceanState st, int i, int j, double rho0, int wl) {
+        double hAcc = g.dz[0], rPrev = rho0;
+        for (int k = 1; k < wl; k++) {
+            int qk = st.idx(i, j, k);
+            double rk = 1027.8 * (1.0 - Thermohaline.ALPHA * (st.t[qk] - 285.0)
+                    + Thermohaline.BETA * (st.s[qk] - 35.0));
+            double d0 = rPrev - rho0, d1 = rk - rho0;
+            if (d1 > MLD_JUMP_KGM3) {
+                double frac = (d1 > d0) ? (MLD_JUMP_KGM3 - d0) / (d1 - d0) : 0.0;
+                frac = Math.min(1.0, Math.max(0.0, frac));
+                return Math.min(hAcc + frac * g.dz[k], g.columnDepthM(i, j));
+            }
+            hAcc += g.dz[k];
+            rPrev = rk;
+        }
+        return Math.min(hAcc, g.columnDepthM(i, j));
     }
 
     /**
@@ -2682,15 +2772,9 @@ public final class AdvectionDiffusionSolver {
                 //   于是 h = dz[1]（**漏掉表层 dz[0]**），再被 Math.max(dz[0], h) 拉回 dz[0] ⟹
                 //   实测 97% 的列 MLD 恰好等于 dz[0]（MLD 退化成一个常数）。
                 //   正确做法：从表层开始累加，h = dz[0] + … + dz[k]。
-                double hAcc = g.dz[0], h = g.dz[0];
-                for (int k = 1; k < wl; k++) {
-                    int qk = st.idx(i, j, k);
-                    double rk = 1027.8 * (1.0 - Thermohaline.ALPHA * (st.t[qk] - 285.0)
-                            + Thermohaline.BETA * (st.s[qk] - 35.0));
-                    hAcc += g.dz[k];
-                    h = hAcc;
-                    if (rk - r0 > MLD_JUMP_KGM3) break;
-                }
+                // ★ 2026-12-09（P1-4 #3）：与 hLimit 共用 jumpDepthM（原实现先加层再判，
+                //   报的是跳变层的**底**，对 wl≥2 的列最小只能报 dz0+dz1）。
+                double h = jumpDepthM(g, st, i, j, r0, wl);
                 if (!ML_FREEZE) st.mixedLayerDepth[j * nx + i] = Math.min(Math.max(g.dz[0], h), g.columnDepthM(i, j));
             }
     }
