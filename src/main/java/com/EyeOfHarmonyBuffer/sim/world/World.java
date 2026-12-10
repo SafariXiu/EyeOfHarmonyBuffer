@@ -23,7 +23,12 @@ public final class World {
     private World() {}
 
     /** 世界定义版本。改任何会改变解的定义 ⟹ 必须 +1，并与SOLVER_VERSION一起看。 */
-    public static final int VERSION = 1;
+    /**
+     * ★ 2026-12-10（W-1）：**v2** —— 大气柱水汽 W 变成预报量（`AtmosWater`），
+     * 降水/蒸发由 W 驱动。这改变了同一个 x 给出的世界 ⟹ 版本必须变，否则缓存会静默命中旧解。
+     * v1 = W 为诊断量（历史）。
+     */
+    public static final int VERSION = 2;
 
     /** 极点边界条件：v1 §3 裁决的 C 方案（通道宽度 cos²λ，极线归零）。 */
     public static final String POLE_BC = "C:cos2";

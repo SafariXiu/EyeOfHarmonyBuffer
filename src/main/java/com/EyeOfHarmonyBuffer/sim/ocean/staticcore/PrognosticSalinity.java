@@ -21,6 +21,10 @@ public final class PrognosticSalinity {
      * 通量形式是同一连续算子的正确离散，不含任何新参数。false 分支仅供 A/B。
      */
     public static boolean SALT_DIFF_FLUX_FORM = true;
+    /** ★ 2026-12-10（P19 对账）：默认关；同时记「实际 fw」与「记进 S_SURF 的 src·dz」。 */
+    public static boolean TRACE_S = false;
+    public static double TRACE_FW_DT = 0, TRACE_SRC_DZ = 0;
+    public static long TRACE_N = 0;
 
     public static double LAST_TOTAL0 = 0.0, LAST_TOTAL1 = 0.0;
     /**
@@ -50,6 +54,8 @@ public final class PrognosticSalinity {
      * 包内可见 + 公开 getter：它不是开关，不该出现在 A7 的总表里。
      */
     static double ICE_SALT_SUM = 0.0;
+    /** ★ 2026-12-10（P4 归因）：冰盐通量的**面积加权**累计 [kg 盐]，用于预测全球盐变化。 */
+    public static double ICE_SALT_MASS = 0.0;
     /** 逐列累计（kg/m²），布局 js = j*nx+i；供探针按纬度带统计。 */
     static double[] ICE_SALT_COL = new double[0];
 
@@ -102,11 +108,19 @@ public final class PrognosticSalinity {
                 int js = j * nx + i;
                 if (ICE_SALT_COL.length != nx * ny) ICE_SALT_COL = new double[nx * ny];
                 ICE_SALT_SUM += st.iceSaltFlux[js] * seasonSeconds;
+                ICE_SALT_MASS += st.iceSaltFlux[js] * g.cellAreaM2(j) * seasonSeconds;
                 ICE_SALT_COL[js] += st.iceSaltFlux[js] * seasonSeconds;
                 fw[js] = fw[js] - fwMean + st.iceSaltFlux[js];
                 st.iceSaltFlux[js] = 0.0;
             }
         LAST_TOTAL0 = total(g, st);
+        // ★★ 2026-12-10（P4）：表面盐通量改用**参考盐度 S_REF**，使它对全球盐总量中性。
+        // 旧写法 src = -s*fw/(rho*h) 用**局地** s => 全球积分 = -sum(s*fw)/rho0 != 0（只要 s 有空间结构），
+        // 表面淡水项就会**凭空造盐/毁盐** —— 这正是 P4「虚拟盐通量」的真问题，
+        // 也是 W-1 把 P 场改对后盐漂被放大 4.7 倍的机制（问题链 §9.64）。
+        // 换成 S_REF 后：全球积分 = -S_REF*sum(fw)/rho0 = 0（W-1 已保证 ∮(P-E)=0）⟹ 构造性守恒。
+        // S_REF 由本世界**初始盐总量/湿体积**给出（零新常数，不是拍的 35 psu）。
+        S_REF = (volumeWet(g) > 0.0) ? LAST_TOTAL0 / volumeWet(g) : 35.0;
         LAST_D_ADV = 0.0; LAST_D_DIFF = 0.0; LAST_D_SURF = 0.0; LAST_D_CLIP = 0.0; LAST_D_REDI = 0.0;
         LAST_CLIP_LO = 0; LAST_CLIP_HI = 0;
         double[] adv = new double[n3];
@@ -181,6 +195,10 @@ public final class PrognosticSalinity {
                         } else if (g.zCenter[k] < hMl) {
                             src = -s * fw[js] / (AdvectionDiffusionSolver.RHO0 * hMl);
                         }
+                        if (TRACE_S) {
+                            TRACE_SRC_DZ += src * dt * dz;
+                            if (k == 0) { TRACE_FW_DT += fw[js] * dt; TRACE_N++; }
+                        }
                         double vRaw = s + dt * (-adv[q] + lapH + lapZ + src + redi[q]);
                         // ★ 2026-11-27（P1 盐收支取证）：**加面积权重**，否则三项与 total() 不可比。
                         // ★ 2026-12-08（T1T2 对照 P3）：累加器只数湿层。
@@ -222,6 +240,31 @@ public final class PrognosticSalinity {
         }
         LAST_TOTAL1 = total(g, st);
         return LAST_TOTAL1 - LAST_TOTAL0;
+    }
+
+    /**
+     * ★ 2026-12-10（P4，**已回退、仅作诊断**）：本世界初始盐总量/湿体积（≈35 psu）。
+     *
+     * <p>P4 曾把表面盐通量由 `−s·fw` 改为 `−S_REF·fw`（让全球积分构造性中性）。
+     * **实测不支持**：两门 3-D 耦合探针的 `maxDS` 都变大（35.7 vs 28.9、21.2 vs 11.8；非受控 A/B）。
+     * 机理：局地 `s` 提供**自阻尼**（淡水多处盐降更多），换成常数后该负反馈消失。
+     * ⟹ **物理路径恢复为局地 `s`**；`S_REF` 只留给探针做「预测 vs 实测」对账。
+     * 证据：`工作目录/中期/W-1-实施设计-2026-12-10.md` §9.72。
+     */
+    public static double S_REF = 35.0;
+
+    /** 湿格总体积（m³，含面积权重）。P4 的参考盐度用它做分母。 */
+    private static double volumeWet(OceanGrid g) {
+        double sum = 0.0;
+        for (int j = 1; j < g.ny - 1; j++) {
+            double ar = g.cellAreaM2(j);
+            for (int i = 0; i < g.nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int wl = Math.min(g.nz, g.wetLayers[g.idx(i, j)]);
+                for (int k = 0; k < wl; k++) sum += g.dz[k] * ar;
+            }
+        }
+        return sum;
     }
 
     private static double total(OceanGrid g, OceanState st) {
@@ -277,6 +320,7 @@ public final class PrognosticSalinity {
                 int js = j * nx + i;
                 if (ICE_SALT_COL.length != nx * ny) ICE_SALT_COL = new double[nx * ny];
                 ICE_SALT_SUM += st.iceSaltFlux[js] * seasonSeconds;
+                ICE_SALT_MASS += st.iceSaltFlux[js] * g.cellAreaM2(j) * seasonSeconds;
                 ICE_SALT_COL[js] += st.iceSaltFlux[js] * seasonSeconds;
                 fw[js] = fw[js] - fwMean + st.iceSaltFlux[js];
                 st.iceSaltFlux[js] = 0.0;

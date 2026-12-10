@@ -497,6 +497,11 @@ public final class AdvectionDiffusionSolver {
     public static double LAST_ICE_TRANSPORT_REL_ERR_MAX = 0.0;
     public static double LAST_ICE_WIND_DRIFT_MAX = 0.0;
 
+    /** ★ 2026-12-10（P19 雪/冰核对）：默认关，仅探针打开；关时零副作用。 */
+    public static boolean FW_TRACE = false;
+    public static double FW_TRACE_RAW = 0, FW_TRACE_SNOW = 0, FW_TRACE_MELT = 0;
+    public static long FW_TRACE_N = 0;
+
     /**
      * 有效淡水通量 kg/(m2 s)：P-E+runoff；SNOW_ON 时扣除落在冰上的雪、加上雪融水。
      * 雪融通量消费后清零（与 iceSaltFlux 同一模式）。
@@ -504,20 +509,32 @@ public final class AdvectionDiffusionSolver {
     public static double effectiveFreshwaterKgM2S(SeaSurfaceForcing f, OceanState st,
                                                   int i, int j, double theta) {
         int js = j * st.grid.nx + i;
-        double v = f.freshwaterFluxKgM2S((int) Math.round(st.grid.xOf(i)),
-                (int) Math.round(st.grid.zOf(j)), theta, st.t[st.idx(i, j, 0)]);
+        double v;
+        if (AtmosWater.hasFlux()) {
+            // ★ 2026-12-10（W-1）：P−E 由预报的 W 给出（AtmosWater 每季推进一次），
+            //   不再每格重算旧参数化 —— 这是「一处实现」的那一处。
+            v = AtmosWater.flux(i, j, st.grid.nx);
+        } else {
+            v = f.freshwaterFluxKgM2S((int) Math.round(st.grid.xOf(i)),
+                    (int) Math.round(st.grid.zOf(j)), theta, st.t[st.idx(i, j, 0)]);
+        }
         if (Double.isNaN(v)) v = 0.0;
+        double vRawTrace = v;
+        double vSnowTrace = 0.0;
         if (SNOW_ON) {
             if (st.iceFraction[js] > 1.0e-6) {
                 double pSnow = f.snowfallMperS((int) Math.round(st.grid.xOf(i)),
                         (int) Math.round(st.grid.zOf(j)), theta);
                 if (pSnow > 0.0 && Double.isFinite(pSnow)) {
                     v -= pSnow * OceanConstants.RHO_FRESH;
+                vSnowTrace -= pSnow * OceanConstants.RHO_FRESH;
                 }
             }
             v += st.snowMeltFlux[js];
+            if (FW_TRACE) { FW_TRACE_MELT += st.snowMeltFlux[js]; }
             st.snowMeltFlux[js] = 0.0;
         }
+        if (FW_TRACE) { FW_TRACE_RAW += vRawTrace; FW_TRACE_SNOW += vSnowTrace; FW_TRACE_N++; }
         return v;
     }
 

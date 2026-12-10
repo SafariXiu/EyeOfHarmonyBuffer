@@ -33,7 +33,7 @@ public final class StaticOceanSolver {
      * </ul>
      * 两者都改变解 ⟹ 必须让所有 v9 缓存失效。</p>
      */
-    public static final int SOLVER_VERSION = 14;  // v11: GM 接线；v12: GM 斜通量；v13: P1-4（MLD 判据唯一化 + 对流回写 h）；v14: S-a（盐垂向扩散改通量形式）
+    public static final int SOLVER_VERSION = 16;  // v11: GM 接线；v12: GM 斜通量；v13: P1-4（MLD 判据唯一化 + 对流回写 h）；v14: S-a（盐垂向扩散改通量形式）；v15: MFC 守恒形式（EDDY_MASK_OUTSIDE=false）；v16 (2026-12-10, W-1): 大气柱水汽 W 进状态，P/E 由 W 驱动
 
     /**
      * 季节采样数：4 = 季（默认）；12 = 月。
@@ -218,6 +218,7 @@ public final class StaticOceanSolver {
         System.arraycopy(src.iceFraction, 0, dst.iceFraction, 0, n2);
         System.arraycopy(src.snowThickness, 0, dst.snowThickness, 0, n2);
         System.arraycopy(src.mixedLayerDepth, 0, dst.mixedLayerDepth, 0, n2);
+        System.arraycopy(src.wAtm, 0, dst.wAtm, 0, n2);   // ★ 2026-12-10（W-1）：W 是预报量，必须随状态走
         System.arraycopy(src.eta, 0, dst.eta, 0, n2);
         int np = Math.min(src.psi.length, dst.psi.length);
         System.arraycopy(src.psi, 0, dst.psi, 0, np);
@@ -926,6 +927,9 @@ public final class StaticOceanSolver {
             java.util.Arrays.fill(iceAreaSum, 0.0);
             for (int si = 0; si < nseas; si++) {
                 double th = (nseas == 1) ? theta : (2.0 * Math.PI * si / nseas);
+                // ★★ 2026-12-10（W-1）：把预报的柱水汽 W 推进一季 —— 必须在任何淡水通量被用之前，
+                //   因为 P/E 都由这次推进给出（`AtmosWater` 是唯一实现）。
+                AtmosWater.advance(grid, st, periodic, th, AdvectionDiffusionSolver.SEASON_SECONDS);
                 seasonResBegin(grid, st, si, nseas);   // A3 诊断臂（默认关）
                 baro = BarotropicSolver.update(grid, st, periodic, th, parent);
                 if (DEBUG_FINITE) { String b = firstNonFinite(grid, st); if (b != null) System.out.println("NONFINITE_STAGE baro yr=" + yr + " si=" + si + " " + b); }

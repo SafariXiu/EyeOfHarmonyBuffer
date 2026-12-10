@@ -198,7 +198,12 @@ public final class CellBudget {
         System.arraycopy(accS[term], 0, out, 0, out.length);
         return out;
     }
-    /** 盐度分项全球和（时间推进类变量的账本）。 */
+    /**
+     * 盐度分项全球和（**未加权**）。
+     *
+     * <p>⚠ **不能判守恒**：守恒格式的未加权和同样不为零（实测：通量式垂向扩散未加权
+     * S_DIFF=1.07，加权 1.7e-13）。判守恒用 {@link #reportS(OceanGrid, OceanState)}。
+     */
     public static String reportS() {
         StringBuilder sb = new StringBuilder();
         for (int k = 0; k < NS; k++) {
@@ -209,6 +214,28 @@ public final class CellBudget {
         return sb.toString();
     }
 
+    /**
+     * ★ 2026-12-10（P17）：盐度分项全球和，**按 dz·cellArea 加权**（单位 psu·m³）。
+     *
+     * <p>判守恒只能用这个：逐层望远镜求和 + 面积权之后，守恒格式应为 0（舍入级）。
+     */
+    public static String reportS(OceanGrid g, OceanState st) {
+        StringBuilder sb = new StringBuilder();
+        for (int term = 0; term < NS; term++) {
+            double sum = 0.0;
+            for (int j = 1; j < g.ny - 1; j++) {
+                double ar = g.cellAreaM2(j);
+                for (int i = 0; i < g.nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int wl = g.wetLayers[g.idx(i, j)];
+                    for (int k = 0; k < wl; k++)
+                        sum += accS[term][st.idx(i, j, k)] * g.dz[k] * ar;
+                }
+            }
+            sb.append(String.format(java.util.Locale.ROOT, "%-10s %14.6e%n", SNAME[term], sum));
+        }
+        return sb.toString();
+    }
     public static String report(double[][] res) {
         StringBuilder sb = new StringBuilder();
         sb.append(String.format(java.util.Locale.ROOT, "%-10s %14s%n", "term", "sum"));

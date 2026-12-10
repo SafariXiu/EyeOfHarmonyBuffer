@@ -25,6 +25,7 @@ public final class AnnualMap {
     public static double[] pack(OceanState st) {
         ArrayList<double[]> parts = new ArrayList<>();
         parts.add(st.t); parts.add(st.s);
+        parts.add(st.wAtm);   // W-1: 柱水汽必须随 pack/unpack 往返，否则年映射会把它丢掉
         parts.add(st.u); parts.add(st.v); parts.add(st.w);
         parts.add(st.uBaroclinic); parts.add(st.vBaroclinic);
         parts.add(st.uF); parts.add(st.vF); parts.add(st.wF);
@@ -68,6 +69,7 @@ public final class AnnualMap {
     private static java.util.ArrayList<double[]> prognosticParts(OceanState st) {
         java.util.ArrayList<double[]> parts = new java.util.ArrayList<>();
         parts.add(st.t); parts.add(st.s);
+        parts.add(st.wAtm);   // W-1: 大气柱水汽（每纬一列）
         // ★ 2026-12-07（状态向量收紧）：`surfaceLayer` **移出** x。
         //   证据：一年推进后它逐位不变（residualReport 里 max|F| = 0.000000e+00），
         //   且 FreeSurfaceSalinitySolver 每季在 ≤0 时把它重置为 dz0 ⟹ 不是预报量。
@@ -115,6 +117,7 @@ public final class AnnualMap {
     public static void unpack(double[] x, OceanState dst) {
         ArrayList<double[]> parts = new ArrayList<>();
         parts.add(dst.t); parts.add(dst.s);
+        parts.add(dst.wAtm);   // W-1: 与 pack 同序
         parts.add(dst.u); parts.add(dst.v); parts.add(dst.w);
         parts.add(dst.uBaroclinic); parts.add(dst.vBaroclinic);
         parts.add(dst.uF); parts.add(dst.vF); parts.add(dst.wF);

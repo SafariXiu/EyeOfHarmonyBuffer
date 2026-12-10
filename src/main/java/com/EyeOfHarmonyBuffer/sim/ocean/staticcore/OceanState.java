@@ -36,6 +36,16 @@ public final class OceanState {
      * 雪面厚度 h_s = vsnow / max(aice, eps)。
      */
     public final double[] snowThickness;
+    /**
+     * ★★ 2026-12-10（W-1，用户裁决 A）：**大气柱水汽 W 的预报态** [kg/m²]，每纬度一列。
+     *
+     * <p>为什么放在 OceanState：年映射 `M(x)` 的状态向量就是它（`AnnualMap.packPrognostic`），
+     * W 必须与 T/S 一起被 Newton 解，否则水收支只能事后补账。
+     *
+     * <p>初值 0 = **未初始化**；第一次季节步会被 `W ← min(W + (E+C)dt, Wc)` 自动拉到 `Wc`
+     * （因为 `(E+C)dt ≫ Wc`），所以不需要额外的初值常数。
+     */
+    public final double[] wAtm;
     /** 2026-11-22：CESM 融池面积（grid fraction，0..1）。 */
     public final double[] meltPondArea;
     /** 2026-11-22：CESM 融池深度 [m]。 */
@@ -103,6 +113,7 @@ public final class OceanState {
         meltPondDepth = new double[grid.nx * grid.ny];
         iceSurfaceTemp = new double[grid.nx * grid.ny];
         java.util.Arrays.fill(iceSurfaceTemp, Double.NaN);
+        wAtm = new double[grid.nx * grid.ny];   // W-1: prognostic column water [kg/m2], 0 = not initialised
         itd = new IceThicknessDistribution(grid);
         fsd = new FloeSizeDistribution(grid);
         iceU = new double[grid.nx * grid.ny];

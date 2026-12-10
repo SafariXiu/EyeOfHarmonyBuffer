@@ -2475,10 +2475,25 @@ public final class PrecipField {
     //     「旧的错振幅一直在补偿另一个错」是**同一个模式**。
     //   ⇒ 门翻掉**不是回退，是暴露**：模型南半球的风暴轴【夏季向极移得不够】
     //     （模型 0.3969 < 0.4428；观测 GPCP 是 0.9264 > 0.7164）。**这是下一个待做项，不是留错项的理由。**
-    public static boolean EDDY_MASK_OUTSIDE = true;
+    // ★★★★★★★ 2026-12-10（用户裁决 A，推翻 §606）**守恒优先 ⇒ 改为 false（门在导数内）**。
+    //
+    //   新证据（MFCZ 探针，本世界 Z 周期上严格积分）：
+    //     · masked（门在外）：纬度积分 = +305.9 / +592.3 mm/yr（θ=0/π），四季均值 ≈ +375 mm/yr；
+    //     · full  （门在内）：纬度积分 = −32.8 / −6.5 mm/yr —— 守恒到极点钳位/离散残差。
+    //   ⟹ 门在外时 ∮MFC dy = [gate·KX'] − ∮ gate'·KX' dy ≠ 0，**构造上每年凭空造 ≈375 mm/yr 水**，
+    //     与实测 `∮(P−E)=+678 mm/yr` 同量级（占 55%）。
+    //
+    //   §606 的理由（§269.5/§427.3：「gate 是掩码，不该参与通量结构」）在**单项物理**上成立，
+    //   但它与**守恒**不能同时满足；A0-② 要求稳态/守恒是硬约束 ⟹ 取 full 形式。
+    //   若 gate' 项的形状确实不好看，正确修法是**把 gate 改平滑**，而不是把它移出散度。
+    //
+    //   已知后果（§606 注释记录）：SH 夏季子带比值门 PASS→FAIL（0.5347→0.3969），
+    //   NH 逐位不变（|lat|≥44 处 gate≡1）；那被判定为「暴露」而非「回退」——
+    //   SH 风暴轴夏季向极移不够是下一个待做项。
+    public static boolean EDDY_MASK_OUTSIDE = false;
 
     /** 扩散率 K（**不含掩码**）。 */
-    static double kAt(double y, double theta) {
+    public static double kAt(double y, double theta) {
         double ld = deformRadius(y, theta);
         double sg = eadyGrowth(y, theta);
         return (EDDY_CLOSURE == 0) ? EDDY_MIX * sg * ld * ld
@@ -2699,6 +2714,11 @@ public final class PrecipField {
 
     /** {@code F(y) = gate*K*X'}，X 由 {@link #EDDY_VAR} 选。与 {@link #fluxAt} 同构。 */
     static double fluxAtVar(double y, double theta, double d) {
+        // ★ 2026-12-10（W-1 前置诊断）：极地通量**应当**为零（W(φ) 只依赖 |φ| ⟹ dW/dφ=0 在极点），
+        //   但实测 F(−90) = 3.38 kg/(m²·s)（W1DRAIN，θ=0）。根因不在本函数而在
+        //   {@link #modelShapeVarFull} 的**夹逼**（c 被钳到 ±(90−d) ⟹ MFC 在极冠内是常数），
+        //   所以修法要连极冠一起改（极点 BC + 极冠锥化），**单独在这里置零无效**（实测只动 0.9 mm/yr）。
+        //   详见 `工作目录/中期/W-1-实施设计-2026-12-10.md` §9.9。
         if (eddyScalar(y, theta) <= 0.0) return 0.0;
         return gateOf(y, theta) * kAt(y, theta) * eddyDXdy(y, theta, d);
     }
