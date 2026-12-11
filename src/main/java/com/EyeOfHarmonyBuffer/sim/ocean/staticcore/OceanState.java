@@ -70,6 +70,21 @@ public final class OceanState {
     public final double[] iceSaltFlux;
     /** 雪融水通量 kg/(m2 s)，由冰步写入、盐度步消费并清零（Stage B）。 */
     public final double[] snowMeltFlux;
+    /**
+     * ★ 2026-12-11（P21-b）：**走了"淡水通道"的冰-海水量通量** [kg 水/(m²s)]。
+     *
+     * <p>有的冰不是"融"回海洋的，而是被输运/净空直接倒进 {@link #snowMeltFlux}（淡水通道）：
+     * `transportIce` 在面积归零（aNew &lt; 1e-9）时把整格冰当成融水（源码注释自己写明
+     * 「实测这一行才是丢冰的主项」）。这条路上**水还了、4 psu 的盐没还** ⟹ 海洋单向少盐。
+     *
+     * <p>本字段把"水已从淡水通道还、盐还没还"的那部分水记下来，盐度步据此补
+     * {@code src += S_ICE·iceReturnWater/(ρ0·h)}。与 {@link #iceSaltFlux}（水+盐成对记账）
+     * 合起来才是完整的冰-海交换账。
+     *
+     * <p>**不进 `AnnualMap.pack`**：它在每个季节被盐度步消费并清零，年映射边界上恒为 0；
+     * 把它放进状态向量只会给 Jacobian 添一行常数（待裁决/438 D1 的冗余）。
+     */
+    public final double[] iceReturnWater;
     /** 正压流函数 psi (m^2/s)，用于 u=-dpsi/dy, v=dpsi/dx。 */
     public double[] psi;
     /**
@@ -123,6 +138,7 @@ public final class OceanState {
         sig12 = new double[grid.nx * grid.ny];
         iceSaltFlux = new double[grid.nx * grid.ny];
         snowMeltFlux = new double[grid.nx * grid.ny];
+        iceReturnWater = new double[grid.nx * grid.ny];
         for (int j = 0; j < grid.ny; j++) {
             for (int i = 0; i < grid.nx; i++) {
                 surfaceLayer[j * grid.nx + i] = grid.dz[0];
@@ -167,6 +183,26 @@ public final class OceanState {
         int q = j * grid.nx + i;
         double a = iceFraction[q];
         return a > 1.0e-6 ? iceThickness[q] / a : 0.0;
+    }
+
+    /**
+     * ★ 2026-12-11（P21 / 裁决 445）：**冰盐储量** [psu·kg/m²] = S_ICE_BULK × ρ_ice × 冰体积。
+     *
+     * <p>口径：bulk（CICE 默认 4 psu，出处见 {@link OceanConstants#S_ICE_BULK}）。盐是冰体积上的
+     * **示踪物**（CICE 科学手册 D1）⟹ 它随冰体积一起生成/输运/融化，不是每步现算的虚拟淡水通量。
+     *
+     * <p>**为什么是派生量而不是独立状态**：bulk 盐度是常数 ⟹ 冰盐与 {@link #iceThickness} 完全线性相关。
+     * 若把它再放进 {@code AnnualMap.packPrognostic}（年映射的状态向量 x），Jacobian 会出现两行严格
+     * 线性相关 ⟹ 结构性奇异（这正是 待裁决/438 D1 警告的那类冗余）。冰盐要成为**独立**状态的前提是
+     * 它有剖面（Vancoppenolle 型），那是后续的事；当前 bulk 口径下它由冰厚唯一决定。
+     *
+     * <p>⚠ 结冰时若源水比 4 psu 还淡，冰盐度取源水盐度（见
+     * {@code PrognosticSalinity.iceExchangeSalinity}）；本 accessor 用的是 bulk 上限，
+     * 在该极端格点上会**高估**冰盐。本世界表层盐 ≈34 psu，不触发。
+     */
+    public double iceSalt(int i, int j) {
+        int q = j * grid.nx + i;
+        return OceanConstants.S_ICE_BULK * OceanConstants.RHO_ICE * Math.max(0.0, iceThickness[q]);
     }
 
     /** 雪面厚度 h_s（m）：snowThickness 是格点雪体积。 */

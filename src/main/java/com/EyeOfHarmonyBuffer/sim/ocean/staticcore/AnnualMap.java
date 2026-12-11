@@ -216,6 +216,9 @@ public final class AnnualMap {
             // 生产路径（Fixture.compute）一直在 solve 前调 clearCache；AnnualMap 漏了这一步，
             // 于是第二次调用 M 会复用第一次留下的气候 memo ⟹ 同一 x 给出不同结果（实测 ~1e-8 相对）。
             com.EyeOfHarmonyBuffer.sim.runtime.SimClimate.clearCache();
+            // ★ 2026-12-11（P23）：forcing 侧的 memo（含 1-D 边界层状态）也必须在**每次映射前**清，
+            //   否则 M(x) 会依赖上一次调用（A6「缓存键漏了输入」；MAPPURE 实测 differing 583455/995330）。
+            if (f != null) f.clearMemo();
             // 生产路径（Fixture.compute）在建网格前还做了这三件事；AnnualMap 一直没做。
             com.EyeOfHarmonyBuffer.sim.atmos.Atmosphere.setZonalLandSeed(worldSeed);
             com.EyeOfHarmonyBuffer.sim.atmos.Atmosphere.OCEAN_BASE_PROVIDER = null;

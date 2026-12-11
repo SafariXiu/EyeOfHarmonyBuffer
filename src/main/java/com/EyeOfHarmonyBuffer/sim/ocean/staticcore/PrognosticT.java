@@ -11,6 +11,9 @@ import com.EyeOfHarmonyBuffer.sim.ocean.FreezingPoint;
  * 面通量用已验证的 divFlux（Σ=0）；30×1 天显式步。
  */
 public final class PrognosticT {
+    /** F-3 临时仪器（-Df3.trace）：打印前 5 个把表层 T 算成 NaN 的格点及其分项。 */
+    private static final boolean F3_TRACE = Boolean.getBoolean("f3.trace");
+    private static int F3_N = 0;
     public static double LAST_MAX_DT = 0.0;
     /** 本次实际用的子步数（CFL 自适应）。 */
     public static int LAST_STEPS = 0;
@@ -83,9 +86,12 @@ public final class PrognosticT {
         // 2026-11-11: LOCAL_V_ON produces a genuinely 3D flow whose vertical velocity can violate
         // the explicit CFL at the default substep count (measured 1.577 > 1). Adapt whenever the
         // LOCAL velocity is on; the default path stays bit-identical.
-        int steps = (R3Momentum.ON || BaroclinicFlow.LOCAL_V_ON)
-                ? AdvectionDiffusionSolver.cflSteps(g, st, seasonSeconds, substeps)
-                : Math.max(1, substeps);
+        // ★★ 2026-12-11（F-3，数值稳定性）：CFL 自适应子步**无条件生效**。
+        //   旧写法只在 R3 动量打开时才算 CFL，而 R3 生产上默认关 ⟹ 显式平流固定 30 子步，
+        //   一旦 |u|/dx+|v|/dy+|w|/dz 超过 CFL_MAX/dt 就指数放大。实测（NANTRACE，赤道 j≈5-7）：
+        //   T 在几万秒内从 ~300 K 涨到 1e297 ⟹ lapH=Infinity ⟹ 整行 NaN ⟹ 投影把 uF 放大到 2e6 m/s。
+        //   这是 CFL 违反，不是参数问题：dt 必须由 max(|uF|/dx+|vF|/dy+|wF|/dz) 决定。
+        int steps = AdvectionDiffusionSolver.cflSteps(g, st, seasonSeconds, substeps);
         LAST_STEPS = steps;
         double dt = seasonSeconds / steps;
         // ★ 2026-11-11（深层收支仪器）：记下本次的显式 CFL 数；>1 表示格式本身不稳定。
@@ -152,8 +158,14 @@ public final class PrognosticT {
                                 double dzm = 0.5 * (g.dz[0] + g.dz[1]);
                                 lapZ0 = km * (t1 - t0) / (dzm * g.dz[0]);
                             }
-                            tn[q] = t0 + dt * (-adv[q] + lapH0 + lapZ0
-                                    + (src == null ? 0.0 : src[q]) + redi[q]);
+                            double srcK = (src == null ? 0.0 : src[q]);
+                            tn[q] = t0 + dt * (-adv[q] + lapH0 + lapZ0 + srcK + redi[q]);
+                            if (F3_TRACE && !Double.isFinite(tn[q]) && F3_N < 5) {
+                                F3_N++;
+                                System.out.println(String.format(java.util.Locale.ROOT,
+                                    "F3T i=%d j=%d t0=%.4e adv=%.4e lapH=%.4e lapZ=%.4e src=%.4e redi=%.4e dt=%.4e",
+                                    i, j, t0, adv[q], lapH0, lapZ0, srcK, redi[q], dt));
+                            }
                             continue;
                         }
                         double t = st.t[q], dz = g.dz[k];
@@ -291,9 +303,12 @@ public final class PrognosticT {
     private static double runImplicitVertical(OceanGrid g, OceanState st, double[] surfaceT,
                                               double[] src, double seasonSeconds, int substeps) {
         int nx = g.nx, ny = g.ny, nz = g.nz, n3 = nx * ny * nz;
-        int steps = (R3Momentum.ON || BaroclinicFlow.LOCAL_V_ON)
-                ? AdvectionDiffusionSolver.cflSteps(g, st, seasonSeconds, substeps)
-                : Math.max(1, substeps);
+        // ★★ 2026-12-11（F-3，数值稳定性）：CFL 自适应子步**无条件生效**。
+        //   旧写法只在 R3 动量打开时才算 CFL，而 R3 生产上默认关 ⟹ 显式平流固定 30 子步，
+        //   一旦 |u|/dx+|v|/dy+|w|/dz 超过 CFL_MAX/dt 就指数放大。实测（NANTRACE，赤道 j≈5-7）：
+        //   T 在几万秒内从 ~300 K 涨到 1e297 ⟹ lapH=Infinity ⟹ 整行 NaN ⟹ 投影把 uF 放大到 2e6 m/s。
+        //   这是 CFL 违反，不是参数问题：dt 必须由 max(|uF|/dx+|vF|/dy+|wF|/dz) 决定。
+        int steps = AdvectionDiffusionSolver.cflSteps(g, st, seasonSeconds, substeps);
         LAST_STEPS = steps;
         double dt = seasonSeconds / steps;
         double[] adv = new double[n3];

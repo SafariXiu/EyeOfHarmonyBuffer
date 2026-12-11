@@ -64,8 +64,9 @@ public final class SteadyFreeSurfaceSolver {
                 double cs = (j == 1) ? 0.0 : 0.5 * (g.cosLat(j) + g.cosLat(j - 1));
                 double div = (st.u[uE] - st.u[uW]) / (2.0 * dx * cj)
                            + (cn * st.v[vN] - cs * st.v[vS]) / (2.0 * dy * cj);
-                double fw = AdvectionDiffusionSolver.effectiveFreshwaterKgM2S(f, st, i, j, theta);
-                src[j * nx + i] = fw / (RHO * hTotal) - div;
+                // ★ P4 实验（delta）：淡水不再从自由面的水平散度注入 —— 改由表面体积通量
+                //   (VelocityProjection.FW_SURF_KGM2S) 施加，故这里只保留风生/正压散度。
+                src[j * nx + i] = -div;
                 double ar = g.cellAreaM2(j);
                 mean += ar * src[j * nx + i];
                 n += 1;

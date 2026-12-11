@@ -23,6 +23,10 @@ public final class PrognosticSalinity {
     public static boolean SALT_DIFF_FLUX_FORM = true;
     /** ★ 2026-12-10（P19 对账）：默认关；同时记「实际 fw」与「记进 S_SURF 的 src·dz」。 */
     public static boolean TRACE_S = false;
+    /** ★ P4 实验（delta）：冰析盐（真盐通量），与淡水场分开。 */
+    static double[] fwB = null;
+    /** ★ 2026-12-11（P21-b）：走了淡水通道、盐还没还的水量 [kg/(m²s)]（见 OceanState.iceReturnWater）。 */
+    static double[] fwRet = null;
     public static double TRACE_FW_DT = 0, TRACE_SRC_DZ = 0;
     public static long TRACE_N = 0;
 
@@ -56,6 +60,9 @@ public final class PrognosticSalinity {
     static double ICE_SALT_SUM = 0.0;
     /** ★ 2026-12-10（P4 归因）：冰盐通量的**面积加权**累计 [kg 盐]，用于预测全球盐变化。 */
     public static double ICE_SALT_MASS = 0.0;
+    /** ★ 2026-12-10（盐漂相位）：冰盐通量的**面积加权绝对值**累计 [kg 盐]。
+     *  net/gross 的比值说明「季节内析盐-还盐」抵消了多少：接近 1 ⟹ 几乎没有循环；接近 0 ⟹ 大循环小残差。 */
+    public static double ICE_SALT_ABS = 0.0;
     /** 逐列累计（kg/m²），布局 js = j*nx+i；供探针按纬度带统计。 */
     static double[] ICE_SALT_COL = new double[0];
 
@@ -65,6 +72,41 @@ public final class PrognosticSalinity {
     /** 探针可读：某一列累计的冰析盐（虚拟淡水通量，正=融冰加淡水）[kg/m²]。 */
     public static double iceSaltAt(int js) {
         return (js >= 0 && js < ICE_SALT_COL.length) ? ICE_SALT_COL[js] : 0.0;
+    }
+
+    /**
+     * ★ 2026-12-11（P21 账本）：冰-海交换给**海洋**的累计盐变化 [psu·m³，面积加权，正 = 海洋得盐]。
+     *
+     * <p>与 {@link #ICE_SALT_MASS}（淡水口径，kg 水）配对使用，构成闭合的盐账：
+     * <pre>
+     *   ΔS_ocean = Σ srcIce·dt·dz·A                     （本值）
+     *   ΔS_ice   = −S_ice · ICE_SALT_MASS                 （冰按 bulk 4 psu 收盐）
+     *   ΔS_ocean + ΔS_ice = −Σ (s·fw·dt)                 （剩下的"淡水浓缩项"，与冰质量不平衡同源）
+     * </pre>
+     * 这三行就是 P21 验收的仪器：前两行可量、第三行给出**可归因**的残差，
+     * 而不是一个匿名的"盐漂"。
+     */
+    public static double ICE_SALT_OCEAN = 0.0;
+
+    /**
+     * ★ 2026-12-11（P21 / CICE #706）：冰-海交换的**有效盐度** {@code s − S_ice}。
+     *
+     * <p>为什么不再是 {@code s}：盐是冰体积上的示踪物（CICE 科学手册，D1），冰不是纯淡水。
+     * <ul>
+     *   <li>结冰（fw &lt; 0）：海洋失去淡水 ⟹ 浓缩效应 {@code −s·fw}；但只把 {@code S_ice·|fw|} 的盐
+     *       交给冰 ⟹ 净 {@code −(s − S_ice)·fw}（= 盐水浓缩，而 4 psu 的盐随冰走）；</li>
+     *   <li>融冰（fw &gt; 0）：海洋收回的是 **S_ice psu 的水**，不是 0 psu 的纯淡水 ⟹ 同样只差
+     *       {@code (s − S_ice)}。旧写法（只用 s）等价于"冰盐度为 0，融冰还回纯淡水"，
+     *       于是同一份 brine 被按 35 psu 记了一次析出、又按 35 psu 记了一次归还。</li>
+     * </ul>
+     *
+     * <p>结冰且源水比冰还淡（{@code s < S_ice}）时，冰不可能比源水更咸 ⟹ 取 {@code sIce = s}
+     * （净效应 0）。融冰不受此限：冰按自己的 bulk 盐度还盐。
+     */
+    static double iceExchangeSalinity(double s, double fwIce) {
+        double sIce = OceanConstants.S_ICE_BULK;
+        if (fwIce < 0.0 && s < sIce) sIce = s;
+        return s - sIce;
     }
 
     public static double run(OceanGrid g, OceanState st, SeaSurfaceForcing f, double theta,
@@ -77,9 +119,8 @@ public final class PrognosticSalinity {
         int nx = g.nx, ny = g.ny, nz = g.nz, n3 = nx * ny * nz;
         // ★ 2026-11-07（R3）：同 PrognosticT —— 显式通量平流按 CFL 自适应子步。
         // ★ 只在 R3 路径上自适应（v1 fallback 逐位不变）。
-        int steps = (R3Momentum.ON || BaroclinicFlow.LOCAL_V_ON)
-                ? AdvectionDiffusionSolver.cflSteps(g, st, seasonSeconds, substeps)
-                : Math.max(1, substeps);
+        // ★★ 2026-12-11（F-3）：与 PrognosticT 同一条规矩 —— CFL 自适应子步无条件生效。
+        int steps = AdvectionDiffusionSolver.cflSteps(g, st, seasonSeconds, substeps);
         LAST_STEPS = steps;
         double dt = seasonSeconds / steps;
         double[] fw = new double[nx * ny];
@@ -109,9 +150,17 @@ public final class PrognosticSalinity {
                 if (ICE_SALT_COL.length != nx * ny) ICE_SALT_COL = new double[nx * ny];
                 ICE_SALT_SUM += st.iceSaltFlux[js] * seasonSeconds;
                 ICE_SALT_MASS += st.iceSaltFlux[js] * g.cellAreaM2(j) * seasonSeconds;
+                ICE_SALT_ABS += Math.abs(st.iceSaltFlux[js]) * g.cellAreaM2(j) * seasonSeconds;
                 ICE_SALT_COL[js] += st.iceSaltFlux[js] * seasonSeconds;
-                fw[js] = fw[js] - fwMean + st.iceSaltFlux[js];
+                fw[js] = fw[js] - fwMean;   // ★ P4 实验：淡水与冰析盐分开
+                if (fwB == null) fwB = new double[nx * ny];
+                if (fwRet == null) fwRet = new double[nx * ny];
+                fwB[js] = st.iceSaltFlux[js];
+                if (Boolean.getBoolean("p4.nobrine")) fwB[js] = 0.0;   // ★ 实验臂：只关冰析盐
                 st.iceSaltFlux[js] = 0.0;
+                // ★ 2026-12-11（P21-b）：水已走淡水通道、盐还没还的那部分（aNew<1e-9 的冰净空）。
+                fwRet[js] = st.iceReturnWater[js];
+                st.iceReturnWater[js] = 0.0;
             }
         LAST_TOTAL0 = total(g, st);
         // ★★ 2026-12-10（P4）：表面盐通量改用**参考盐度 S_REF**，使它对全球盐总量中性。
@@ -190,11 +239,28 @@ public final class PrognosticSalinity {
                         double src = 0.0;
                         // ★ 2026-12-07（T2 账本）：水量项（P−E，含径流）。逐格累计，kg/m^2。
                         CellBudget.addW(CellBudget.W_SURF, js, fw[js] * dt);
+                        // ★ P4 实验：表面盐源只保留冰析盐；淡水稀释由 ∇·u 携带。
+                        // ★ 2026-12-11（P21）：冰盐是【示踪物】⟹ 冰-海交换的盐度是 (s − S_ice)，
+                        //   不是 s（旧写法等于假设冰是纯淡水）。见 iceExchangeSalinity 的推导。
+                        double srcIce = 0.0;
                         if (THIN_SURF_FW_ON) {
-                            if (k == 0) src = -s * fw[js] / (AdvectionDiffusionSolver.RHO0 * g.dz[0]);
+                            if (k == 0) srcIce = -iceExchangeSalinity(s, fwB[js]) * fwB[js]
+                                    / (AdvectionDiffusionSolver.RHO0 * g.dz[0]);
                         } else if (g.zCenter[k] < hMl) {
-                            src = -s * fw[js] / (AdvectionDiffusionSolver.RHO0 * hMl);
+                            srcIce = -iceExchangeSalinity(s, fwB[js]) * fwB[js]
+                                    / (AdvectionDiffusionSolver.RHO0 * hMl);
                         }
+                        // ★ 2026-12-11（P21-b）：淡水通道还水的**盐**（4 psu）—— 水那边由 ∇·u 承担。
+                        double srcRet = 0.0;
+                        if (THIN_SURF_FW_ON) {
+                            if (k == 0) srcRet = OceanConstants.S_ICE_BULK * fwRet[js]
+                                    / (AdvectionDiffusionSolver.RHO0 * g.dz[0]);
+                        } else if (g.zCenter[k] < hMl) {
+                            srcRet = OceanConstants.S_ICE_BULK * fwRet[js]
+                                    / (AdvectionDiffusionSolver.RHO0 * hMl);
+                        }
+                        src = srcIce + srcRet;
+                        if (k == 0) src += s * AdvectionDiffusionSolver.divU(g, st, i, j, 0);
                         if (TRACE_S) {
                             TRACE_SRC_DZ += src * dt * dz;
                             if (k == 0) { TRACE_FW_DT += fw[js] * dt; TRACE_N++; }
@@ -211,6 +277,7 @@ public final class PrognosticSalinity {
                             LAST_D_ADV += (-adv[q]) * dt * dz * ar;
                             LAST_D_DIFF += (lapH + lapZ) * dt * dz * ar;
                             LAST_D_SURF += src * dt * dz * ar;
+                            ICE_SALT_OCEAN += (srcIce + srcRet) * dt * dz * ar;   // P21：冰支给出的盐变化（账本配对用）
                             LAST_D_REDI += redi[q] * dt * dz * ar;
                         }
                         double v = vRaw;
@@ -294,9 +361,8 @@ public final class PrognosticSalinity {
     private static double runImplicitVertical(OceanGrid g, OceanState st, SeaSurfaceForcing f,
                                               double theta, double seasonSeconds, int substeps) {
         int nx = g.nx, ny = g.ny, nz = g.nz, n3 = nx * ny * nz;
-        int steps = (R3Momentum.ON || BaroclinicFlow.LOCAL_V_ON)
-                ? AdvectionDiffusionSolver.cflSteps(g, st, seasonSeconds, substeps)
-                : Math.max(1, substeps);
+        // ★★ 2026-12-11（F-3）：与 PrognosticT 同一条规矩 —— CFL 自适应子步无条件生效。
+        int steps = AdvectionDiffusionSolver.cflSteps(g, st, seasonSeconds, substeps);
         LAST_STEPS = steps;
         double dt = seasonSeconds / steps;
         double[] fw = new double[nx * ny];
@@ -321,9 +387,17 @@ public final class PrognosticSalinity {
                 if (ICE_SALT_COL.length != nx * ny) ICE_SALT_COL = new double[nx * ny];
                 ICE_SALT_SUM += st.iceSaltFlux[js] * seasonSeconds;
                 ICE_SALT_MASS += st.iceSaltFlux[js] * g.cellAreaM2(j) * seasonSeconds;
+                ICE_SALT_ABS += Math.abs(st.iceSaltFlux[js]) * g.cellAreaM2(j) * seasonSeconds;
                 ICE_SALT_COL[js] += st.iceSaltFlux[js] * seasonSeconds;
-                fw[js] = fw[js] - fwMean + st.iceSaltFlux[js];
+                fw[js] = fw[js] - fwMean;   // ★ P4 实验：淡水与冰析盐分开
+                if (fwB == null) fwB = new double[nx * ny];
+                if (fwRet == null) fwRet = new double[nx * ny];
+                fwB[js] = st.iceSaltFlux[js];
+                if (Boolean.getBoolean("p4.nobrine")) fwB[js] = 0.0;   // ★ 实验臂：只关冰析盐
                 st.iceSaltFlux[js] = 0.0;
+                // ★ 2026-12-11（P21-b）：水已走淡水通道、盐还没还的那部分（aNew<1e-9 的冰净空）。
+                fwRet[js] = st.iceReturnWater[js];
+                st.iceReturnWater[js] = 0.0;
             }
         LAST_TOTAL0 = total(g, st);
         double[] adv = new double[n3];
@@ -365,11 +439,25 @@ public final class PrognosticSalinity {
                                 * ((sw + se - 2.0 * s) / (g.dx * g.dx)
                                  + (ss + sn - 2.0 * s) / (g.dy * g.dy));
                         double src = 0.0;
+                        // ★ P4 实验：表面盐源只保留冰析盐；淡水稀释由 ∇·u 携带。
                         if (THIN_SURF_FW_ON) {
-                            if (k == 0) src = -s * fw[js] / (AdvectionDiffusionSolver.RHO0 * g.dz[0]);
+                            if (k == 0) src = -iceExchangeSalinity(s, fwB[js]) * fwB[js]
+                                    / (AdvectionDiffusionSolver.RHO0 * g.dz[0]);
                         } else if (g.zCenter[k] < hMl) {
-                            src = -s * fw[js] / (AdvectionDiffusionSolver.RHO0 * hMl);
+                            src = -iceExchangeSalinity(s, fwB[js]) * fwB[js]
+                                    / (AdvectionDiffusionSolver.RHO0 * hMl);
                         }
+                        // ★ 2026-12-11（P21-b）：淡水通道还水的盐（KPP 诊断臂，与 run 同源）。
+                        double srcRet = 0.0;
+                        if (THIN_SURF_FW_ON) {
+                            if (k == 0) srcRet = OceanConstants.S_ICE_BULK * fwRet[js]
+                                    / (AdvectionDiffusionSolver.RHO0 * g.dz[0]);
+                        } else if (g.zCenter[k] < hMl) {
+                            srcRet = OceanConstants.S_ICE_BULK * fwRet[js]
+                                    / (AdvectionDiffusionSolver.RHO0 * hMl);
+                        }
+                        src += srcRet;
+                        if (k == 0) src += s * AdvectionDiffusionSolver.divU(g, st, i, j, 0);
                         ns[q] = s + dt * (-adv[q] + lapH + src + redi[q]);
                     }
                     if (wl > 0) {

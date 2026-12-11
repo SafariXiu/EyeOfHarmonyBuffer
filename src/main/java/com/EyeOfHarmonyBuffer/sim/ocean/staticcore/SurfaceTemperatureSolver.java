@@ -36,7 +36,8 @@ public final class SurfaceTemperatureSolver {
                     out[q] = T_FREEZE;
                     if (st != null) {
                         st.iceFraction[q] = 1.0;
-                        updateIceAndBrine(g, st, f, i, j, q, x, z, theta, qf);
+                        // 2026-12-10（冰合并为一条）：冰厚与析盐不在这里改 —— 归 ADV 的 Semtner 路径。
+                        //   旧写法在同一季里第二次写 iceThickness 与 st.s（自钳 0..50），无账、且固定 86400 s。
                     }
                     continue;
                 }
@@ -53,11 +54,11 @@ public final class SurfaceTemperatureSolver {
                     out[q] = frac * T_FREEZE + (1.0 - frac) * tOpen;
                     if (st != null) {
                         st.iceFraction[q] = frac;
-                        updateIceAndBrine(g, st, f, i, j, q, x, z, theta, qIce);
                     }
                     continue;
                 }
-                if (st != null) { st.iceFraction[q] = 0.0; st.iceThickness[q] = 0.0; }
+                // 2026-12-10（冰合并）：这里原来**无账地清空冰厚**（守恒漏洞）；冰的消融由 ADV 负责。
+                if (st != null) { st.iceFraction[q] = 0.0; }
                 out[q] = rootNoIce(f, x, z, theta, fallback[q]);
             }
         }
@@ -103,20 +104,9 @@ public final class SurfaceTemperatureSolver {
         System.arraycopy(f2, 0, st.iceFraction, 0, f2.length);
     }
 
-    private static void updateIceAndBrine(OceanGrid g, OceanState st, SeaSurfaceForcing f,
-                                          int i, int j, int q, int x, int z, double theta, double qIce) {
-        double h = Math.max(0.05, st.iceThickness[q]);
-        double ts = iceSurfaceT(f, x, z, theta, h);
-        double qh = f.netHeatFluxWm2(x, z, theta, ts, 1.0);
-        double dh = -qh * 86400.0 / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
-        if (dh > 0.0) {
-            int qs = st.idx(i, j, 0);
-            double s0 = st.s[qs];
-            double dS = s0 * (OceanConstants.RHO_ICE / OceanConstants.RHO_REF) * dh / Math.max(1.0, h);
-            st.s[qs] = Math.max(0.0, Math.min(50.0, s0 + dS));
-        }
-        st.iceThickness[q] = Math.max(0.0, Math.min(OceanConstants.ICE_MAX, h + dh));
-    }
+    // 2026-12-10（冰合并为一条）：`updateIceAndBrine` 已删除。
+    //   冰厚/析盐的唯一实现见 AdvectionDiffusionSolver（Semtner 表面通量 / 过冷 / 核化 / st.iceSaltFlux）。
+    //   旧方法在同一季里第二次写 iceThickness 与 st.s、无累加器、固定 86400 s、并把 st.s 自钳 0..50。
 
     private static double iceSurfaceT(SeaSurfaceForcing f, int x, int z, double theta, double h) {
         double lo = T_FREEZE - 40.0, hi = T_FREEZE;

@@ -60,6 +60,83 @@ public final class IceThicknessDistribution {
         initialized = true;
     }
 
+    /**
+     * ★ 2026-12-11（P21-b）：把本格**所有档**的冰体积按 {@code frac}（0..1）缩放，保持档位分布形状。
+     *
+     * <p>为什么需要：{@code meltIceFromSurfaceHeat} 是**只改 bulk 冰厚**的物理步（对流掺上来的热量
+     * 先融冰），而 PHASE2 生产路径的冰真值在 {@code st.itd.volume[]}；下一次
+     * {@code itd.transport} 结尾的 {@link #syncToState} 会用档位总和**覆盖** bulk
+     * ⟹ 底部融化被静默撤销，可它的淡水/盐通量已经记进账 ⟹ 海洋凭空多一份融水、少一份盐。
+     * 实测（探针 ICESALT，1×36×15）：块内账目逐位相等，块后每季凭空少 1.4–3.3 m 冰。
+     *
+     * <p>缩放而不是 {@link #initFromState}：后者会把整格冰塞进**一个**档，抹掉分布。
+     */
+    public void scaleVolume(int js, double frac) {
+        if (!(frac > 0.0)) return;
+        double keep = Math.max(0.0, 1.0 - frac);
+        for (int c = 0; c < NCAT; c++) {
+            volume[c][js] *= keep;
+            if (volume[c][js] <= EPS) {
+                volume[c][js] = 0.0;
+                area[c][js] = 0.0;   // 不变量：a>0 ⟺ h>0
+            }
+        }
+    }
+
+    /**
+     * ★ 2026-12-11（P21-b）：把 **bulk 冰厚** 与 **各档体积** 对齐（按比例缩放，保持分布形状）。
+     *
+     * <p>为什么必须有这一步：PHASE2 生产路径有两处会写冰体积 —— ① {@code phase2SurfaceStep}
+     * → {@link #thermoStep}（走档位）；② 第二个格点循环里的核化 / 过冷增长 / 侧向融化（**只写 bulk**）。
+     * 而 {@link #transport} 读的是**档位**、结尾 {@link #syncToState} 又把档位总和写回 bulk
+     * ⟹ ② 的那些变化在输运时被**静默覆盖**（它们对应的淡水/盐通量却已经记进账）。
+     *
+     * <p>实测（探针 ICESALT，1×36×15，-Deoh.iceledger）：块内 rec==true 逐位相等；
+     * {@code afterMelt} 仍相等；**{@code afterTransport} 每季凭空少 1.4–3.3 m 冰** ⟹ 就是这个覆盖。
+     *
+     * <p>缩放而不是 {@link #initFromState}：后者把整格冰塞进一个档，抹掉厚度分布。
+     */
+    public void reconcileToBulk(OceanState st) {
+        if (!initialized) return;
+        OceanGrid g = st.grid;
+        for (int j = 1; j < g.ny - 1; j++)
+            for (int i = 0; i < g.nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int js = j * g.nx + i;
+                double tot = totalVolume(js);
+                double bulk = Math.max(0.0, st.iceThickness[js]);
+                if (tot > EPS) {
+                    double k = bulk / tot;
+                    if (Math.abs(k - 1.0) > 1.0e-12) {
+                        for (int c = 0; c < NCAT; c++) {
+                            volume[c][js] *= k;
+                            if (volume[c][js] <= EPS) {
+                                volume[c][js] = 0.0;
+                                area[c][js] = 0.0;   // 不变量：a>0 ⟺ h>0
+                            }
+                        }
+                    }
+                } else if (bulk > EPS) {
+                    // 新冰（核化）只进了 bulk：按 A-1 的面积律放进最薄档。
+                    double a = Math.max(0.0, Math.min(1.0,
+                            AdvectionDiffusionSolver.iceAreaFromVolume(bulk)));
+                    int c = category(a > EPS ? bulk / a : bulk);
+                    area[c][js] += a;
+                    volume[c][js] += bulk;
+                }
+                // ★ 2026-12-11（P21-c）：面积也按 bulk 对齐，否则下一次 syncToState 会把
+                //   bulk 的 iceFraction（例如"年平均口径"那一次写回）覆盖成上一季的档位面积。
+                double aTot = totalArea(js);
+                double aBulk = Math.max(0.0, Math.min(1.0, st.iceFraction[js]));
+                if (aTot > EPS && aBulk > EPS) {
+                    double ka = aBulk / aTot;
+                    if (Math.abs(ka - 1.0) > 1.0e-12) {
+                        for (int c = 0; c < NCAT; c++) area[c][js] *= ka;
+                    }
+                }
+            }
+    }
+
     public void clear() {
         initialized = false;
         for (int c = 0; c < NCAT; c++) {
@@ -205,6 +282,9 @@ public final class IceThicknessDistribution {
                 TRACE_SNOWMAX = Math.max(TRACE_SNOWMAX, snow[c][js] / Math.max(EPS, a));
                 TRACE_N++;
             }
+            // ★ 2026-12-11（P24）：把零层热力步的收支拆成两项（只写不读）。
+            if (dV > 0.0) AdvectionDiffusionSolver.LAST_ITD_CONDGROW_M += dV;
+            else AdvectionDiffusionSolver.LAST_ITD_SURFMELT_M += -dV;
             v += dV;
             dVsum += dV;
             if (v <= 0.0 || a <= EPS) {

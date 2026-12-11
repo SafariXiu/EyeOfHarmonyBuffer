@@ -213,9 +213,9 @@ public final class StaticOceanProduction {
         if (AdvectionDiffusionSolver.ICE_TRANSPORT_REMAP_ON) h = h * 31 + 1;
         // 2026-11-28：ICE_OPEN_WATER_ON 已删除（无参数几何闭合成为唯一路径）
         if (AdvectionDiffusionSolver.MELT_POND_CESM_ON) h = h * 31 + 1;
-        if (com.EyeOfHarmonyBuffer.sim.ocean.DiagnosticSeaSurfaceForcing.ATMOS_ABL_1D_ON) {
-            h = h * 31 + 1;
-        }
+        // 2026-12-11（P23）：1-D 边界层成为唯一路径 ⟹ 它不再是"可切换的设定"，哈希里去掉这一位；
+        //   同时把它的定义性常数并进哈希（改 ABL 层高/顶层耦合就该失效缓存）。
+        h = h * 31 + 1;   // ATMOS_ABL_1D（P23 起恒为真）
         if (AdvectionDiffusionSolver.D3_ICE_ATMOS_ON) h = h * 31 + 1;
         if (com.EyeOfHarmonyBuffer.sim.ocean.DiagnosticSeaSurfaceForcing.D3_SNOW_ALBEDO_ON) {
             h = h * 31 + 1;

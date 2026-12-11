@@ -33,7 +33,7 @@ public final class StaticOceanSolver {
      * </ul>
      * 两者都改变解 ⟹ 必须让所有 v9 缓存失效。</p>
      */
-    public static final int SOLVER_VERSION = 16;  // v11: GM 接线；v12: GM 斜通量；v13: P1-4（MLD 判据唯一化 + 对流回写 h）；v14: S-a（盐垂向扩散改通量形式）；v15: MFC 守恒形式（EDDY_MASK_OUTSIDE=false）；v16 (2026-12-10, W-1): 大气柱水汽 W 进状态，P/E 由 W 驱动
+    public static final int SOLVER_VERSION = 17;  // v11: GM 接线；v12: GM 斜通量；v13: P1-4（MLD 判据唯一化 + 对流回写 h）；v14: S-a（盐垂向扩散改通量形式）；v15: MFC 守恒形式（EDDY_MASK_OUTSIDE=false）；v16 (2026-12-10, W-1): 大气柱水汽 W 进状态，P/E 由 W 驱动；v17 (2026-12-11, P21): 冰盐储库 —— 冰是 4 psu 示踪物，冰-海交换盐度 s−S_ice（CICE #706）；v18 (2026-12-11, P22-b): 水汽收支改隐式扩散 + 局地凝结（删掉 W≥0 钳位，构造性守恒保正）
 
     /**
      * 季节采样数：4 = 季（默认）；12 = 月。
@@ -283,7 +283,34 @@ public final class StaticOceanSolver {
     /** [nseas][3]：该季冰析盐（虚拟淡水通量积分，kg/m²；负 = 析盐加盐）。 */
     public static double[][] LAST_SEAS_BRINE = null;
 
+    /**
+     * ★ 2026-12-10（诊断臂，默认关）：逐季记录**指定一列**的 T_surf / h / 冰 / 前 5 层 T。
+     *
+     * <p>只往 {@link #CELL_TRACE_LOG} 写字符串，不参与任何计算；默认 false ⟹ 逐位不变、不进 configStamp。
+     * <p>用途：定位 P14 的「j=20 单侧阈值跳变」（1.6e-4 K 输入 ⟹ +1.17 K 输出）发生在**哪一季**。
+     * <p>探针用法见 `tools/talos-probe/probe/L0BKINK.java` 的 `EOH_CELLTRACE=1`。
+     */
+    public static boolean CELL_TRACE_ON = false;
+    public static int CELL_TRACE_I = 0;
+    public static int CELL_TRACE_J = 20;
+    public static final java.util.ArrayList<String> CELL_TRACE_LOG = new java.util.ArrayList<>();
+
     /** 采一个季节的快照（只在 SEASON_SNAP_ON 时由季循环调用）。 */
+    /** 见 {@link #CELL_TRACE_ON}：只拼一行 ASCII，不返回、不改状态。 */
+    private static void cellTrace(OceanGrid g, OceanState st, int si, int yr, double[] snap, String tag) {
+        int js = CELL_TRACE_J * g.nx + CELL_TRACE_I;
+        if (js < 0 || js >= st.mixedLayerDepth.length) return;
+        double ts = (snap != null) ? snap[js] : st.t[st.idx(CELL_TRACE_I, CELL_TRACE_J, 0)];
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(java.util.Locale.ROOT,
+                "CELLTRACE %s yr=%d si=%d Tsurf=%.8f h=%.3f ice=%.5f a=%.5f",
+                tag, yr, si, ts, st.mixedLayerDepth[js], st.iceThickness[js], st.iceFraction[js]));
+        for (int k = 0; k < Math.min(5, g.nz); k++)
+            sb.append(String.format(java.util.Locale.ROOT, " T%d=%.5f", k,
+                    st.t[st.idx(CELL_TRACE_I, CELL_TRACE_J, k)]));
+        CELL_TRACE_LOG.add(sb.toString());
+    }
+
     static void snapshotSeason(OceanGrid g, OceanState st, int si, int nseas, double seasonSeconds) {
         if (!SEASON_SNAP_ON) return;
         if (LAST_SEAS_SIGMA == null || LAST_SEAS_SIGMA.length != nseas) {
@@ -650,6 +677,10 @@ public final class StaticOceanSolver {
     public static boolean FLUX_BOUNDARY_ON = true;
     /** 诊断：每季末检查 T/S/u/v/w/h/ice 是否有限（默认关，零开销路径不变）。 */
     public static boolean DEBUG_FINITE = false;
+    /** F-3 临时仪器计数。 */
+    private static int F3_U_N = 0;
+    /** F-3 进度计时起点。 */
+    private static long F3_T0 = 0L;
 
     /**
      * ★ 2026-11-02（方案 B）：S 用季节内 prognostic flux-form（30 天 / 30 步），
@@ -938,7 +969,34 @@ public final class StaticOceanSolver {
                 java.util.Arrays.fill(st.w, 0.0);
                 if (parent != null) OceanSponge.apply(grid, st, parent, spongeCells, !OceanSponge.OPEN_X);
                 st.fillDryGhosts();
+                if (Boolean.getBoolean("f3.utrace") && F3_U_N < 8) {
+                    // ★ F-3 临时仪器：哪一季、哪个格点第一次把 |uF| 推过 10 m/s。
+                    outer:
+                    for (int q = 0; q < st.uF.length; q++) {
+                        if (Math.abs(st.uF[q]) > 10.0 || Math.abs(st.u[q]) > 10.0
+                                || !Double.isFinite(st.uF[q]) || !Double.isFinite(st.u[q])) {
+                            int i = q % nx, j = (q / nx) % ny, k = q / (nx * ny);
+                            int q0 = st.idx(i, j, 0);
+                            F3_U_N++;
+                            System.out.println(String.format(java.util.Locale.ROOT,
+                                "F3U yr=%d si=%d i=%d j=%d k=%d uF=%.4e u=%.4e v=%.4e w=%.4e T0=%.3f S0=%.3f h=%.3f",
+                                yr, si, i, j, k, st.uF[q], st.u[q], st.v[q], st.w[q],
+                                st.t[q0], st.s[q0], st.mixedLayerDepth[j * nx + i]));
+                            break outer;
+                        }
+                    }
+                }
                 SteadyFreeSurfaceSolver.solve(grid, st, periodic, th);
+                if (Boolean.getBoolean("f3.utrace")) {
+                    double mU = 0.0, mF = 0.0;
+                    int qU = -1;
+                    for (int q = 0; q < st.uF.length; q++) {
+                        if (Math.abs(st.u[q]) > mU) mU = Math.abs(st.u[q]);
+                        if (Math.abs(st.uF[q]) > mF) { mF = Math.abs(st.uF[q]); qU = q; }
+                    }
+                    System.out.println(String.format(java.util.Locale.ROOT,
+                            "F3FS yr=%d si=%d max|u|=%.4e max|uF|=%.4e at q=%d", yr, si, mU, mF, qU));
+                }
                 if (DEBUG_FINITE) { String b = firstNonFinite(grid, st); if (b != null) System.out.println("NONFINITE_STAGE freeSurf yr=" + yr + " si=" + si + " " + b); }
                 // ★ 2026-11-23（BZ 报告，平衡解改造）：**删除"第一年第一季多做一次 Picard"的特判**。
                 //   实测：这个特判让年映射不是状态的纯函数 —— 从同一状态出发，
@@ -1017,6 +1075,30 @@ public final class StaticOceanSolver {
                             }
                     }
                     if (SALT_TRACE) System.out.println("SALT_TRACE end    yr=" + yr + " si=" + si + " " + saltTotal(grid, st));
+                    if (Boolean.getBoolean("f3.seasontrace")) {
+                        // ★ F-3 临时仪器：逐季峰值，用来定位 T 从哪一季开始失稳。
+                        double tMax = 0.0, sMax = 0.0, uMax = 0.0, hMax = 0.0, gMax = 0.0;
+                        for (int j = 1; j < ny - 1; j++)
+                            for (int i = 0; i < nx; i++) {
+                                if (!grid.isWet(i, j)) continue;
+                                int wl = Math.min(nz, grid.wetLayers[grid.idx(i, j)]);
+                                double prev = Double.NaN;
+                                for (int k = 0; k < wl; k++) {
+                                    int q = st.idx(i, j, k);
+                                    tMax = Math.max(tMax, Math.abs(st.t[q]));
+                                    sMax = Math.max(sMax, Math.abs(st.s[q]));
+                                    uMax = Math.max(uMax, Math.abs(st.uF[q]));
+                                    if (k == 0) hMax = Math.max(hMax, st.mixedLayerDepth[j * nx + i]);
+                                    if (!Double.isNaN(prev)) gMax = Math.max(gMax, Math.abs(st.t[q] - prev) / grid.dz[k]);
+                                    prev = st.t[q];
+                                }
+                            }
+                        if (F3_T0 == 0L) F3_T0 = System.currentTimeMillis();
+                        System.out.println(String.format(java.util.Locale.ROOT,
+                                "F3S yr=%d si=%d t=%.1fs maxT=%.4e maxS=%.4e maxUF=%.4e maxH=%.4e maxDTdz=%.4e",
+                                yr, si, (System.currentTimeMillis() - F3_T0) / 1000.0,
+                                tMax, sMax, uMax, hMax, gMax));
+                    }
                     applyMomentum(grid, st);
                     if (parent != null) OceanSponge.apply(grid, st, parent, spongeCells, !OceanSponge.OPEN_X);
                     st.fillDryGhosts();
@@ -1067,6 +1149,7 @@ public final class StaticOceanSolver {
                         }
                     }
                     seasSurf[si] = snap;
+                    if (CELL_TRACE_ON) cellTrace(grid, st, si, yr, snap, "season");
                     // ★ 2026-11-23（年映射二分）：每季末抓一份预后场快照。
                     if (MAP_SEASON_CAPTURE != null) {
                         OceanState ss2 = new OceanState(grid);
@@ -1093,13 +1176,10 @@ public final class StaticOceanSolver {
                         }
                     }
             }
-            // ★ 2026-11-23（年映射实验）：此刻 = 下一年的年初状态（4 个季节刚走完、年度平均之前）。
+            // ★★ 2026-12-10（P1 修）：年映射的抓取点**移到 solve 的返回处**（见 LAST_STATE 之前）。
+            //   旧抓取点在这里（季节循环后、年度平均/对流/重诊之前）⟹ M(x) 给的是**瞬时值**，
+            //   而生产缓存 sol.state 是**处理完之后**的状态 ⟹ 两者不是同一个对象（P1）。
             if (DIAG_ICE_LEDGER) LEDGER_ICE_PRE.add(iceTilde(grid, st));
-            if (MAP_CAPTURE != null) {
-                OceanState snap = new OceanState(grid);
-                copyPrognostic(st, snap);
-                MAP_CAPTURE.add(snap);
-            }
             // 年度平均
             for (int j = 0; j < ny; j++)
                 for (int i = 0; i < nx; i++) {
@@ -1354,6 +1434,11 @@ public final class StaticOceanSolver {
                     st.s[q] = sMean[q];
                 }
             }
+        // ★ 2026-12-11（P21-c）：上面把冰厚写成**年平均**（`st.iceThickness = iceMean`），
+        //   但 ITD 档位还停在最后一季 ⟹ 下一年第一次 `syncToState` 会用档位把年平均**覆盖回去**
+        //   （实测 ICESALT：季初 bulk 59.37 vs 档位 64.13，差 4.76 m = 季节振幅；账本首季 gap 同值）。
+        //   把档位按比例对齐到 bulk（保持厚度分布形状）；纯账目修正，不引入任何新常数。
+        if (AdvectionDiffusionSolver.PHASE2) st.itd.reconcileToBulk(st);
         // ★ 2026-11-02：h 用最终年平均 T/S 重诊（逐季平均的 h 与 T/S 不自洽）。
         // ★ 2026-11-11：收尾先做一次对流调整，再重诊 h（保证报出的状态静力稳定）。
         AdvectionDiffusionSolver.convectiveAdjust(grid, st);
@@ -1394,6 +1479,7 @@ public final class StaticOceanSolver {
             st.fillDryGhosts();   // 投影改了海底格 ⟹ 干格拷贝同步，避免读到投影前的旧值
         }
 
+        if (CELL_TRACE_ON) cellTrace(grid, st, -1, -1, null, "final");
         for (int j = 0; j < ny; j++)
             for (int i = 0; i < nx; i++)
                 if (grid.isWet(i, j)) surfaceT[j * nx + i] = st.t[st.idx(i, j, 0)];
@@ -1422,6 +1508,13 @@ public final class StaticOceanSolver {
         // 同相上界见 LAST_MOC_ZONAL；盆地无关的 ψ 峰值见 LAST_PSI_MAX。
         double mocSv = R3Momentum.ON ? R3Momentum.LAST_MOC_SV : BaroclinicFlow.LAST_MOC;
         LAST_STATE = st;
+        // ★★ 2026-12-10（P1 修）：M(x) 抓的就是**本方法返回的那个状态**（与缓存同一对象、同一时刻）。
+        //   验收：M(x) 的每个变量与 sol.state 逐位相同。
+        if (MAP_CAPTURE != null) {
+            OceanState snap = new OceanState(grid);
+            copyPrognostic(st, snap);
+            MAP_CAPTURE.add(snap);
+        }
         return new OceanSolution(key, st, surfaceT,
             baro.iterations, adv == null ? 0 : adv.iterations,
             baro.residual, adv == null ? 0.0 : adv.residual,

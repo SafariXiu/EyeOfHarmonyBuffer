@@ -469,6 +469,55 @@ public final class AdvectionDiffusionSolver {
     /** 阈值清理时从冰舱搬进淡水的质量（累计）；用于核对“没有被静默丢掉”。 */
     public static double LAST_ICE_CLEANUP_KG = 0.0;
     public static double LAST_LATERAL_MELT_KG = 0.0;
+    /** F-3 临时仪器：已打印的 NaN 混合层条数（上限 6，避免刷屏）。 */
+    private static int F3_N = 0;
+    private static int F3_MU_N = 0;
+
+    /** F-3 临时仪器：打印 max|u| 与 max|uF|。 */
+    static void f3MaxU(String tag, OceanState st, OceanGrid g) {
+        double mu = 0.0, mf = 0.0;
+        int qf = -1;
+        for (int q = 0; q < st.uF.length; q++) {
+            if (Math.abs(st.u[q]) > mu) mu = Math.abs(st.u[q]);
+            if (Math.abs(st.uF[q]) > mf) { mf = Math.abs(st.uF[q]); qf = q; }
+        }
+        System.out.println(String.format(java.util.Locale.ROOT,
+                "F3MU %-14s max|u|=%.4e max|uF|=%.4e qF=%d | proj conv=%b it=%d res=%.3e divAfter=%.3e",
+                tag, mu, mf, qf, VelocityProjection.LAST_CONVERGED, VelocityProjection.LAST_CG_ITER,
+                VelocityProjection.LAST_RES, VelocityProjection.LAST_DIV_AFTER));
+    }
+    private static int F3_SCAN_N = 0;
+
+    /** F-3 临时仪器：扫描 T/S 的第一个非有限格点，只在 -Df3.trace 下工作。 */
+    static void f3Scan(String tag, OceanState st, int nx, int ny) {
+        if (F3_SCAN_N >= 20) return;
+        int badIn = -1, badLo = -1, badHi = -1;
+        for (int j = 1; j < ny - 1 && badIn < 0; j++)
+            for (int i = 0; i < nx; i++) {
+                int q = st.idx(i, j, 0);
+                if (!Double.isFinite(st.t[q]) || !Double.isFinite(st.s[q])) { badIn = j * nx + i; break; }
+            }
+        for (int i = 0; i < nx; i++) {
+            int q0 = st.idx(i, 0, 0), q1 = st.idx(i, ny - 1, 0);
+            if (badLo < 0 && !Double.isFinite(st.t[q0])) badLo = i;
+            if (badHi < 0 && !Double.isFinite(st.t[q1])) badHi = i;
+        }
+        if (badIn < 0 && badLo < 0 && badHi < 0) return;
+        F3_SCAN_N++;
+        System.out.println(String.format(java.util.Locale.ROOT,
+                "F3SCAN %s interior=%s row0=%s row%d=%s",
+                tag,
+                badIn < 0 ? "ok" : ("i=" + (badIn % nx) + " j=" + (badIn / nx)),
+                badLo < 0 ? "ok" : ("i=" + badLo), ny - 1,
+                badHi < 0 ? "ok" : ("i=" + badHi)));
+    }
+    /**
+     * ★ 2026-12-11（P24 冰量收支）：ITD 零层热力步的**表面融化**与**底部导热增长**
+     * [m，格平均体积，累加]。二者原来只在 `thermoStep` 内部算完就丢，生产（PHASE2）路径上
+     * 没有任何累加器 ⟹ 没人能把"冰为什么在长"拆成项。只写不读，不改任何数值。
+     */
+    public static double LAST_ITD_SURFMELT_M = 0.0;
+    public static double LAST_ITD_CONDGROW_M = 0.0;
     public static double LAST_LATERAL_AREA = 0.0;
     public static double LAST_LATERAL_DT_MAX = 0.0;
     public static double LAST_ICE_TRANSPORT_CFL = 0.0;
@@ -495,6 +544,24 @@ public final class AdvectionDiffusionSolver {
     public static double LAST_ICE_TRANSPORT_REL_ERR = 0.0;
     /** 本 JVM 内 |输运体积相对误差| 的最坏值（2026-12-07，守恒护栏）。 */
     public static double LAST_ICE_TRANSPORT_REL_ERR_MAX = 0.0;
+    /**
+     * ★ 2026-12-11（P21-b）：本季「记账的冰-海体积交换 [m，格平均]」与「真实的冰体积变化 [m]」。
+     *
+     * <p>定义：`DV_REC = −Σ iceSaltFlux·dt/ρ_ice`（淡水源口径推出的体积交换），
+     * `DV_TRUE = Σ(季末冰厚 − 季初冰厚)`（同一季，含输运与清理之后）。
+     * 两者必须相等；不等就是「有体积变化没进这条账」——正是 P21 要消掉的那类漂移。
+     * <p>只写不读 ⟹ 不改变任何数值；累计量用于整年对账（探针读差值）。
+     */
+    public static double LAST_ICE_DV_REC = 0.0;
+    public static double LAST_ICE_DV_TRUE = 0.0;
+    public static double ICE_DV_REC_ALL = 0.0;
+    public static double ICE_DV_TRUE_ALL = 0.0;
+    /** 本 JVM：被 transportIce 的「无冰/无面积」分支整体倒进淡水通道的冰体积 [m，格平均求和]。 */
+    public static double ICE_DV_CLEANUP = 0.0;
+    /** 门内调试（-Deoh.iceledger=true）：逐季打印「记账 vs 真实」的冰量交换。默认关、不进 configStamp。 */
+    private static final boolean ICE_LEDGER_DBG = Boolean.getBoolean("eoh.iceledger");
+    /** 同上，按 4 psu 折成盐 [psu·kg/m² 求和]：这就是海洋「被少还」的那笔盐。 */
+    public static double ICE_SALT_CLEANUP_KG = 0.0;
     public static double LAST_ICE_WIND_DRIFT_MAX = 0.0;
 
     /** ★ 2026-12-10（P19 雪/冰核对）：默认关，仅探针打开；关时零副作用。 */
@@ -848,6 +915,15 @@ public final class AdvectionDiffusionSolver {
     public static double LAST_SURF_FREEZE_M = 0.0;
     /** P0-7 D（2026-12-02，只读诊断）：冰收支里此前没有计数器的三项 [m, 逐格累加]。 */
     public static double LAST_CONDUCTION_GROW_M = 0.0;
+    /** ★ 2026-12-10（冰厚归因）：各加冰支路的累计贡献 [m 冰，全场合计]。三者相加应 ≈ Δ(Σ iceThickness)。 */
+    public static double DIAG_H_BRANCH_COND = 0.0;   // qAtTf>0 支（表面融化/不结冰）
+    public static double DIAG_H_BRANCH_SURF = 0.0;   // iceSurfaceFlux 支（导热结冰/融化）
+    public static double DIAG_H_SNOW2ICE = 0.0;      // 雪→冰转换
+    /** ★ 2026-12-10：**全年累计**（LAST_* 是每次调用的值、会被重置，不能用来闭合年账）。 */
+    public static double YEAR_DEFICIT_M = 0.0;   // 过冷结冰（1968）
+    public static double YEAR_NUCLEAT_M = 0.0;   // 开放水面核化（1984）
+    public static double YEAR_SURFFREEZE_M = 0.0;// 表面步过冷结冰（1540）
+    public static double YEAR_SURFMELT_M = 0.0;  // 表面步融化
     public static double LAST_CLAMP_MELT_M = 0.0;
     public static double LAST_DEFICIT_GROW_M = 0.0;
     public static double LAST_NUCLEATION_M = 0.0;
@@ -1053,7 +1129,17 @@ public final class AdvectionDiffusionSolver {
 
     /** ★ 2026-11-07（R3）：显式通量平流允许的最大库朗数。 */
     public static double CFL_MAX = 0.5;
-    /** ★ 自适应子步上限（防止病态场把一次求解拖死）。 */
+    /**
+     * ★★ 2026-12-11（F-3，A0-①/②）：**这不是"上限"，是"失败阈值"**。
+     *
+     * <p>旧写法 `steps = min(need, CFL_MAX_STEPS)` 会在需要更多子步时**静默截断**，
+     * 于是仍然 CFL 违规、结果照样指数放大 —— 与 `if (W<0) W=0` 同一类"用钳位掩盖非法状态"。
+     * A0-② 写得很清楚：判据（这里是 dt 的稳定限）推导出来的界过不去，结论只能是
+     * **"当前分辨率/积分格式不足以定解"**，不许放宽容差。
+     *
+     * <p>⟹ 超过这个数就**抛异常**（与冰输运的 `ICE_CFL_TOO_LARGE` 同构）：
+     * 需要 800 个子步意味着一季的 dt < 1e4 s，那是**状态非法**，不是"算得慢"。
+     */
     public static int CFL_MAX_STEPS = 800;
 
     /**
@@ -1067,16 +1153,30 @@ public final class AdvectionDiffusionSolver {
     public static double cflRate(OceanGrid g, OceanState st) {
         int nx = g.nx, ny = g.ny;
         double rate = 0.0;
+        CFL_IJ = "-"; CFL_VAL = Double.NaN; CFL_KIND = "-";
         for (int j = 1; j < ny - 1; j++)
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
                 int wl = g.wetLayers[g.idx(i, j)];
                 for (int k = 0; k < wl; k++) {
                     int q = st.idx(i, j, k);
-                    double rr = Math.abs(st.uF[q]) / g.dx
-                              + Math.abs(st.vF[q]) / g.dy
-                              + Math.abs(st.wF[q]) / g.dz[k];
-                    if (rr > rate) rate = rr;
+                    double dz = g.dz[k];
+                    double adv = Math.abs(st.uF[q]) / g.dx
+                               + Math.abs(st.vF[q]) / g.dy
+                               + Math.abs(st.wF[q]) / dz;
+                    // ★★ 2026-12-11（F-3）：**扩散也必须进 CFL**。旧 cflRate 只算平流，
+                    //   而显式扩散的稳定限是 dt <= dx²/(2·kh) ⟹ rate 要加 2·kh/dx² + 2·kv/dz²。
+                    //   实测（NANTRACE）：只修平流仍炸，扩散项是漏掉的那一半。
+                    double kh = khAt(g, k);
+                    double kv = kvAt(g, st, i, j, k);
+                    double diff = 2.0 * (kh / (g.dx * g.dx) + kv / (dz * dz));
+                    double rr = adv + (Double.isFinite(diff) ? diff : Double.POSITIVE_INFINITY);
+                    if (rr > rate) {
+                        rate = rr;
+                        CFL_IJ = i + "," + j + ",k=" + k;
+                        CFL_VAL = rr;
+                        CFL_KIND = (Double.isFinite(adv) && Double.isFinite(diff) && adv >= diff) ? "adv" : "diff";
+                    }
                 }
             }
         return rate;
@@ -1084,7 +1184,7 @@ public final class AdvectionDiffusionSolver {
 
     /** 按 CFL 把子步数抬到够用（不降低调用方给的下限）。 */
     /** ★ 2026-12-08（诊断臂，默认 false）：打印每季的 CFL 需求与峰值速度。 */
-    public static boolean STIFF_DIAG = false;
+    public static boolean STIFF_DIAG = Boolean.getBoolean("eoh.stiff_diag");
     /** 冰 CFL 峰值出现的位置（诊断）。 */
     public static String CFL_IJ = "-";
     public static double CFL_VAL = Double.NaN;
@@ -1102,7 +1202,17 @@ public final class AdvectionDiffusionSolver {
         int steps = Math.max(1, minSteps);
         if (rate > 0.0) {
             int need = (int) Math.ceil(seconds * rate / CFL_MAX);
-            if (need > steps) steps = Math.min(need, Math.max(steps, CFL_MAX_STEPS));
+            if (need > steps) {
+                // ★★ 2026-12-11（F-3）：**不截断**。需要超过失败阈值 ⟹ 状态非法，抛异常。
+                if (need > CFL_MAX_STEPS) {
+                    throw new IllegalStateException(String.format(java.util.Locale.ROOT,
+                        "CFL_STEPS_TOO_LARGE need=%d threshold=%d rate=%.4e 1/s dt=%.4e s at=%s kind=%s "
+                        + "(dt_needed=%.4e s; 这意味着状态非法，不是算得慢 -- A0-2)",
+                        need, CFL_MAX_STEPS, rate, seconds, CFL_IJ, CFL_KIND,
+                        seconds / Math.max(1, need)));
+                }
+                steps = need;
+            }
         }
         if (STIFF_DIAG) {
             double mu = 0, mv = 0;
@@ -1367,8 +1477,40 @@ public final class AdvectionDiffusionSolver {
      * 通量边界：表面不再固定 T，而由 Qnet(Ts) = -Kv dT/dz 决定。
      * 外层固定点：解一次 Dirichlet T -> 用 T1 与 Qnet 更新 Ts -> 再解。
      */
+    /** ★ P4 实验（delta）：每季一次的淡水场（只含 P−E+runoff，扣全球均值），供投影施加表面体积通量。
+     *  与 PrognosticSalinity 的 fw 分开算（PS 还含冰析盐）——实验阶段先验证管线。 */
+    public static double[] FW_SURF_SEASON = null;
+
+    static void prepareSeasonFreshwater(OceanGrid g, OceanState st, SeaSurfaceForcing f, double theta) {
+        int nx = g.nx, ny = g.ny;
+        if (FW_SURF_SEASON == null || FW_SURF_SEASON.length != nx * ny) FW_SURF_SEASON = new double[nx * ny];
+        java.util.Arrays.fill(FW_SURF_SEASON, 0.0);
+        double sum = 0.0, wsum = 0.0;
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                double v;
+                if (AtmosWater.hasFlux()) v = AtmosWater.flux(i, j, nx);
+                else v = f.freshwaterFluxKgM2S((int) Math.round(g.xOf(i)), (int) Math.round(g.zOf(j)),
+                        theta, st.t[st.idx(i, j, 0)]);
+                if (Double.isNaN(v)) v = 0.0;
+                FW_SURF_SEASON[j * nx + i] = v;
+                double w = Math.max(0.05, g.cosLat(j));
+                sum += v * w;
+                wsum += w;
+            }
+        double mean = wsum > 0.0 ? sum / wsum : 0.0;
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++)
+                if (g.isWet(i, j)) FW_SURF_SEASON[j * nx + i] -= mean;
+        VelocityProjection.FW_SURF = FW_SURF_SEASON;
+    }
+
     public static Result solveFluxBoundary(OceanGrid g, OceanState st, SeaSurfaceForcing f, double theta,
                                            int maxIter, int outerMax) {
+        if (Boolean.getBoolean("f3.utrace")) f3MaxU("entry", st, g);
+        prepareSeasonFreshwater(g, st, f, theta);   // ★ P4 实验：表面体积通量（每季一次）
+        if (Boolean.getBoolean("f3.utrace")) f3MaxU("afterFW", st, g);
         int nx = g.nx, ny = g.ny;
         double _traceIn = STATE_TRACE ? sumT(st) : 0.0;   // A3 诊断臂（默认关）
         int _seasonIdx = ICE_CALL_N++;
@@ -1378,6 +1520,20 @@ public final class AdvectionDiffusionSolver {
         //   每季入口归位后，两次调用逐位相同（PURE_RESET 实测 0.000e+00）。
         LAST_ICE_SURFACE_TEMP = Double.NaN;
         LAST_ICE_BASE_FLUX = 0.0;
+        // ★ 2026-12-11（P21-b 账本）：季初冰体积快照 —— 用来把「记账的冰量交换」与「真实的冰体积变化」对账。
+        //   为什么必须在这一层对账：`iceSaltFlux` 是**逐格季净热力变化**，而冰还会被输运/清理搬走；
+        //   两者只要有一处没同源，海盐的源项就与真实的冰量变化脱钩（P21 的 net/abs=0.80 就是这么来的）。
+        double[] iceVolSeasonStart = st.iceThickness.clone();
+        double _clnAtEntry = ICE_DV_CLEANUP;
+        if (ICE_LEDGER_DBG) {
+            double bulk = 0.0, cat = 0.0;
+            for (int js = 0; js < st.iceThickness.length; js++) {
+                bulk += st.iceThickness[js];
+                for (int c = 0; c < st.itd.volume.length; c++) cat += st.itd.volume[c][js];
+            }
+            System.out.println(String.format(java.util.Locale.ROOT,
+                    "ICELEDGER entry initialized=%b sumBulk=%.6e sumCat=%.6e", st.itd.initialized, bulk, cat));
+        }
         // ★ 2026-11-17（F1 取证）：每次调用重新累计（纯诊断，不影响数值）。
         //   ⚠ 2026-11-17 修：原来只重置 IN/DELIVERED，EXPECT/EXPECT_CLEAN/ERR 跨调用累加，
         //   使 del/expect 出现 46× 的假象（比 3.8e-15 仍有效，因为分子分母同一集合）。
@@ -1418,6 +1574,7 @@ public final class AdvectionDiffusionSolver {
             // ★ 2026-11-07（R3）：动量来源二选一（R3 = 稳态 3D 动量平衡；关 = v1 热成风）。
             if (R3Momentum.ON) R3Momentum.applyToState(g, st);
             else BaroclinicFlow.apply(g, st);
+            if (Boolean.getBoolean("f3.utrace")) f3MaxU("afterMomentum", st, g);
             // ★ 2026-11-07 A 方案：三维埃克曼速度 + 投影（只在 on 时；off 逐位不变）。
             if (EKMAN_UPWELL_ON) applyEkmanFlow(g, st, f, theta);
             // ★ 2026-11-02：不再 init(g, st, surfaceT)！那会把整列 T 重置成表层值，
@@ -1430,7 +1587,9 @@ public final class AdvectionDiffusionSolver {
             if (KppBoundaryLayer.ON) KppBoundaryLayer.prepareColumnKt(g, st, f, theta);
             double br;
             if (PROGNOSTIC_T_ON) {
+                if (Boolean.getBoolean("f3.trace")) f3Scan("beforeT", st, nx, ny);
                 br = PrognosticT.run(g, st, surfaceT, src, SEASON_SECONDS, SUBSTEPS);
+                if (Boolean.getBoolean("f3.trace")) f3Scan("afterT", st, nx, ny);
                 if (STATE_TRACE) stateTrace(-1.0, st);   // 标记：T 步刚结束（默认关）
             } else if (FREEZE_ACTIVE_ON) {
                 br = BiCGSTABT.solveWithFreezing(g, st, surfaceT, src, Math.min(maxIter, 2000), 1.0e-6);
@@ -1541,6 +1700,7 @@ public final class AdvectionDiffusionSolver {
                                         + Math.max(0.0, grow) / H_FRAZIL_MIN);
                             }
                             LAST_SURF_FREEZE_M += grow;
+                            YEAR_SURFFREEZE_M += grow;
                             t0f = tfHere;
                         }
                         if (hi > 1.0e-6 && t0f > tfHere) {
@@ -1677,6 +1837,14 @@ public final class AdvectionDiffusionSolver {
                     // 阶段 3：混合层深度不能超过该列洋底深度（浅海/陆架）
                     double colDepth = g.columnDepthM(i, j);
                     if (hNew > colDepth) hNew = colDepth;
+                    if (Boolean.getBoolean("f3.trace") && !Double.isFinite(hNew) && F3_N < 6) {
+                        // ★ F-3 临时仪器：混合层深度第一次出 NaN 时，把**全部输入**打出来。
+                        F3_N++;
+                        System.out.println(String.format(java.util.Locale.ROOT,
+                            "F3H i=%d j=%d hNew=%.4e h=%.4e hLimit=%.4e hEnt=%.4e db=%.4e ustar=%.4e B=%.4e colDepth=%.4e wl=%d dz0=%.4e t0=%.4e s0=%.4e",
+                            i, j, hNew, h, hLimit, hEnt, db, ustar, B, colDepth,
+                            g.wetLayers[g.idx(i, j)], g.dz[0], st.t[q0], st.s[q0]));
+                    }
                     // ★ 2026-11-02：res 仍不累计——实测把外层从 1 次改成 3 次会让 v 爆到 2e3 m/s
                     // （表面时间步不是收缩映射）。见交接：这里需要重写表面通量边界，而不是简单开迭代。
                     double dep = 0.0, tsum = 0.0, ssum = 0.0, wsum = 0.0;
@@ -1819,6 +1987,7 @@ public final class AdvectionDiffusionSolver {
                             st.snowThickness[js] -= excess * aV2;
                             st.iceThickness[js] += excess * aV2
                                     * OceanConstants.RHO_SNOW / OceanConstants.RHO_ICE;
+                            DIAG_H_SNOW2ICE += excess * aV2 * OceanConstants.RHO_SNOW / OceanConstants.RHO_ICE;
                             LAST_SNOW_ICE_KG += excess * aV2 * OceanConstants.RHO_SNOW;
                         }
                     }
@@ -1886,6 +2055,7 @@ public final class AdvectionDiffusionSolver {
                                 }
                             }
                             if (!Double.isFinite(dIce)) dIce = 0.0; if (PHASE2) dIce *= Math.max(0.0, Math.min(1.0, aice));
+                            if (qAtTf > 0.0) DIAG_H_BRANCH_COND += dIce; else DIAG_H_BRANCH_SURF += dIce;
                             if (dIce < 0.0) LAST_SURFACE_MELT_M += -dIce;   // #4 B 诊断：表面/底部融化累计 [m]
                             else LAST_CONDUCTION_GROW_M += dIce;             // P0-7 D：冰内导热增长 [m]
                             if (ib) {
@@ -1960,7 +2130,8 @@ public final class AdvectionDiffusionSolver {
                                 double deficit = RHO0 * CP_SEA * hNew * (tf - tbar)
                                         / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
                                 st.iceThickness[js] += deficit;
-                                LAST_DEFICIT_GROW_M += deficit;   // P0-7 D：过冷结冰 [m]
+                                LAST_DEFICIT_GROW_M += deficit;   // P0-7 D：过冷结冰 [m] (per-call)
+                            YEAR_DEFICIT_M += deficit;
                                 if (ICE_STATE_V2) {
                                     st.iceFraction[js] = Math.min(1.0, st.iceFraction[js]
                                             + Math.max(0.0, deficit) / H_FRAZIL_MIN);
@@ -1976,7 +2147,8 @@ public final class AdvectionDiffusionSolver {
                                     / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
                             if (!Double.isFinite(dIce)) dIce = 0.0;
                             st.iceThickness[js] = dIce;
-                            LAST_NUCLEATION_M += dIce;   // P0-7 D：开阔水面核化 [m]
+                            LAST_NUCLEATION_M += dIce;   // P0-7 D：开阔水面核化 [m] (per-call)
+                            YEAR_NUCLEAT_M += dIce;
                             if (ICE_STATE_V2) {
                                 // A-1: 新冰面积 = V / H_FRAZIL_MIN（CICE 面积律）。
                                 st.iceFraction[js] = iceAreaFromVolume(dIce);
@@ -2100,16 +2272,62 @@ public final class AdvectionDiffusionSolver {
                     // 盐 corr 2.26、clamp 3.5e4。已回退；正确做法需要与表面边界/brine 一起设计。
                 }
             if (STATE_TRACE) stateTrace(-2.0, st);   // 标记：格点循环（表面步+冰）刚结束
+            if (ICE_LEDGER_DBG) {
+                double rb = 0.0, tb = 0.0, refSum = 0.0, startSum = 0.0;
+                int bad = 0;
+                String first = "";
+                for (int js = 0; js < st.iceThickness.length; js++) {
+                    rb += -st.iceSaltFlux[js] * SEASON_SECONDS / OceanConstants.RHO_ICE;
+                    rb -= st.iceReturnWater[js] * SEASON_SECONDS / OceanConstants.RHO_ICE;
+                    tb += st.iceThickness[js] - iceVolSeasonStart[js];
+                    refSum += phase2IceStart[js];
+                    startSum += iceVolSeasonStart[js];
+                    if (Math.abs(phase2IceStart[js] - iceVolSeasonStart[js]) > 1.0e-12) {
+                        if (bad == 0) first = String.format(java.util.Locale.ROOT,
+                                " js=%d ref=%.6e start=%.6e now=%.6e",
+                                js, phase2IceStart[js], iceVolSeasonStart[js], st.iceThickness[js]);
+                        bad++;
+                    }
+                }
+                System.out.println(String.format(java.util.Locale.ROOT,
+                        "ICELEDGER block rec=%.6e true=%.6e gap=%.6e refSum=%.6e startSum=%.6e bad=%d%s",
+                        rb, tb, rb - tb, refSum, startSum, bad, first));
+            }
             // ★ 2026-11-11：每季混合层/冰步之后做一次对流调整（默认关 ⟹ 空操作）。
             convectiveMix(g, st, AdvectionDiffusionSolver.SEASON_SECONDS);
             if (STATE_TRACE) stateTrace(-2.5, st);   // 标记：对流调整之后、融冰之前
             // ★ 2026-11-12：对流掺上来的热量先融冰（见 meltIceFromSurfaceHeat 的说明）。
             meltIceFromSurfaceHeat(g, st, dt);
+            if (ICE_LEDGER_DBG) ledgerStage("afterMelt", st, iceVolSeasonStart);
             if (STATE_TRACE) stateTrace(-3.0, st);   // 标记：对流+表面热融冰之后
             // D2c：EVP 冰动力（默认关；未接输运前只更新 iceU/iceV/sig）。
             if (ICE_EVP_ON) IceDynamicsEVP.step(g, st, f, theta, dt);
             // Stage D：冰面积/体积/雪量的被动输运（需要 V2 的独立 aice）。
+            // ★ 2026-12-11（P21-b）：输运前把档位与 bulk 对齐 —— 否则第二个格点循环里的
+            //   核化/过冷增长/侧向融化（只写 bulk）会被 transport 结尾的 syncToState 覆盖。
+            if (Boolean.getBoolean("f3.trace")) {
+                // ★ F-3 临时仪器：冰输运前找速度最大（或非有限）的格点，连同其输入一起打印。
+                int worstQ = -1; double worstU = 0.0;
+                for (int q = 0; q < st.uF.length; q++) {
+                    double m = Math.max(Math.abs(st.uF[q]), Math.abs(st.vF[q]));
+                    if (!Double.isFinite(m)) { worstQ = q; worstU = m; break; }
+                    if (m > Math.abs(worstU)) { worstU = m; worstQ = q; }
+                }
+                if (worstQ >= 0) {
+                    int i = worstQ % nx, j = (worstQ / nx) % ny, k = worstQ / (nx * ny);
+                    int q0 = st.idx(i, j, 0);
+                    int jm = Math.max(0, j - 1), jp = Math.min(ny - 1, j + 1);
+                    System.out.println(String.format(java.util.Locale.ROOT,
+                        "F3TRACE uF=%.4e at=%d,%d k=%d wet=%b T0=%.3f h=%.3f | i0: T=%.3f h=%.3f wet=%b | i142: T=%.3f h=%.3f | j-1 T=%.3f j+1 T=%.3f",
+                        st.uF[worstQ], i, j, k, g.isWet(i, j), st.t[q0], st.mixedLayerDepth[j * nx + i],
+                        st.t[st.idx(0, j, 0)], st.mixedLayerDepth[j * nx + 0], g.isWet(0, j),
+                        st.t[st.idx(nx - 2, j, 0)], st.mixedLayerDepth[j * nx + nx - 2],
+                        st.t[st.idx(i, jm, 0)], st.t[st.idx(i, jp, 0)]));
+                }
+            }
+            if (ICE_TRANSPORT_ON && ICE_STATE_V2 && PHASE2) st.itd.reconcileToBulk(st);
             if (ICE_TRANSPORT_ON && ICE_STATE_V2) { if (PHASE2) st.itd.transport(st, f, theta, dt); else transportIce(g, st, f, theta, dt); }
+            if (ICE_LEDGER_DBG) ledgerStage("afterTransport", st, iceVolSeasonStart);
             if (EKMAN_UPWELL_ON) {
                 // ★ 2026-11-07 A：ML 水平平流按 SUBSTEPS×1 天推进（30 天一步显式 CFL 会爆）。
                 //   用 k=0 的投影面速度，避免把 h 以下的回流算进 ML 平均；无调参。
@@ -2186,6 +2404,24 @@ public final class AdvectionDiffusionSolver {
             if (res < 1.0e-3) break;
         }
         if (STATE_TRACE) stateTrace(_traceIn, st);   // A3 诊断臂（默认关）
+        // ★ 2026-12-11（P21-b 账本）：本季「记账的冰量交换」vs「真实的冰体积变化」。
+        //   换算：iceSaltFlux 是淡水口径 kg/(m²s) ⟹ Δv = −fw·dt/ρ_ice。
+        //   两者都必须等于「冰-海交换量」；不等 ⟹ 有体积变化没进这条账（输运/清理/二次记账）。
+        double _dvRec = 0.0, _dvTrue = 0.0;
+        for (int js = 0; js < st.iceThickness.length; js++) {
+            _dvRec += -st.iceSaltFlux[js] * SEASON_SECONDS / OceanConstants.RHO_ICE;
+            _dvRec -= st.iceReturnWater[js] * SEASON_SECONDS / OceanConstants.RHO_ICE;   // P21-b 通道
+            _dvTrue += st.iceThickness[js] - iceVolSeasonStart[js];
+        }
+        LAST_ICE_DV_REC = _dvRec;
+        LAST_ICE_DV_TRUE = _dvTrue;
+        if (ICE_LEDGER_DBG) {
+            System.out.println(String.format(java.util.Locale.ROOT,
+                    "ICELEDGER dvRec=%.6e dvTrue=%.6e gap=%.6e dvCleanup=%.6e",
+                    _dvRec, _dvTrue, _dvRec - _dvTrue, ICE_DV_CLEANUP - _clnAtEntry));
+        }
+        ICE_DV_REC_ALL += _dvRec;
+        ICE_DV_TRUE_ALL += _dvTrue;
         return new Result(outer, res);
     }
 
@@ -2499,6 +2735,11 @@ public final class AdvectionDiffusionSolver {
                             st.snowMeltFlux[js] += (dmV + dmS) / dt;
                             CellBudget.addW(CellBudget.W_ICE, js, dmV + dmS);
                             LAST_ICE_CLEANUP_KG += dmV + dmS;
+                            // ★ 2026-12-11（P21-b）：水由淡水通道还，**盐必须还**（4 psu）。
+                            //   记"水已还、盐未还"的那部分；盐度步按 S_ICE 补盐。雪（dmS）不含盐。
+                            st.iceReturnWater[js] += dmV / dt;
+                            ICE_DV_CLEANUP += dmV / (OceanConstants.RHO_ICE * dt) * dt;
+                            ICE_SALT_CLEANUP_KG += OceanConstants.S_ICE_BULK * dmV;
                         }
                         aNew = 0.0; vNew = 0.0; sNew = 0.0;
                     }
@@ -2545,6 +2786,10 @@ public final class AdvectionDiffusionSolver {
                         st.snowMeltFlux[js] += dmIce / dt;
                         CellBudget.addW(CellBudget.W_ICE, js, dmIce);
                         LAST_ICE_CLEANUP_KG += dmIce;
+                        // ★ 2026-12-11（P21-b）：这里把冰整体倒进**淡水**通道（snowMeltFlux），
+                        //   但默认**不还它的 4 psu 盐** ⟹ 海洋少收一笔盐。记体积，供对账/还原。
+                        ICE_DV_CLEANUP += dmIce / OceanConstants.RHO_ICE;
+                        ICE_SALT_CLEANUP_KG += OceanConstants.S_ICE_BULK * dmIce;
                     }
                     st.iceFraction[js] = 0.0;
                     st.iceThickness[js] = 0.0;
@@ -2557,6 +2802,17 @@ public final class AdvectionDiffusionSolver {
         // ★ 2026-12-07：输运守恒的最坏值（正值=造冰，负值=丢冰）。RIDGING 关闭时应当 ≈ 0。
         if (Math.abs(LAST_ICE_TRANSPORT_REL_ERR) > Math.abs(LAST_ICE_TRANSPORT_REL_ERR_MAX))
             LAST_ICE_TRANSPORT_REL_ERR_MAX = LAST_ICE_TRANSPORT_REL_ERR;
+    }
+
+    /** P21-b 调试（-Deoh.iceledger）：打印某一步之后的「记账 vs 真实」冰量。 */
+    private static void ledgerStage(String tag, OceanState st, double[] ice0) {
+        double rec = 0.0, tru = 0.0;
+        for (int js = 0; js < st.iceThickness.length; js++) {
+            rec += (-st.iceSaltFlux[js] - st.iceReturnWater[js]) * SEASON_SECONDS / OceanConstants.RHO_ICE;
+            tru += st.iceThickness[js] - ice0[js];
+        }
+        System.out.println(String.format(java.util.Locale.ROOT,
+                "ICELEDGER %-14s rec=%.6e true=%.6e gap=%.6e", tag, rec, tru, rec - tru));
     }
 
     /**
@@ -2605,6 +2861,10 @@ public final class AdvectionDiffusionSolver {
                         / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
                 double melted = Math.min(hi, capM);
                 st.iceThickness[js] = hi - melted;
+                // ★ 2026-12-11（P21-b）：本步只改 bulk，而 PHASE2 的真值在 itd.volume[]。
+                //   不同步 ⟹ 下一次 itd.transport 的 syncToState 会把这次融化**静默撤销**
+                //   （淡水/盐通量却已经记了）⟹ 海洋凭空多一份融水、少一份盐。
+                if (PHASE2 && st.itd.initialized) st.itd.scaleVolume(js, melted / Math.max(1.0e-12, hi));
                 // A-2 (2026-12-02): volume reaching zero must zero the AREA too.
                 // Definition a>0 <=> h>0. This routine runs before transportIce, so transport
                 // normally cleans it; but when transport is off (or a probe samples before
@@ -3614,6 +3874,17 @@ public final class AdvectionDiffusionSolver {
             st.itd.thermoStep(st, f, theta, dtSub, tf, i, j, js);
             st.itd.syncToState(st);
             st.fsd.reconcile(st, js);
+            // ★ 2026-12-11（P23 极区表面收支）：把 1-D 边界层接进 **PHASE2 的实际路径**。
+            //   为什么必须接：`advanceBoundaryLayer` 原来只在 legacy 冰分支里调用，而生产走 PHASE2
+            //   ⟹ 实测 ABL_ADV_CALLS=0，边界层**从未被推进**，`atmo()` 永远读它的初值（= 气候基线 Ta）。
+            //   后果：冰面 Ta 比融点低 20–30 K ⟹ 表面通量在 T=273.15 时为 −200…−400 W/m²
+            //   ⟹ 融化判据 q0+K(Tf−273.15)/R>0 永远不成立 ⟹ 冰只增不减。
+            //   这里用 thermoStep 解出的冰面温度推进同一列（默认 ATMOS_ABL_1D_ON=false ⟹ 空操作）。
+            {
+                double tsAbl = Double.isFinite(LAST_ICE_SURFACE_TEMP) ? LAST_ICE_SURFACE_TEMP : tf;
+                f.advanceBoundaryLayer(xw, zw, theta, dtSub, tsAbl,
+                        com.EyeOfHarmonyBuffer.sim.atmos.PrecipField.qSat(tsAbl));
+            }
             double dTedge = Math.max(0.0, st.t[q0] - tf);
             double delta = Math.sqrt(OceanConstants.K_WATER * dtSub
                     / (OceanConstants.RHO_REF * OceanConstants.C_OCEAN));

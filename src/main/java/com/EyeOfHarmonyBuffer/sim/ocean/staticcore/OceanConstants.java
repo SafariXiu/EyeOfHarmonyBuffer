@@ -36,6 +36,22 @@ public final class OceanConstants {
     public static final double RHO_ICE = 917.0;
     /** 熔化潜热 J/kg。 */
     public static final double L_FUSION = 3.34e5;
+
+    /**
+     * ★ 2026-12-11（P21 / 裁决 445）：**海冰 bulk 盐度** [psu = g/kg]。
+     *
+     * <p>出处（D1）：CICE issue #706《Add true salt flux computation》正文——
+     * 「...using the actual bulk salinity in the sea ice **instead of 4 psu**. This is essentially
+     * computing **d(hS)/dt** or salt volume change in the thermodynamics.」
+     * ⟹ 4 psu 是 CICE 的默认 bulk 盐度；正确形式是把盐当**冰体积上的示踪物**（d(h·S)/dt），
+     * 而不是把它折算成"纯淡水"的虚拟通量。证据：工作目录/中期/LIT-冰盐与卤水-2026-12-11.md §1–§2、
+     * 冰盐储库-设计-2026-12-11.md §4（round 4 核查记录）。
+     *
+     * <p>用法（唯一实现见 {@code PrognosticSalinity.iceExchangeSalinity}）：冰形态变化 dh 时
+     * 冰带走/归还的盐 = S_ICE_BULK × ρ_ice × dh；海洋一侧的净盐通量 = −(s − S_ICE_BULK) × 淡水通量。
+     * 结冰 ⟹ 海洋失去淡水（−s·fw 浓缩）但只付 S_ICE_BULK·fw 的盐；融冰 ⟹ 收回 4 psu 的水，不是纯淡水。
+     */
+    public static final double S_ICE_BULK = 4.0;
     /** 冰厚上限 m（仅 legacy SurfaceTemperatureSolver 用；3D 生产不加 cap）。 */
     public static final double ICE_MAX = 3.0;
 

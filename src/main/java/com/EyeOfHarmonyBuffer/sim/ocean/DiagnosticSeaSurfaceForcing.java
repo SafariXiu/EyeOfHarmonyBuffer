@@ -25,7 +25,11 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
     private final HashMap<Long, double[]> ATMO = new HashMap<>();
     private final HashMap<Long, AtmosphereBoundaryLayer1D> ABL = new HashMap<>();
     /** 2026-11-22 (#4)：默认关；打开才建 per-cell 1D ABL。 */
-    public static boolean ATMOS_ABL_1D_ON = false;
+    // ★ 2026-12-11（P23，A3-④：物理只有一条路）：原来的 `ATMOS_ABL_1D_ON` 开关**已删除**。
+    //   它曾默认关、且只在 legacy 冰分支里被推进 ⟹ 实测 ABL_ADV_CALLS=0：边界层从未运行，
+    //   atmo() 永远读初值（气候基线 Ta），于是冰面 Ta 比融点低 20–30 K、感热 150–880 W/m²、
+    //   融化判据永不成立、冰只增不减。接进 PHASE2 并验证后（极区 SH 156→31 W/m²、65°S 夏季出现
+    //   表面融化、年冰体积 −6.2%、26 门仅 T2 残差改善），**不再保留"关"的那一支**。
     public static long ABL_ATMO_CALLS = 0, ABL_ADV_CALLS = 0, ABL_STEP_CALLS = 0;
     public static double ABL_MIN_THETA = Double.POSITIVE_INFINITY;
     /** RS-P0 G6-1 landmine: cloud LW surface increment without a TOA/OLR counterpart -- warn once. */
@@ -67,7 +71,6 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
     }
 
     @Override public void advanceBoundaryLayer(int x, int z, double theta, double dt, double tsK, double qs) {
-        if (!ATMOS_ABL_1D_ON) return;
         AtmosphereBoundaryLayer1D c = ABL.get(ablKey(x, z));
         if (c == null || !Double.isFinite(c.theta[0])) return;
         ABL_ADV_CALLS++;
@@ -85,13 +88,8 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
     /** [ta, qa, chv, wind]；只依赖 (x,z,theta)。 */
     private double[] atmo(int x, int z, double theta) {
         long k = key(x, z, theta);
-        if (!Atmosphere.EQ_WALKER_ON && !AdvectionDiffusionSolver.D3_ICE_ATMOS_ON
-                && !ATMOS_ABL_1D_ON) {
-            // 2026-11-20 (D1b): 沃克开时缓存会挡住实时 SST 梯度 ⟹ 绕过
-            // 2026-11-21 D3: 冰面温度每轮变化 ⟹ 缓存必须绕过
-            double[] cached = ATMO.get(k);
-            if (cached != null) return cached;
-        }
+        // ★ 2026-12-11（P23）：边界层是**每列的状态**（每步都在变）⟹ atmo() 不再走 (x,z,θ) 缓存。
+        //   原来那条缓存的键不含 ABL 状态（A6「缓存键漏了输入」），P23 之前靠开关把缓存绕开。
         double ta = Atmosphere.surfaceTemp(x, z, seed, cell, theta);
         if (AdvectionDiffusionSolver.D3_ICE_ATMOS_ON && Atmosphere.ICE_PROVIDER != null) {
             Atmosphere.IceProvider p = Atmosphere.ICE_PROVIDER;
@@ -118,34 +116,40 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         double latRad = WorldContract.latOf(z);
         double windEff = Math.hypot(wind, Atmosphere.eddyWindSpeed10m(latRad, theta));
         double chv = Radiation.bulkCoeff(0.0, windEff);
-        if (ATMOS_ABL_1D_ON) {
-            AtmosphereBoundaryLayer1D c = ablFor(x, z, theta);
-            if (c != null && Double.isFinite(c.theta[0])) {
-                ABL_ATMO_CALLS++;
-                ABL_MIN_THETA = Math.min(ABL_MIN_THETA, c.theta[0]);
-                ABL_MAX_THETA = Math.max(ABL_MAX_THETA, c.theta[0]);
-                ta = c.theta[0];
-                qa = c.q[0];
-                u = c.u[0];
-                v = c.v[0];
-                wind = Math.hypot(u, v);
-                windEff = Math.hypot(wind, Atmosphere.eddyWindSpeed10m(latRad, theta));
-                chv = Radiation.bulkCoeff(0.0, windEff);
-            }
+        // ★ 2026-12-11（P23）：**表面通量一律用 1-D 边界层的最低层**（唯一路径）。
+        //   边界层每步由 AD 的冰步推进（advanceBoundaryLayer），顶层通过 K 廓线耦回自由大气。
+        AtmosphereBoundaryLayer1D c = ablFor(x, z, theta);
+        // ★ 2026-12-11（F-2）：四个量**都要**判有限。原来只判 theta[0]，而 q/u/v 由三对角隐式步给出，
+        //   一旦某步退化就可能出 NaN ⟹ chv/通量 NaN ⟹ 表层 T = NaN ⟹ 海洋速度爆炸
+        //   （实测 P3DOCEAN/NEVPDYN：PROGNOSTIC_T_NONFINITE 后 ICE_CFL_TOO_LARGE, uF=-1.29e6 m/s）。
+        if (c != null && Double.isFinite(c.theta[0]) && Double.isFinite(c.q[0])
+                && Double.isFinite(c.u[0]) && Double.isFinite(c.v[0])) {
+            ABL_ATMO_CALLS++;
+            ABL_MIN_THETA = Math.min(ABL_MIN_THETA, c.theta[0]);
+            ABL_MAX_THETA = Math.max(ABL_MAX_THETA, c.theta[0]);
+            ta = c.theta[0];
+            qa = c.q[0];
+            u = c.u[0];
+            v = c.v[0];
+            wind = Math.hypot(u, v);
+            windEff = Math.hypot(wind, Atmosphere.eddyWindSpeed10m(latRad, theta));
+            chv = Radiation.bulkCoeff(0.0, windEff);
         }
         // 2026-12-05：降水派生云量 cf 通道已删除（不守恒，且云的长波已由 applyCloud 双侧一致）。
         double[] a = new double[]{ta, qa, chv, windEff, u, v};
-        if (!Atmosphere.EQ_WALKER_ON && !AdvectionDiffusionSolver.D3_ICE_ATMOS_ON
-                && !ATMOS_ABL_1D_ON) {
-            if (ATMO.size() > 200000) ATMO.clear();
-            ATMO.put(k, a);
-        }
         return a;
     }
 
 
     /** ★ 2026-11-28：清空 atmo() 的记忆化（键只有 (x,z,θ)，不含 SST/冰 provider 状态）。 */
-    @Override public void clearMemo() { ATMO.clear(); }
+    @Override public void clearMemo() {
+        ATMO.clear();
+        // ★ 2026-12-11（P23）：边界层也必须清 —— 它是**每列的状态**，键是 (x,z)，
+        //   跨 `AnnualMap` 调用残留会让 M(x) 依赖"上一次调用"（MAPPURE 实测 differing 583455/995330）。
+        //   清空后每张年映射从气候态重新初始化边界层（它的小时级弛豫让这个近似足够小），
+        //   M 重新成为 x 的纯函数。ABL 若将来成为预报量，这条就该删掉（它已进 x）。
+        ABL.clear();
+    }
 
     private double[] tau(int x, int z, double theta) {
         // 2026-12-01：用含涡动风的 |U_eff|（atmo 的 a[3]）乘平均风方向。
@@ -271,7 +275,19 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
     }
 
     @Override public double snowfallMperS(int x, int z, double theta) {
-        double pMmDay = PrecipField.mmPerDay(x, z, seed, cell, theta, gradStep);
+        // ★★ 2026-12-10（A0-⑥ 一处实现）：降水只有一份 —— W-1 的 `P = E + C(W)`（收支一致）。
+        // 旧写法用 `PrecipField.mmPerDay`（EPS_C·ρ·q·w）是**第二份 P**：极区给出 1,236 mm/yr，
+        // 而本世界在该带只供得起 410（`PZONE` 实测）⟹ 雪量偏高 3 倍 ⟹ 冰无界增长。
+        // 只有在季推进尚未建立缓存时（例如单元测试直接调用）才回落到旧式。
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.OceanGrid lg =
+                com.EyeOfHarmonyBuffer.sim.ocean.staticcore.AtmosWater.LAST_GRID;
+        double pMmDay;
+        if (com.EyeOfHarmonyBuffer.sim.ocean.staticcore.AtmosWater.hasFlux() && lg != null) {
+            pMmDay = com.EyeOfHarmonyBuffer.sim.ocean.staticcore.AtmosWater.pKgM2S(
+                    lg.iOf(x), lg.jOf(z), lg.nx) * 86400.0;
+        } else {
+            pMmDay = PrecipField.mmPerDay(x, z, seed, cell, theta, gradStep);
+        }
         if (!(pMmDay > 0.0)) return 0.0;
         double ta = atmo(x, z, theta)[0];
         double f = (OceanConstants.T_RAIN - ta)
