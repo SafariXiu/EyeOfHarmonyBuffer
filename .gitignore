@@ -35,3 +35,7 @@ addon.local.gradle.kts
 addon.late.local.gradle
 addon.late.local.gradle.kts
 layout.json
+
+# Hub UI 设计稿（本地文档，不进版本库）
+/hub-design/
+

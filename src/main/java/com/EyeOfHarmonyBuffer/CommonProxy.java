@@ -27,8 +27,15 @@ public class CommonProxy {
         File fluidsConfigFile = new File(configDir, "fluids.cfg");
         File MachineLoaderConfigFile = new File(configDir, "MachineLoaderConfig.cfg");
         File FieldManagerCacheConfig = new File(configDir, "FieldManagerConfigSpec.cfg");
+        File hubConfigFile = new File(configDir, "hub.cfg");
 
-        Config.init(mainConfigFile, itemsConfigFile, fluidsConfigFile, MachineLoaderConfigFile, FieldManagerCacheConfig);
+        Config.init(
+            mainConfigFile,
+            itemsConfigFile,
+            fluidsConfigFile,
+            MachineLoaderConfigFile,
+            FieldManagerCacheConfig,
+            hubConfigFile);
         System.out.println("Fuck You Config");
     }
 

@@ -14,7 +14,8 @@ public final class Config {
         File itemsConfigFile,
         File fluidsConfigFile,
         File machineLoaderConfigFile,
-        File fieldManagerConfigFile
+        File fieldManagerConfigFile,
+        File hubConfigFile
     ) {
         if (initialized) {
             return;
@@ -25,6 +26,7 @@ public final class Config {
         FluidConfig.init(fluidsConfigFile);
         MachineLoaderConfig.init(machineLoaderConfigFile);
         FieldManagerConfigSpec.init(fieldManagerConfigFile);
+        HubConfig.init(hubConfigFile);
 
         initialized = true;
     }
@@ -37,6 +39,7 @@ public final class Config {
         FluidConfig.reloadConfig();
         MachineLoaderConfig.reloadConfig();
         FieldManagerConfigSpec.reloadConfig();
+        HubConfig.reloadConfig();
     }
 
     private static void ensureInitialized() {

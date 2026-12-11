@@ -1,0 +1,507 @@
+package com.EyeOfHarmonyBuffer.client.hub.gl;
+
+import com.EyeOfHarmonyBuffer.EyeOfHarmonyBuffer;
+import org.lwjgl.BufferUtils;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL15;
+import org.lwjgl.opengl.GL20;
+
+import java.nio.FloatBuffer;
+
+/**
+ * 纯色几何批处理器：把整个界面所有实心/描边图元收进<b>一个 VBO</b>，
+ * 每帧只做 <b>1 次 {@code glDrawArrays}</b>。
+ *
+ * <h3>为什么需要它</h3>
+ * 改造前每个矩形/线/弧段都是一次 {@code Tessellator.draw()}（客户端数组 + 状态切换），
+ * 整个界面每帧 300+ 次。在这套栈（Angelica 2.1.49 / GLSM DSA / lwjgl3ify）上，
+ * 这条旧路径不仅慢，而且状态不可控 —— 地图纹理那次"绑了等于没绑"就是同一个根因。
+ *
+ * <h3>实现要点</h3>
+ * <ul>
+ *   <li>顶点 = (设计空间 x, y) + RGBA，6 个 float；颜色逐顶点，所以一批里可以有任意多颜色</li>
+ *   <li>用 {@code GL_TRIANGLES}（每个四边形 6 个顶点）：核心模式下 {@code GL_QUADS} 不可用</li>
+ *   <li>顶点属性指针<b>每次 flush 都重设</b>，这样别的绘制（地图的 program、FontRenderer）
+ *       动过全局状态也不会污染我们</li>
+ *   <li>容量满了自动 flush 并继续追加，调用方无需关心</li>
+ * </ul>
+ */
+public final class HubGlBatch {
+
+    /** 顶点上限（超出会自动 flush）。 */
+    private static final int MAX_VERTS = 48000;
+    /**
+     * 每个顶点的 float 数：x, y, r, g, b, a, localX, localY, halfW, halfH, radius。
+     *
+     * <p>后 5 个是给圆角 SDF 用的：{@code radius < 0} 表示"这是普通多边形，跳过 SDF"。
+     * 这样圆角矩形和平直多边形可以混在同一批里，不需要拆成两次 draw call。
+     */
+    private static final int FLOATS_PER_VERT = 13;
+    private static final int STRIDE_BYTES = FLOATS_PER_VERT * 4;
+
+    private static final String VS = "#version 330 core\n" + "in vec4 Position;\n"
+        + "in vec4 Color;\n"
+        + "in vec2 SdfLocal;\n"
+        + "in vec2 SdfHalf;\n"
+        + "in float SdfRadius;\n"
+        + "in float SdfStroke;\n"
+        + "out vec4 vColor;\n"
+        + "out vec2 vLocal;\n"
+        + "out vec2 vHalf;\n"
+        + "out float vRadius;\n"
+        + "out float vStroke;\n"
+        + "out vec2 vLayout;\n"
+        + "uniform vec2 uOffset;\n"
+        + "uniform float uScale;\n"
+        + "uniform vec2 uFrame;\n"
+        + "uniform vec2 uPivot;\n"
+        + "uniform float uTilt;\n"
+        + "uniform float uCamDist;\n"
+        + "uniform float uDepthGain;\n"
+        + "uniform vec4 uMask;\n" + "uniform float uMaskOn;\n"
+        + "void main() {\n"
+        + "    vColor = Color;\n" + "    vec3 p = vec3(Position.xy - uPivot, Position.z * uDepthGain);\n"
+        + "    float cy = cos(uTilt), sy = sin(uTilt);\n"
+        + "    vec3 q = vec3(p.x, p.y * cy - p.z * sy, p.y * sy + p.z * cy);\n"
+        + "    float k = uCamDist / max(1.0, uCamDist - q.z);\n"
+        + "    vec2 s = q.xy * k + uPivot;\n"
+        + "    vLocal = SdfLocal;\n"
+        + "    vHalf = SdfHalf;\n"
+        + "    vRadius = SdfRadius;\n"
+        + "    vStroke = SdfStroke;\n"
+        + "    vLayout = Position.xy;\n"
+        + "    vec2 g = uOffset + s * uScale;\n"
+        + "    vec2 ndc = vec2(g.x / uFrame.x * 2.0 - 1.0, 1.0 - g.y / uFrame.y * 2.0);\n"
+        + "    gl_Position = vec4(ndc, 0.0, 1.0);\n"
+        + "}\n";
+
+    private static final String FS = "#version 330 core\n" + "in vec4 vColor;\n"
+        + "in vec2 vLocal;\n"
+        + "in vec2 vHalf;\n"
+        + "in float vRadius;\n"
+        + "in float vStroke;\n"
+        + "in vec2 vLayout;\n"
+        + "uniform vec4 uMask;\n"
+        + "uniform float uMaskOn;\n"
+        + "out vec4 fragColor;\n"
+        + "void main() {\n"
+        + "    if (uMaskOn > 0.5 && (vLayout.x < uMask.x || vLayout.x > uMask.z || vLayout.y < uMask.y"
+        + " || vLayout.y > uMask.w)) { discard; }\n"
+        + "    if (vRadius >= 0.0) {\n"
+        + "        vec2 q = abs(vLocal) - vHalf + vec2(vRadius);\n"
+        + "        float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - vRadius;\n"
+        + "        float aa = max(fwidth(d), 0.001);\n"
+        + "        float a;\n"
+        + "        if (vStroke > 0.0) {\n"
+        + "            float ring = abs(d) - vStroke * 0.5;\n"
+        + "            a = 1.0 - smoothstep(-aa, aa, ring);\n"
+        + "        } else {\n"
+        + "            a = 1.0 - smoothstep(-aa, aa, d);\n"
+        + "        }\n"
+        + "        if (a <= 0.002) discard;\n"
+        + "        fragColor = vec4(vColor.rgb, vColor.a * a);\n"
+        + "    } else {\n"
+        + "        fragColor = vColor;\n"
+        + "    }\n"
+        + "}\n";
+
+    private static final float[] DATA = new float[MAX_VERTS * FLOATS_PER_VERT];
+    private static int used;
+    private static int program = -1;
+    private static int vbo = -1;
+    private static int uOffset = -1;
+    private static int uScale = -1;
+    private static int uFrame = -1;
+    private static int uPivot = -1;
+    private static int uTilt = -1;
+    private static int uCamDist = -1;
+    private static int uDepthGain = -1;
+    private static int uMask = -1;
+    private static int uMaskOn = -1;
+    private static boolean maskOn;
+    /** 当前绘制的图层深度（由调用方设定，写进每个顶点）。 */
+    private static float currentZ;
+    private static FloatBuffer upload;
+    private static boolean failed;
+    private static boolean started;
+
+    private HubGlBatch() {}
+
+    /** 批处理是否可用（着色器编译成功且在 begin/end 之间）。 */
+    public static boolean active() {
+        return started && program > 0 && !failed;
+    }
+
+    /** 3D 管线是否已就绪（不看是否处于 begin/end 之间，文字投影用它判断）。 */
+    public static boolean enabled() {
+        return program > 0 && !failed;
+    }
+
+    public static void begin(float offX, float offY, float scale, float frameW, float frameH) {
+        if (!ensure()) {
+            return;
+        }
+        started = true;
+        used = 0;
+        GL20.glUseProgram(program);
+        GL20.glUniform2f(uOffset, offX, offY);
+        GL20.glUniform1f(uScale, scale);
+        GL20.glUniform2f(uFrame, frameW, frameH);
+        GL20.glUniform2f(uPivot, 960f, 540f);
+        GL20.glUniform1f(uTilt, TILT);
+        GL20.glUniform1f(uCamDist, CAM_DIST);
+        GL20.glUniform1f(uDepthGain, DEPTH_GAIN);
+        maskOn = false;
+        GL20.glUniform1f(uMaskOn, 0f);
+        GL20.glUniform4f(uMask, 0f, 0f, 0f, 0f);
+    }
+
+    /**
+     * 开启蒙版：只有落在该矩形（<b>布局坐标</b>，不是屏幕坐标）内的像素才绘制。
+     *
+     * <p>为什么不用 {@code glScissor}：scissor 是屏幕空间的轴对齐矩形，
+     * 而我们的内容经过倾斜 + 透视，布局矩形投影后是梯形，scissor 对不上；
+     * 在着色器里用布局坐标判断，天然跟着 3D 变换走。
+     */
+    public static void setMask(float x0, float y0, float x1, float y1) {
+        if (!active()) {
+            return;
+        }
+        flush();
+        maskOn = true;
+        GL20.glUniform4f(uMask, x0, y0, x1, y1);
+        GL20.glUniform1f(uMaskOn, 1f);
+    }
+
+    public static void clearMask() {
+        if (!active() || !maskOn) {
+            return;
+        }
+        flush();
+        maskOn = false;
+        GL20.glUniform1f(uMaskOn, 0f);
+    }
+
+    /**
+     * 反投影：把屏幕（设计空间已投影后的坐标）还原到某一图层的布局平面。
+     *
+     * <p>渲染走了倾斜 + 透视，命中检测必须走逆变换，否则"看到的"和"点得到的"会错位。
+     * 由于透视缩放系数 {@code k} 依赖 {@code q.z}、而 {@code q.z} 又依赖未知的 {@code p.y}，
+     * 这是个不动点方程，用几次迭代收敛（倾角小，3~4 次就够）。
+     *
+     * @param z 该图层的深度（必须和绘制时用的一致）
+     * @param out 输出 {布局 x, 布局 y}
+     */
+    public static void unproject(float sx, float sy, float z, float[] out) {
+        if (!enabled()) {
+            out[0] = sx;
+            out[1] = sy;
+            return;
+        }
+        float pz = z * DEPTH_GAIN;
+        float cy = (float) Math.cos(TILT);
+        float sy2 = (float) Math.sin(TILT);
+        if (Math.abs(cy) < 1.0e-4f) {
+            out[0] = sx;
+            out[1] = sy;
+            return;
+        }
+        float k = 1f;
+        float px = 0f;
+        float py = 0f;
+        for (int i = 0; i < 6; i++) {
+            px = (sx - 960f) / k;
+            float qy = (sy - 540f) / k;
+            py = (qy + pz * sy2) / cy;
+            float qz = py * sy2 + pz * cy;
+            k = CAM_DIST / Math.max(1f, CAM_DIST - qz);
+        }
+        out[0] = px + 960f;
+        out[1] = py + 540f;
+    }
+
+    /** 设定后续图元所在的图层深度。 */
+    public static void setZ(float z) {
+        currentZ = z;
+    }
+
+    public static float z() {
+        return currentZ;
+    }
+
+    // ---- 透视参数（可按配置覆盖） ----
+    /** 倾斜角（弧度）。0 = 正视；越大越像"从上往下看一块表"。 */
+    public static float TILT = (float) Math.toRadians(12.0);
+    /** 相机距离（设计空间）。越小透视越强。 */
+    public static float CAM_DIST = 2400f;
+    /** 图层号到 z 的放大倍数。 */
+    public static float DEPTH_GAIN = 14f;
+
+    public static void end() {
+        if (!started) {
+            return;
+        }
+        flush();
+        started = false;
+        GL20.glUseProgram(0);
+    }
+
+    /** 别的绘制要接管状态时调用（例如地图的 program 或 FontRenderer）。 */
+    public static void suspend() {
+        if (!active()) {
+            return;
+        }
+        flush();
+        GL20.glUseProgram(0);
+    }
+
+    /** 接管结束后恢复。 */
+    public static void resume() {
+        if (!started || program <= 0 || failed) {
+            return;
+        }
+        GL20.glUseProgram(program);
+    }
+
+    /** 一个四边形（逆时针或顺时针均可，不剔除面）。 */
+    public static void quad(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, int argb) {
+        if (!active()) {
+            return;
+        }
+        if (used + 6 * FLOATS_PER_VERT > DATA.length) {
+            flush();
+        }
+        float a = (argb >>> 24 & 255) / 255f;
+        if (a <= 0f) {
+            return;
+        }
+        float r = (argb >> 16 & 255) / 255f;
+        float g = (argb >> 8 & 255) / 255f;
+        float b = (argb & 255) / 255f;
+        // 两个三角形：(0,1,2) + (0,2,3)
+        putVertex(x0, y0, r, g, b, a);
+        putVertex(x1, y1, r, g, b, a);
+        putVertex(x2, y2, r, g, b, a);
+        putVertex(x0, y0, r, g, b, a);
+        putVertex(x2, y2, r, g, b, a);
+        putVertex(x3, y3, r, g, b, a);
+    }
+
+    /** 三角形（用末点重复的退化四边形表达）。 */
+    public static void triangle(float x0, float y0, float x1, float y1, float x2, float y2, int argb) {
+        quad(x0, y0, x1, y1, x2, y2, x2, y2, argb);
+    }
+
+    private static void putVertex(float x, float y, float r, float g, float b, float a) {
+        putVertex(x, y, r, g, b, a, 0f, 0f, 0f, 0f, -1f, -1f);
+    }
+
+    private static void putVertex(float x, float y, float r, float g, float b, float a, float lx, float ly, float hx,
+        float hy, float radius, float stroke) {
+        int i = used;
+        DATA[i] = x;
+        DATA[i + 1] = y;
+        DATA[i + 2] = currentZ;
+        DATA[i + 3] = r;
+        DATA[i + 4] = g;
+        DATA[i + 5] = b;
+        DATA[i + 6] = a;
+        DATA[i + 7] = lx;
+        DATA[i + 8] = ly;
+        DATA[i + 9] = hx;
+        DATA[i + 10] = hy;
+        DATA[i + 11] = radius;
+        DATA[i + 12] = stroke;
+        used = i + FLOATS_PER_VERT;
+    }
+
+    /**
+     * 与着色器同一套变换，把设计坐标 + 深度投影到屏幕（仍在设计空间）。
+     * 文字走 {@code FontRenderer}，没法进 VBO，就靠这个函数算位置与缩放。
+     *
+     * @param out 输出 {屏幕x, 屏幕y, 透视缩放系数}
+     */
+    public static void project(float x, float y, float z, float[] out) {
+        float px = x - 960f;
+        float py = y - 540f;
+        float pz = z * DEPTH_GAIN;
+        float cy = (float) Math.cos(TILT);
+        float sy = (float) Math.sin(TILT);
+        float qx = px;
+        float qy = py * cy - pz * sy;
+        float qz = py * sy + pz * cy;
+        float k = CAM_DIST / Math.max(1f, CAM_DIST - qz);
+        out[0] = qx * k + 960f;
+        out[1] = qy * k + 540f;
+        out[2] = k;
+    }
+
+    /**
+     * 圆角矩形：圆角由片元着色器的 SDF 算，带 1px 抗锯齿，
+     * 和平直多边形共用同一批，不增加 draw call。
+     */
+    public static void roundRect(float x, float y, float w, float h, float radius, int argb) {
+        roundRectInternal(x, y, w, h, radius, -1f, argb);
+    }
+
+    /** 圆角描边环：只画距离场边界 ±thickness/2 的一圈。 */
+    public static void roundRectOutline(float x, float y, float w, float h, float radius, float thickness, int argb) {
+        roundRectInternal(x, y, w, h, radius, thickness, argb);
+    }
+
+    private static void roundRectInternal(float x, float y, float w, float h, float radius, float stroke, int argb) {
+        if (!active() || w <= 0f || h <= 0f) {
+            return;
+        }
+        float a = (argb >>> 24 & 255) / 255f;
+        if (a <= 0f) {
+            return;
+        }
+        if (used + 6 * FLOATS_PER_VERT > DATA.length) {
+            flush();
+        }
+        float r = (argb >> 16 & 255) / 255f;
+        float g = (argb >> 8 & 255) / 255f;
+        float b = (argb & 255) / 255f;
+        float hx = w * 0.5f;
+        float hy = h * 0.5f;
+        float rr = Math.min(radius, Math.min(hx, hy));
+        float cx = x + hx;
+        float cy = y + hy;
+        // 四个角：左上、左下、右下、右上
+        float[][] corners = { { x, y }, { x, y + h }, { x + w, y + h }, { x + w, y } };
+        int[] order = { 0, 1, 2, 0, 2, 3 };
+        for (int idx : order) {
+            float[] c = corners[idx];
+            putVertex(c[0], c[1], r, g, b, a, c[0] - cx, c[1] - cy, hx, hy, rr, stroke);
+        }
+    }
+
+    /** 上传并绘制已累积的顶点。 */
+    public static void flush() {
+        if (!started || used <= 0) {
+            return;
+        }
+        int verts = used / FLOATS_PER_VERT;
+        upload.clear();
+        upload.put(DATA, 0, used);
+        upload.flip();
+
+        GL11.glDisable(GL11.GL_ALPHA_TEST);
+        GL11.glDisable(GL11.GL_DEPTH_TEST);
+        GL11.glDisable(GL11.GL_CULL_FACE);
+        GL11.glEnable(GL11.GL_BLEND);
+        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vbo);
+        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, upload, GL15.GL_STREAM_DRAW);
+
+        // 每次都重设属性指针：别的绘制可能动过全局顶点数组状态
+        GL20.glEnableVertexAttribArray(0);
+        GL20.glVertexAttribPointer(0, 3, GL11.GL_FLOAT, false, STRIDE_BYTES, 0L);
+        GL20.glEnableVertexAttribArray(1);
+        GL20.glVertexAttribPointer(1, 4, GL11.GL_FLOAT, false, STRIDE_BYTES, 12L);
+        GL20.glEnableVertexAttribArray(2);
+        GL20.glVertexAttribPointer(2, 2, GL11.GL_FLOAT, false, STRIDE_BYTES, 28L);
+        GL20.glEnableVertexAttribArray(3);
+        GL20.glVertexAttribPointer(3, 2, GL11.GL_FLOAT, false, STRIDE_BYTES, 36L);
+        GL20.glEnableVertexAttribArray(4);
+        GL20.glVertexAttribPointer(4, 1, GL11.GL_FLOAT, false, STRIDE_BYTES, 44L);
+        GL20.glEnableVertexAttribArray(5);
+        GL20.glVertexAttribPointer(5, 1, GL11.GL_FLOAT, false, STRIDE_BYTES, 48L);
+
+        GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, verts);
+
+        GL20.glDisableVertexAttribArray(0);
+        GL20.glDisableVertexAttribArray(1);
+        GL20.glDisableVertexAttribArray(2);
+        GL20.glDisableVertexAttribArray(3);
+        GL20.glDisableVertexAttribArray(4);
+        GL20.glDisableVertexAttribArray(5);
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
+
+        used = 0;
+        if (program <= 0) {
+            return;
+        }
+        // 继续累积下一批时 program 仍需绑定
+        if (started) {
+            GL20.glUseProgram(program);
+        }
+    }
+
+    public static void close() {
+        if (program > 0) {
+            GL20.glDeleteProgram(program);
+            program = -1;
+        }
+        if (vbo > 0) {
+            GL15.glDeleteBuffers(vbo);
+            vbo = -1;
+        }
+        started = false;
+        used = 0;
+    }
+
+    // ==================== 初始化 ====================
+
+    private static boolean ensure() {
+        if (program > 0) {
+            return true;
+        }
+        if (failed) {
+            return false;
+        }
+        try {
+            program = buildProgram();
+            uOffset = GL20.glGetUniformLocation(program, "uOffset");
+            uScale = GL20.glGetUniformLocation(program, "uScale");
+            uFrame = GL20.glGetUniformLocation(program, "uFrame");
+            uPivot = GL20.glGetUniformLocation(program, "uPivot");
+            uTilt = GL20.glGetUniformLocation(program, "uTilt");
+            uCamDist = GL20.glGetUniformLocation(program, "uCamDist");
+            uDepthGain = GL20.glGetUniformLocation(program, "uDepthGain");
+            uMask = GL20.glGetUniformLocation(program, "uMask");
+            uMaskOn = GL20.glGetUniformLocation(program, "uMaskOn");
+            vbo = GL15.glGenBuffers();
+            upload = BufferUtils.createFloatBuffer(MAX_VERTS * FLOATS_PER_VERT);
+            EyeOfHarmonyBuffer.LOGGER.info("[EOHB][hub] solid batch ready (program={})", program);
+            return true;
+        } catch (Throwable t) {
+            failed = true;
+            EyeOfHarmonyBuffer.LOGGER.error("[EOHB][hub] solid batch shader 编译失败", t);
+            return false;
+        }
+    }
+
+    private static int buildProgram() {
+        int vs = compile(GL20.GL_VERTEX_SHADER, VS);
+        int fs = compile(GL20.GL_FRAGMENT_SHADER, FS);
+        int id = GL20.glCreateProgram();
+        GL20.glAttachShader(id, vs);
+        GL20.glAttachShader(id, fs);
+        GL20.glBindAttribLocation(id, 0, "Position");
+        GL20.glBindAttribLocation(id, 1, "Color");
+        GL20.glBindAttribLocation(id, 2, "SdfLocal");
+        GL20.glBindAttribLocation(id, 3, "SdfHalf");
+        GL20.glBindAttribLocation(id, 4, "SdfRadius");
+        GL20.glBindAttribLocation(id, 5, "SdfStroke");
+        GL20.glLinkProgram(id);
+        if (GL20.glGetProgrami(id, GL20.GL_LINK_STATUS) == 0) {
+            throw new IllegalStateException("link failed: " + GL20.glGetProgramInfoLog(id, 4096));
+        }
+        GL20.glDeleteShader(vs);
+        GL20.glDeleteShader(fs);
+        return id;
+    }
+
+    private static int compile(int type, String src) {
+        int shader = GL20.glCreateShader(type);
+        GL20.glShaderSource(shader, src);
+        GL20.glCompileShader(shader);
+        if (GL20.glGetShaderi(shader, GL20.GL_COMPILE_STATUS) == 0) {
+            throw new IllegalStateException("compile failed: " + GL20.glGetShaderInfoLog(shader, 4096));
+        }
+        return shader;
+    }
+}

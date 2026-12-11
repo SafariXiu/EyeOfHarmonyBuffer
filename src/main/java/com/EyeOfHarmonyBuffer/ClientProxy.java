@@ -4,6 +4,9 @@ import codechicken.nei.api.API;
 import com.EyeOfHarmonyBuffer.client.CommandOpenConfig;
 import com.EyeOfHarmonyBuffer.client.ExternalBlockTextures;
 import com.EyeOfHarmonyBuffer.client.OrundumConnectorHudHandler;
+import com.EyeOfHarmonyBuffer.client.hub.CommandHub;
+import com.EyeOfHarmonyBuffer.client.hub.HubClientEvents;
+import com.EyeOfHarmonyBuffer.client.hub.HubEntries;
 import com.EyeOfHarmonyBuffer.client.ReactorClientEventHandler;
 import com.EyeOfHarmonyBuffer.client.orbitalrailgun.RailgunClientEvents;
 import com.EyeOfHarmonyBuffer.client.renderer.block.RbmkChannelBatchRenderer;
@@ -104,6 +107,13 @@ public class ClientProxy extends CommonProxy {
             new com.EyeOfHarmonyBuffer.client.transition.TransitionRenderEvents();
         FMLCommonHandler.instance().bus().register(transitionEvents);
         MinecraftForge.EVENT_BUS.register(transitionEvents);
+
+        // Hub 主界面（ESC 拦截 + 入口表）：事件必须在 INPUT 阶段就位，所以放在 init
+        HubEntries.init();
+        HubClientEvents hubEvents = new HubClientEvents();
+        FMLCommonHandler.instance().bus().register(hubEvents);
+        MinecraftForge.EVENT_BUS.register(hubEvents);
+        ClientCommandHandler.instance.registerCommand(new CommandHub());
     }
 
     @SideOnly(Side.CLIENT)

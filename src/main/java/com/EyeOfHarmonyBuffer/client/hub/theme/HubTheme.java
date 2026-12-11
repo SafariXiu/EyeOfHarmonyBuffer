@@ -1,0 +1,98 @@
+package com.EyeOfHarmonyBuffer.client.hub.theme;
+
+/**
+ * Hub 界面的视觉常量（配色 + 度量）。
+ *
+ * <p>取值来自参考图的实测采样：主色为 {@code #F7D726}~{@code #FFEF00} 的黄，
+ * 底色是 {@code #090C0C} 级别的近黑，卡片是 {@code #CBC8BE} 的暖灰。
+ *
+ * <p>所有颜色一律 ARGB（{@code 0xAARRGGBB}），和 {@code HoloDraw} 的约定一致。
+ * 改这里就等于换皮，别在绘制代码里写字面量颜色。
+ */
+public final class HubTheme {
+
+    private HubTheme() {}
+
+    // ==================== 主色 ====================
+
+    /** 工业黄：主强调色、选中态、主按钮。 */
+    public static final int ACCENT = 0xFFF7D726;
+    /** 高亮黄（更亮，用在光晕/内描边）。 */
+    public static final int ACCENT_BRIGHT = 0xFFFFEF00;
+    /** 半透明黄，用于色块填充。 */
+    public static final int ACCENT_FILL = 0x55F7D726;
+    /** 告警橙（通知点）。 */
+    public static final int DANGER = 0xFFFF7A1A;
+    /** 电源键（退出存档）的红色。 */
+    public static final int POWER_RED = 0xFFE23B2E;
+    /** 电源键底色（压暗的红）。 */
+    public static final int POWER_BG = 0xB3401410;
+
+    // ==================== 底色 ====================
+
+    /** 全屏压暗层。 */
+    public static final int BACKDROP = 0xE6050708;
+    /** 深色面板（顶部条/底部条）。 */
+    public static final int PANEL_DARK = 0xC0121512;
+    /** 背景网格线。 */
+    public static final int GRID = 0x14FFFFFF;
+
+    // ==================== 卡片 ====================
+
+    /** 卡片底色（暖灰，参考图实测 #CBC8BE）。 */
+    public static final int CARD_BG = 0xD8CBC8BE;
+    /** 卡片 hover 底色（更亮）。 */
+    public static final int CARD_BG_HOVER = 0xF2E2DFD2;
+    /** 卡片描边。 */
+    public static final int CARD_BORDER = 0x99FFFFFF;
+    /** 底层：不透明灰板（无图标）。 */
+    public static final int CARD_PLATE = 0xC06A6A62;
+    public static final int CARD_PLATE_HOVER = 0xD0808076;
+    /** 上层：白色半透明板（带图标与文字）。 */
+    public static final int CARD_FRONT = 0xB8F0F0E8;
+    public static final int CARD_FRONT_HOVER = 0xDAFFFFFF;
+    /** 距本体 3px 的 1px 圆角描边。 */
+    public static final int CARD_RING = 0x66FFFFFF;
+
+    // ==================== 图层深度（0 = 世界平面，越大越靠近观察者） ====================
+    public static final float Z_MAP = 1f;
+    public static final float Z_ARC_YELLOW = 2f;
+    public static final float Z_SLOT_PLATE = 3f;
+    public static final float Z_ARC_WHITE = 4f;
+    public static final float Z_SLOT_FRONT = 5f;
+    public static final float Z_BOTTOM_BTN = 6f;
+    public static final float Z_PANEL = 10f;
+    public static final float Z_LEFT_FRONT = 12f;
+    /** 卡片上的深色文字/图标。 */
+    public static final int CARD_INK = 0xFF15180F;
+
+    // ==================== 文字 ====================
+
+    public static final int TEXT = 0xFFFFFFFF;
+    public static final int TEXT_DIM = 0xFF9AA09A;
+    public static final int TEXT_ACCENT = 0xFFF7D726;
+
+    // ==================== 线条 ====================
+
+    /** 主环亮弧。 */
+    public static final int RING_BRIGHT = 0xF2FFFFFF;
+    /** 主环暗弧/内描边。 */
+    public static final int RING_DIM = 0x4DFFFFFF;
+    /** 细分割线。 */
+    public static final int LINE_SOFT = 0x33FFFFFF;
+
+    // ==================== 度量（设计空间像素） ====================
+
+    /** 描边基准线宽。 */
+    public static final float BORDER = 1.5f;
+    /** 卡片平行四边形斜切量。 */
+    public static final float SKEW = 14f;
+    /** 元文字（小号）设计尺寸。 */
+    public static final float FONT_SMALL = 15f;
+    /** 正文设计尺寸。 */
+    public static final float FONT_BODY = 19f;
+    /** 卡片标题设计尺寸。 */
+    public static final float FONT_TITLE = 24f;
+    /** 数字/数值设计尺寸。 */
+    public static final float FONT_NUMBER = 34f;
+}
