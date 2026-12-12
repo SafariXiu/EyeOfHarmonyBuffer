@@ -31,16 +31,24 @@ public final class HubMapTexture {
     /** 纹理边长。 */
     public static final int SIZE = 512;
 
-    // ---- 样式 A（默认）：按海拔分层着色（hypsometric tint）----
-    // 水/低地/高地/岩石/峰顶，配合晕渲就是一张能读的地形图。
-    private static final int C_WATER_DEEP = 0xFF22303A;
-    private static final int C_WATER_SHALLOW = 0xFF2E4650;
-    private static final int C_LOWLAND = 0xFF4A5240;
-    private static final int C_UPLAND = 0xFF5F6549;
-    private static final int C_ROCK = 0xFF6E6C5B;
-    private static final int C_PEAK = 0xFF8C8A79;
-    private static final int C_LINE_LOW = 0xFF8E9868;
-    private static final int C_LINE_HIGH = 0xFFEDE9A6;
+    // ---- 底色：中性灰阶（水 / 低地 / 高地 / 岩石 / 峰顶）----
+    // 不再用草绿：底只负责"明暗与层次"，颜色信息全部交给等高线。
+    // 保留一点点冷调，避免纯灰发脏。
+    private static final int C_WATER_DEEP = 0xFF1A2124;
+    private static final int C_WATER_SHALLOW = 0xFF2A3337;
+    private static final int C_LOWLAND = 0xFF494D4E;
+    private static final int C_UPLAND = 0xFF5C6061;
+    private static final int C_ROCK = 0xFF73777A;
+    private static final int C_PEAK = 0xFF9A9E9F;
+
+    // ---- 等高线：按海拔取色，低处偏蓝、高处偏黄（三档插值）----
+    private static final int C_LINE_LOW = 0xFF2F5FBF;
+    private static final int C_LINE_MID = 0xFF3FB0A8;
+    private static final int C_LINE_HIGH = 0xFFF2D64B;
+    /** 取色跨度下限（格）：地形太平也要有 24 格的色域，否则整片同色。 */
+    private static final float MIN_LINE_SPAN = 24f;
+    /** 跨度量化步长（格）：按它对齐，避免走一格就整体重新上色。 */
+    private static final float LINE_SPAN_QUANT = 16f;
 
     // ---- 样式 B：分带填灰（等高线之间的区域各填一个灰阶）----
     private static final int C_BAND_LO = 0xFF2C2E2B;
@@ -157,6 +165,10 @@ public final class HubMapTexture {
         if (hMax - hMin < 1f) {
             hMax = hMin + 1f;
         }
+        // 等高线色域：按本图高度范围、量化到 16 格、以中值对中
+        float lineSpan = Math.max(MIN_LINE_SPAN, Math.round((hMax - hMin) / LINE_SPAN_QUANT) * LINE_SPAN_QUANT);
+        float lineLo = (hMin + hMax) * 0.5f - lineSpan * 0.5f;
+
         // 分带序号的范围：用来把"第几条带"归一化成灰度，保证任何维度都有足够层数
         int bandLo = (int) Math.floor(hMin / CONTOUR_INTERVAL);
         int bandHi = (int) Math.floor(hMax / CONTOUR_INTERVAL);
@@ -223,10 +235,10 @@ public final class HubMapTexture {
                     if (grayscale) {
                         line = isIndex ? C_LINE_GRAY_INDEX : C_LINE_GRAY;
                     } else {
-                        // 彩色样式：线色随海拔偏暖变亮
-                        line = blend(C_LINE_LOW, C_LINE_HIGH, (hv - hMin) / (hMax - hMin));
+                        // 彩色样式：等高线自己扛海拔信息 —— 低处蓝、高处黄
+                        line = contourTint(hv, lineLo, lineSpan);
                         if (isIndex) {
-                            line = scale(line, 1.22f);
+                            line = scale(line, 1.3f);
                         }
                     }
                     if (dist < thickness * 0.42f) {
@@ -243,9 +255,30 @@ public final class HubMapTexture {
     }
 
     /**
-     * 样式 A：按海拔分层着色（水 → 低地 → 高地 → 岩石 → 峰顶）。
+     * 等高线按海拔取色：{@link #C_LINE_LOW 蓝} → {@link #C_LINE_MID 青} → {@link #C_LINE_HIGH 黄}。
      *
-     * <p>地形图的通用表达，不看等高线也能一眼分出河谷/台地/山脊/雪线。
+     * <p>色域对齐到<b>本图的实际高度范围</b>，而不是固定相对海平面 ——
+     * 后者的实测问题是：地形全在 60~80 时，整张图都落在色标最下面一成，全是蓝的，
+     * 完全没有区分度。改成按本图范围后，起伏总能吃满蓝→黄。
+     *
+     * <p>为了不让"走一步就重新上色"，范围<b>量化到 16 格一档</b>并以中值对中：
+     * 只有跨过 16 格边界时整体色标才会重排。
+     */
+    private static int contourTint(float h, float lo, float span) {
+        float t = (h - lo) / span;
+        if (t < 0f) {
+            t = 0f;
+        } else if (t > 1f) {
+            t = 1f;
+        }
+        return t < 0.5f ? blend(C_LINE_LOW, C_LINE_MID, t * 2f) : blend(C_LINE_MID, C_LINE_HIGH, (t - 0.5f) * 2f);
+    }
+
+    /**
+     * 样式 A：按海拔分层着色（水 → 低地 → 高地 → 岩石 → 峰顶），现在是<b>中性灰阶</b>。
+     *
+     * <p>底只表达"明暗与层次"（叠加晕渲后读得出河谷/台地/山脊），
+     * 高程信息由等高线的蓝→黄渐变承担。
      * 只依赖高度，所以换任何维度、任何模组地形都成立。
      */
     private static int hypsometric(float h, float sea) {

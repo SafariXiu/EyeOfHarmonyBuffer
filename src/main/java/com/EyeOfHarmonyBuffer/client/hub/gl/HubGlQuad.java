@@ -54,19 +54,28 @@ public final class HubGlQuad {
         + "    vec2 s = q.xy * k + uPivot;\n"
         + "    vec2 g = uOffset + s * uScale;\n"
         + "    vec2 ndc = vec2(g.x / uFrame.x * 2.0 - 1.0, 1.0 - g.y / uFrame.y * 2.0);\n"
-        + "    gl_Position = vec4(ndc, 0.0, 1.0);\n"
+        // w = 1/k 是这条投影的齐次权重：交给 GPU 做透视校正插值，
+        // UV 才会在设计空间里线性分布。
+        // 若用 w = 1（仿射），整张圆盘会被"线性拉伸"贴在梯形上，
+        // 而箭头是按投影公式逐点算的 —— 两者在盘心处错开最多，30° 倾角下约 42 设计像素（≈24 格）。
+        // 表现就是"地图内容和箭头对不上，而且只差南北方向"。
+        + "    float w = 1.0 / k;\n"
+        + "    gl_Position = vec4(ndc * w, 0.0, w);\n"
         + "}\n";
 
     private static final String FS = "#version 330 core\n" + "in vec2 vUV;\n"
         + "out vec4 fragColor;\n"
         + "uniform sampler2D uTex;\n"
         + "uniform vec4 uTint;\n"
+        // uUv = 视口在整张地图纹理里对应的子矩形 (u0, v0, u1, v1)：
+        // 玩家在纹理里的位置被摆到 uv=0.5，于是"箭头钉在盘心、地图平移"。
+        + "uniform vec4 uUv;\n"
         + "void main() {\n"
         + "    vec2 d = vUV - vec2(0.5);\n"
         + "    float r = length(d) * 2.0;\n"
         + "    float a = 1.0 - smoothstep(0.985, 1.0, r);\n"
         + "    if (a <= 0.002) discard;\n"
-        + "    vec4 c = texture(uTex, vUV);\n"
+        + "    vec4 c = texture(uTex, mix(uUv.xy, uUv.zw, vUV));\n"
         // 边缘暗角：圆盘最外 ~0.016R（约 8 设计像素）渐变压黑，像地形图收边
         + "    float edge = smoothstep(0.984, 1.0, r);\n"
         + "    vec3 col = c.rgb * uTint.rgb * (1.0 - edge * 0.85);\n"
@@ -81,6 +90,7 @@ public final class HubGlQuad {
     private int uFrame = -1;
     private int uTex = -1;
     private int uTint = -1;
+    private int uUv = -1;
     private boolean failed;
 
     public boolean ready() {
@@ -114,7 +124,8 @@ public final class HubGlQuad {
             uFrame = GL20.glGetUniformLocation(program, "uFrame");
             uTex = GL20.glGetUniformLocation(program, "uTex");
             uTint = GL20.glGetUniformLocation(program, "uTint");
-            EyeOfHarmonyBuffer.LOGGER.info("[EOHB][hub] map shader ready (program={})", program);
+            uUv = GL20.glGetUniformLocation(program, "uUv");
+            EyeOfHarmonyBuffer.LOGGER.debug("[EOHB][hub] map shader ready (program={})", program);
         } catch (Throwable t) {
             failed = true;
             EyeOfHarmonyBuffer.LOGGER.error("[EOHB][hub] map shader 编译失败", t);
@@ -129,7 +140,7 @@ public final class HubGlQuad {
      * @param frameW/frameH GUI 尺寸
      */
     public void drawDisc(float cx, float cy, float radius, int textureId, int tint, float offX, float offY, float scale,
-        float frameW, float frameH) {
+        float frameW, float frameH, float u0, float v0, float u1, float v1) {
         if (!ready() || textureId <= 0) {
             return;
         }
@@ -154,6 +165,7 @@ public final class HubGlQuad {
             GL20.glUniform1f(GL20.glGetUniformLocation(program, "uZ"), 0f);
             GL20.glUniform4f(uTint, (tint >> 16 & 255) / 255f, (tint >> 8 & 255) / 255f, (tint & 255) / 255f,
                 (tint >>> 24 & 255) / 255f);
+            GL20.glUniform4f(uUv, u0, v0, u1, v1);
 
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
             GL11.glEnable(GL11.GL_TEXTURE_2D);

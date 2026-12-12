@@ -102,7 +102,8 @@ public final class HubMapView {
         }
 
         lastSampleTime = now;
-        data = HubMapData.sample(mc.theWorld, cx, cz, viewRadiusBlocks(mc));
+        data = HubMapData.sample(mc.theWorld, cx, cz, viewRadiusBlocks(mc),
+            (int) Math.floor(mc.thePlayer.posY));
         if (!loggedFirst) {
             loggedFirst = true;
             int valid = 0;
@@ -115,7 +116,7 @@ public final class HubMapView {
                     max = Math.max(max, v);
                 }
             }
-            EyeOfHarmonyBuffer.LOGGER.info(
+            EyeOfHarmonyBuffer.LOGGER.debug(
                 "[EOHB][hub] map sample @({},{}) dim={} r={} valid={}/{} h=[{},{}]", cx, cz, data.dimensionId,
                 data.radiusBlocks, valid, data.height.length, valid == 0 ? -1 : min, valid == 0 ? -1 : max);
         }
@@ -205,29 +206,56 @@ public final class HubMapView {
         if (dimensionBlocked) {
             return;
         }
-        if (!hasPixels || !texture.ready()) {
+        if (!hasPixels || data == null || !texture.ready()) {
             // 明确画一个"还没好"的占位，避免让人误以为是地形太平台
             HubDraw.circle(cx, cy, radius, 0x40101512, 64);
             HubText.textCentered(StatCollector.translateToLocal("EOHB_Hub_MapLoading"), cx,
                 cy - HubTheme.FONT_BODY * 0.5f, HubTheme.FONT_BODY, HubTheme.TEXT_DIM);
             return;
         }
+        // 视口开窗：把"玩家在纹理里的位置"摆到 uv = 0.5
+        // —— 于是箭头钉在盘心不动，移动由地图平移来表达。
+        // 两次重采之间最多漂 8 格（MOVE_THRESHOLD），uv 略微越界，
+        // 由纹理的 GL_CLAMP 兜住，落在圆盘最外圈、被暗角盖掉。
+        float span = Math.max(1f, data.spanBlocks);
+        float fx = (float) ((mc.thePlayer.posX - data.startX) / span);
+        float fz = (float) ((mc.thePlayer.posZ - data.startZ) / span);
+        float u0 = fx - 0.5f;
+        float v0 = fz - 0.5f;
+        float u1 = fx + 0.5f;
+        float v1 = fz + 0.5f;
+
+
         if (quad.ready()) {
             // GLSL 路径：圆形裁切与边缘抗锯齿都在片元着色器里完成
-            quad.drawDisc(cx, cy, radius, texture.id(), 0xFFFFFFFF, offX, offY, scale, frameW, frameH);
+            quad.drawDisc(cx, cy, radius, texture.id(), 0xFFFFFFFF, offX, offY, scale, frameW, frameH, u0, v0, u1, v1);
         } else {
             // 着色器不可用时的退路（已知在这套渲染栈下很可能不可见）
             HubDraw.circleTextured(cx, cy, radius, texture.id(), 128, 0xFFFFFFFF);
         }
-        drawPlayerMarker(mc, cx, cy, radius);
+        // 圆盘由 HubGlQuad 画，它的 uZ 固定是 0；箭头走 HubGlBatch，用的是 currentZ。
+        // currentZ 是跨帧残留的静态量（begin() 不重置它），于是箭头会带着上一帧
+        // 某个部件的层深被"抬"起来：p.z = z * DEPTH_GAIN，屏幕抬升 = p.z * sin(倾角) ——
+        // 30° 倾角、层深 12 时就是 84 像素，表现为"箭头不在中心、严重偏北"。
+        // 所以画标记前必须显式归零，画完再还原。
+        float prevZ = com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch.z();
+        HubDraw.setZ(0f);
+        drawPlayerMarker(mc, cx, cy);
+        HubDraw.setZ(prevZ);
     }
 
-    private void drawPlayerMarker(Minecraft mc, float cx, float cy, float radius) {
+    /**
+     * 玩家箭头：<b>位置钉死在盘心</b>，只表达朝向。
+     *
+     * <p>地图那边用 uv 开窗把"玩家在纹理里的位置"摆到 uv=0.5，
+     * 所以这里不再需要任何世界坐标换算 —— 换算越少，越不会偏。
+     */
+    private void drawPlayerMarker(Minecraft mc, float cx, float cy) {
         if (data == null || mc.thePlayer == null) {
             return;
         }
-        float sx = (float) (cx + (mc.thePlayer.posX - data.centerX) / (double) data.radiusBlocks * radius);
-        float sy = (float) (cy + (mc.thePlayer.posZ - data.centerZ) / (double) data.radiusBlocks * radius);
+        float sx = cx;
+        float sy = cy;
 
         double yaw = Math.toRadians(mc.thePlayer.rotationYaw);
         float dirX = (float) -Math.sin(yaw);
