@@ -215,6 +215,23 @@ public final class HubDraw {
         HubGlBatch.resume();
     }
 
+    /**
+     * 三角形，三个顶点各带层深 —— 用来画<b>垂直于界面平面</b>的图元。
+     *
+     * <p>普通 {@code triangle} 的三个顶点共用当前层深，画出来永远平铺在界面上；
+     * 这个版本可以让底边抬到某个 z、顶点压在另一个 z，从而"立"起来。
+     */
+    public static void triangleZ(float x0, float y0, float z0, float x1, float y1, float z1,
+        float x2, float y2, float z2, int argb) {
+        HubGlBatch.triangleZ(x0, y0, z0, x1, y1, z1, x2, y2, z2, argb);
+    }
+
+    /** 四边形，四个顶点各带层深（画"立着"的粗线用）。 */
+    public static void quadZ(float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2,
+        float z2, float x3, float y3, float z3, int argb) {
+        HubGlBatch.quadZ(x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3, argb);
+    }
+
     /** 设定后续图元所在的图层深度。文字会读取它，见 {@link HubText}。 */
     public static void setZ(float z) {
         HubGlBatch.setZ(z);

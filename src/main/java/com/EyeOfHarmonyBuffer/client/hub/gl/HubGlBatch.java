@@ -268,6 +268,77 @@ public final class HubGlBatch {
         putVertex(x3, y3, r, g, b, a);
     }
 
+    /**
+     * 三角形，<b>每个顶点带自己的层深</b>。
+     *
+     * <p>常规图元都平铺在界面平面上（同一 {@link #setZ 层深}），
+     * 这个图元用来画<b>垂直于界面平面</b>的东西（"立起来"的面）：
+     * 例如底边抬到 {@code z=H}、顶点压在 {@code z=0}，
+     * 在 30° 倾角下顶点每 1 单位层深会被抬升约 9 像素，看起来就是竖着的一片。
+     */
+    public static void triangleZ(float x0, float y0, float z0, float x1, float y1, float z1,
+        float x2, float y2, float z2, int argb) {
+        if (!active()) {
+            return;
+        }
+        if (used + 6 * FLOATS_PER_VERT > DATA.length) {
+            flush();
+        }
+        float a = (argb >>> 24 & 255) / 255f;
+        if (a <= 0f) {
+            return;
+        }
+        float r = (argb >> 16 & 255) / 255f;
+        float g = (argb >> 8 & 255) / 255f;
+        float b = (argb & 255) / 255f;
+        putVertexZ(x0, y0, z0, r, g, b, a);
+        putVertexZ(x1, y1, z1, r, g, b, a);
+        putVertexZ(x2, y2, z2, r, g, b, a);
+    }
+
+    /** 四边形，每个顶点带自己的层深（用来画"立着"的粗线/面）。 */
+    public static void quadZ(float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2,
+        float z2, float x3, float y3, float z3, int argb) {
+        if (!active()) {
+            return;
+        }
+        if (used + 6 * FLOATS_PER_VERT > DATA.length) {
+            flush();
+        }
+        float a = (argb >>> 24 & 255) / 255f;
+        if (a <= 0f) {
+            return;
+        }
+        float r = (argb >> 16 & 255) / 255f;
+        float g = (argb >> 8 & 255) / 255f;
+        float b = (argb & 255) / 255f;
+        putVertexZ(x0, y0, z0, r, g, b, a);
+        putVertexZ(x1, y1, z1, r, g, b, a);
+        putVertexZ(x2, y2, z2, r, g, b, a);
+        putVertexZ(x0, y0, z0, r, g, b, a);
+        putVertexZ(x2, y2, z2, r, g, b, a);
+        putVertexZ(x3, y3, z3, r, g, b, a);
+    }
+
+    /** 顶点写入（z 由调用方给定，不做 SDF）。 */
+    private static void putVertexZ(float x, float y, float z, float r, float g, float b, float a) {
+        int i = used;
+        DATA[i] = x;
+        DATA[i + 1] = y;
+        DATA[i + 2] = z;
+        DATA[i + 3] = r;
+        DATA[i + 4] = g;
+        DATA[i + 5] = b;
+        DATA[i + 6] = a;
+        DATA[i + 7] = 0f;
+        DATA[i + 8] = 0f;
+        DATA[i + 9] = 0f;
+        DATA[i + 10] = 0f;
+        DATA[i + 11] = -1f;
+        DATA[i + 12] = -1f;
+        used = i + FLOATS_PER_VERT;
+    }
+
     /** 三角形（用末点重复的退化四边形表达）。 */
     public static void triangle(float x0, float y0, float x1, float y1, float x2, float y2, int argb) {
         quad(x0, y0, x1, y1, x2, y2, x2, y2, argb);

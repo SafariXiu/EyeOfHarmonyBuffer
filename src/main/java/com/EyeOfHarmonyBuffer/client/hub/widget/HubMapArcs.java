@@ -70,6 +70,47 @@ public final class HubMapArcs {
     /** 弧带所在的层深（实际值是对着游戏调出来的，别按理论改）。 */
     private static final float ARC_Z = HubTheme.Z_SLOT_FRONT;
 
+    // ==================== 最外层整圈细圆 ====================
+
+    /** 最外层圆的半径。 */
+    private static final float OUTER_CIRCLE_R = HubLayout.RING_R + 400f;
+    /** 线宽。 */
+    private static final float OUTER_CIRCLE_STROKE = 2f;
+    /** 层深：和地图同平面。 */
+    private static final float OUTER_CIRCLE_Z = 0f;
+    /** 颜色继承大空心弧（白），不透明度同样取自 {@link #ARC_COLOR}。 */
+    private static final int OUTER_CIRCLE_COLOR = ARC_COLOR;
+
+    // ==================== 大号空心环 ====================
+
+    /** 大环外半径。 */
+    private static final float BIG_OUTER = HubLayout.RING_R + 500f;
+    /** 大环径向厚度。 */
+    private static final float BIG_THICKNESS = 200f;
+    /** 空心环的描边粗细。 */
+    private static final float BIG_STROKE = 2f;
+    /** 大环层深。 */
+    private static final float BIG_Z = 0f;
+    /** 大环颜色（和弧带同色）。 */
+    private static final int BIG_COLOR = ARC_COLOR;
+    /** 每段大弧的圆心角。 */
+    private static final float BIG_SPAN = 60f;
+
+    // ==================== 大弧上的两个空心小圆 ====================
+
+    /** 小圆直径。 */
+    private static final float DOT_DIAMETER = 20f;
+    /** 小圆描边粗细。 */
+    private static final float DOT_STROKE = 4f;
+    /** 距大弧端点的角度（往里）。 */
+    private static final float DOT_INSET = 15f;
+    /**
+     * 小圆颜色：亮黄，<b>alpha 直接取自大空心弧</b>（{@link #BIG_COLOR}）。
+     *
+     * <p>这样以后调大空心弧的透明度，小圆会跟着变，两者始终保持一致。
+     */
+    private static final int DOT_COLOR = (HubTheme.ACCENT_BRIGHT & 0x00FFFFFF) | (BIG_COLOR & 0xFF000000);
+
     // ==================== 外围暗影大环 ====================
 
     /** 暗影环外半径：比地图外缘再远 50。 */
@@ -96,7 +137,40 @@ public final class HubMapArcs {
     /** 摆动幅度（度）：绕各自中心角正负摆动。 */
     private static final float SWEEP_AMPLITUDE = 10f;
     /** 一个完整来回（上端 → 下端 → 回到上端）的周期。 */
-    private static final long SWEEP_PERIOD_MS = 10_000L;
+    private static final long SWEEP_PERIOD_MS = 20_000L;
+
+    // ==================== 立起来的倒三角 ×4 ====================
+
+    /** 三角形边长（设计像素）。 */
+    private static final float TRI_SIDE = 40f;
+    /** 空心三角形的边线厚度。 */
+    private static final float TRI_EDGE = 3f;
+    /** 三角形所在半径：贴着地图外缘。 */
+    private static final float TRI_RADIUS = HubLayout.RING_R;
+    /**
+     * 底边两个角的层深（"立起来"的高度）。
+     *
+     * <p>顶点压在 z=0、底边抬到 z=这个值：30° 倾角下每 1 单位层深约等于 9 屏幕像素。
+     * 取 {@code 40 × 0.866 / 9 ≈ 3.85}，正好让边长 40 的三角形在屏幕上也是等边。
+     * 想要更高更"立"就加大这个值。
+     */
+    private static final float TRI_RAISE_Z = 3.85f;
+    /** 第一个三角形的角度：左扫掠弧的上端（165°+30°=195°）。 */
+    private static final float TRI_START = 195f;
+    /** 相邻三角形的角度间隔。 */
+    private static final float TRI_STEP = 45f;
+    /** 数量。 */
+    private static final int TRI_COUNT = 4;
+    /** 颜色：亮黄，不透明。 */
+    private static final int TRI_COLOR = 0xFFFFEF00;
+
+    /**
+     * 1 单位层深对应的屏幕像素数（{@code depthGain 18 × sin 30°} = 9）。
+     *
+     * <p>画"立着"的图元时，一切长度都要先在屏幕像素空间里算再换算回 z，
+     * 否则按像素当 z 用会被放大 9 倍。
+     */
+    private static final float PX_PER_Z = 9f;
 
     /** 整圈细基准环：半径 = 地图外半径。 */
     private static final float BASE_RING_THICKNESS = 2f;
@@ -116,12 +190,26 @@ public final class HubMapArcs {
         float cx = HubLayout.RING_CX;
         float cy = HubLayout.RING_CY;
 
-        // 0) 外围暗影大环：最低层深，先铺在最下面
+        // 摆动量：扫掠弧、倒三角、大环共用同一个值 → 完全同步
+        float swing = sweepOffset();
+
+        // 0) 最外层整圈细圆
+        HubDraw.setZ(OUTER_CIRCLE_Z);
+        HubDraw.ring(cx, cy, OUTER_CIRCLE_R, OUTER_CIRCLE_R - OUTER_CIRCLE_STROKE, OUTER_CIRCLE_COLOR, TESS);
+
+        // 0.1) 两段大号空心弧
+        drawBigRing(cx, cy, swing);
+
+        // 0.15) 大弧端头内侧的两个空心小圆（随后者一起摆动）
+        drawDots(cx, cy, swing);
+
+        // 0.2) 外围暗影大环
         HubDraw.setZ(HALO_Z);
         HubDraw.ring(cx, cy, HALO_OUTER, HALO_OUTER - HALO_THICKNESS, HALO_COLOR, TESS);
 
-        // 0.5) 对向摆动的扫掠弧
-        drawSweeps(cx, cy);
+        // 0.5) 对向摆动的扫掠弧 + 跟随同步摆动的倒三角
+        drawSweeps(cx, cy, swing);
+        drawTriangles(cx, cy, swing);
 
         // 1) 整圈细基准环：半径就是地图半径，压在地图边缘上
         HubDraw.setZ(BASE_RING_Z);
@@ -136,6 +224,64 @@ public final class HubMapArcs {
     }
 
     /**
+     * 两段大号空心弧：和扫掠弧同构（左以 180° 为中心、右以 0° 为中心，各 {@code BIG_SPAN} 度），
+     * 但更粗（{@link #BIG_THICKNESS}）且只画 2px 描边。
+     *
+     * <p>摆动量和扫掠弧共用（同步）。
+     */
+    private static void drawBigRing(float cx, float cy, float offset) {
+        HubDraw.setZ(BIG_Z);
+        float rOut = BIG_OUTER;
+        float rIn = BIG_OUTER - BIG_THICKNESS;
+        float half = BIG_SPAN * 0.5f;
+        drawBigArc(cx, cy, rOut, rIn, 180f - half + offset, 180f + half + offset);
+        drawBigArc(cx, cy, rOut, rIn, -half + offset, half + offset);
+    }
+
+    /**
+     * 两个空心小圆：坐在外层细圆上，角度取自大弧的端头。
+     *
+     * <p>大弧以 0° 为中心、宽 {@code BIG_SPAN}，所以两端是 {@code ±BIG_SPAN/2}；
+     * 各往里收 {@code DOT_INSET} 度。半径直接用 {@code OUTER_CIRCLE_R} ——
+     * 改任何一边的常量，小圆都会自动跟着走。
+     */
+    private static void drawDots(float cx, float cy, float offset) {
+        HubDraw.setZ(OUTER_CIRCLE_Z);
+        float rOut = DOT_DIAMETER * 0.5f;
+        float rIn = rOut - DOT_STROKE;
+        float fromEnd = BIG_SPAN * 0.5f - DOT_INSET;
+        // 右弧（中心 0°）的上下端 + 左弧（中心 180°）的镜像位置，共 4 个
+        dot(cx, cy, -fromEnd + offset, rOut, rIn);
+        dot(cx, cy, fromEnd + offset, rOut, rIn);
+        dot(cx, cy, 180f - fromEnd + offset, rOut, rIn);
+        dot(cx, cy, 180f + fromEnd + offset, rOut, rIn);
+    }
+
+    private static void dot(float cx, float cy, float deg, float rOut, float rIn) {
+        // 圆心严格落在外层圆上：极坐标半径 = OUTER_CIRCLE_R
+        double a = Math.toRadians(deg);
+        float x = cx + (float) Math.cos(a) * OUTER_CIRCLE_R;
+        float y = cy + (float) Math.sin(a) * OUTER_CIRCLE_R;
+        HubDraw.ring(x, y, rOut, rIn, DOT_COLOR, 32);
+    }
+
+    /** 一段空心大弧：外沿 + 内沿两条 2px 弧，两端加径向封口，中间留空。 */
+    private static void drawBigArc(float cx, float cy, float rOut, float rIn, float from, float to) {
+        HubDraw.arc(cx, cy, rOut, rOut - BIG_STROKE, from, to, BIG_COLOR, TESS);
+        HubDraw.arc(cx, cy, rIn + BIG_STROKE, rIn, from, to, BIG_COLOR, TESS);
+        bigCap(cx, cy, rOut, rIn, from);
+        bigCap(cx, cy, rOut, rIn, to);
+    }
+
+    /** 大弧端头的径向封口（从内沿到外沿的一条 2px 线）。 */
+    private static void bigCap(float cx, float cy, float rOut, float rIn, float deg) {
+        double a = Math.toRadians(deg);
+        float cos = (float) Math.cos(a);
+        float sin = (float) Math.sin(a);
+        HubDraw.line(cx + cos * rIn, cy + sin * rIn, cx + cos * rOut, cy + sin * rOut, BIG_COLOR, BIG_STROKE);
+    }
+
+    /**
      * 两段对向摆动的扫掠弧。
      *
      * <p>两段都以各自中心（左 180°、右 0°）为基准，绕圆心做 <b>±{@code SWEEP_AMPLITUDE}</b> 的
@@ -144,17 +290,89 @@ public final class HubMapArcs {
      *
      * <p>相位用余弦：t=0 在<b>上端极值</b>，半周期到下端，一个周期回到上端。
      */
-    private static void drawSweeps(float cx, float cy) {
+    private static void drawSweeps(float cx, float cy, float offset) {
         HubDraw.setZ(SWEEP_Z);
-        long now = System.nanoTime() / 1_000_000L;
-        float phase = (now % SWEEP_PERIOD_MS) / (float) SWEEP_PERIOD_MS;
-        float offset = (float) Math.cos(phase * Math.PI * 2.0) * SWEEP_AMPLITUDE;
-
         float half = SWEEP_SPAN * 0.5f;
         float rOut = SWEEP_OUTER;
         float rIn = SWEEP_OUTER - SWEEP_THICKNESS;
         HubDraw.arc(cx, cy, rOut, rIn, 180f - half + offset, 180f + half + offset, SWEEP_COLOR, TESS);
         HubDraw.arc(cx, cy, rOut, rIn, 0f - half + offset, 0f + half + offset, SWEEP_COLOR, TESS);
+    }
+
+    /**
+     * 当前摆动量（度）。t=0 在上端极值，一个周期 10 秒。
+     *
+     * <p>扫掠弧和倒三角共用同一个值，所以两者**同步**摆动。
+     */
+    private static float sweepOffset() {
+        long now = System.nanoTime() / 1_000_000L;
+        float phase = (now % SWEEP_PERIOD_MS) / (float) SWEEP_PERIOD_MS;
+        return (float) Math.cos(phase * Math.PI * 2.0) * SWEEP_AMPLITUDE;
+    }
+
+    /**
+     * 4 个"立起来"的倒三角，挂在 {@code TRI_RADIUS} 上，随扫掠弧同步摆动。
+     *
+     * <p>几何：底边两个角抬到 {@code z = TRI_RAISE_Z}，下方尖角压在 {@code z = 0}，
+     * 所以它垂直于界面平面立着，屏幕上是"上面两个角、下面一个尖"的倒三角。
+     */
+    private static void drawTriangles(float cx, float cy, float offset) {
+        HubDraw.setZ(SWEEP_Z);
+        float half = TRI_SIDE * 0.5f;
+        for (int i = 0; i < TRI_COUNT; i++) {
+            double rad = Math.toRadians(TRI_START + i * TRI_STEP + offset);
+            float ax = cx + (float) Math.cos(rad) * TRI_RADIUS;
+            float ay = cy + (float) Math.sin(rad) * TRI_RADIUS;
+            drawStandingTriangle(ax, ay, half);
+        }
+    }
+
+    /**
+     * 一个立着的空心倒三角。
+     *
+     * <p>画法：<b>外三角 3 点 + 内三角 3 点</b>，围成 3 个四边形。这样拐角天然斜接 ——
+     * 不会像"三条独立粗线"那样在角上留缺口或互相压盖。
+     *
+     * <p>所有长度都在<b>屏幕像素</b>空间里算：竖直方向用 {@code z * PX_PER_Z} 当量。
+     * 绝不能把像素直接当 z 用 —— z 会再乘 {@code depthGain × sin(tilt)} = 9，
+     * 5px 的厚度会被放大成 45px（之前那个"糊成一坨"就是这个原因）。
+     */
+    private static void drawStandingTriangle(float ax, float ay, float half) {
+        // (u, v) = (x, z 的屏幕像素当量)：这样两轴同尺度，几何才是屏幕上看到的样子
+        float[] l = {ax - half, TRI_RAISE_Z * PX_PER_Z};
+        float[] r = {ax + half, TRI_RAISE_Z * PX_PER_Z};
+        float[] t = {ax, 0f};
+        float cu = (l[0] + r[0] + t[0]) / 3f;
+        float cv = (l[1] + r[1] + t[1]) / 3f;
+        // 等边三角形：顶点到重心 = 2 × 内切圆半径；向内侵蚀 d 时，
+        // 每个顶点沿角平分线朝重心移动 2d，内三角就整体内缩 d。
+        // 顶点到重心的距离（等边：边长/√3）；边厚过大时内三角会翻面，这里夹一下
+        float toCentroid = (float) (TRI_SIDE / Math.sqrt(3.0));
+        float inside = Math.min(TRI_EDGE * 2f, toCentroid * 0.85f);
+        float[] li = inset(l, cu, cv, inside);
+        float[] ri = inset(r, cu, cv, inside);
+        float[] ti = inset(t, cu, cv, inside);
+        triQuad(l, r, ri, li, ay);
+        triQuad(r, t, ti, ri, ay);
+        triQuad(t, l, li, ti, ay);
+    }
+
+    /** 把点 p 沿 (cu,cv) 方向移动 dist（屏幕像素当量）。 */
+    private static float[] inset(float[] p, float cu, float cv, float dist) {
+        float dx = cu - p[0];
+        float dy = cv - p[1];
+        float len = (float) Math.sqrt(dx * dx + dy * dy);
+        if (len < 1.0e-4f) {
+            return new float[] {p[0], p[1]};
+        }
+        float k = dist / len;
+        return new float[] {p[0] + dx * k, p[1] + dy * k};
+    }
+
+    /** 外点 a→b 与对应内点 b'→a' 围成的四边形：(u,v) 换算回 (x, z) 后提交。 */
+    private static void triQuad(float[] a, float[] b, float[] bIn, float[] aIn, float y) {
+        HubDraw.quadZ(a[0], y, a[1] / PX_PER_Z, b[0], y, b[1] / PX_PER_Z, bIn[0], y, bIn[1] / PX_PER_Z, aIn[0], y,
+            aIn[1] / PX_PER_Z, TRI_COLOR);
     }
 
     /** 左弧：3 段等长 + 等分空隙。 */
