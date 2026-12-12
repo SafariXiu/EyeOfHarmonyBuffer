@@ -62,4 +62,15 @@ public final class HubTween {
         float inv = 1f - t;
         return 1f - inv * inv * inv;
     }
+
+    /**
+     * 缓出 + <b>过冲</b>（easeOutBack）：先冲过目标再回弹，收尾带一点"弹"。
+     *
+     * <p>返回值会短暂超过 1（约 1.1），用它驱动角度或缩放就会产生回弹。
+     * {@code k} 控过冲幅度：1.70 是经典值，越大弹得越狠。
+     */
+    public static float easeOutBack(float t, float k) {
+        float inv = t - 1f;
+        return 1f + (k + 1f) * inv * inv * inv + k * inv * inv;
+    }
 }

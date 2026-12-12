@@ -1,7 +1,6 @@
 package com.EyeOfHarmonyBuffer.client.hub.widget;
 
 import com.EyeOfHarmonyBuffer.client.hub.HubLayout;
-import com.EyeOfHarmonyBuffer.client.hub.anim.HubTween;
 
 import java.util.List;
 
@@ -13,7 +12,6 @@ import java.util.List;
  */
 public final class HubLeftColumn {
 
-    private static final float INTRO_SLIDE = 70f;
 
     private final List<HubCard> cards;
 
@@ -44,27 +42,18 @@ public final class HubLeftColumn {
 
         for (int i = 0; i < cards.size(); i++) {
             HubCard card = cards.get(i);
-            float k = intro ? introStep(introT, i) : 1f;
-            float ox = (1f - k) * -INTRO_SLIDE;
+            float yTop = HubLayout.leftCardY(i);
+            // 入场是"闪烁"：到点直接出现，不滑入也不淡入（退场时 introT 倒放，自然反序消失）
+            if (intro && introT < HubLayout.introDelayForY(yTop)) {
+                continue;
+            }
             card.update(hovered == i);
 
-            float yTop = HubLayout.leftCardY(i);
             float yBot = yTop + HubLayout.CARD_H;
-            float xRTop = HubLayout.cardRightX(yTop, HubLayout.CARD_RING_GAP) + ox;
-            float xRBot = HubLayout.cardRightX(yBot, HubLayout.CARD_RING_GAP) + ox;
-            card.drawHugged(HubLayout.LEFT_X + ox, yTop, yBot, xRTop, xRBot);
+            float xRTop = HubLayout.cardRightX(yTop, HubLayout.CARD_RING_GAP);
+            float xRBot = HubLayout.cardRightX(yBot, HubLayout.CARD_RING_GAP);
+            card.drawHugged(HubLayout.LEFT_X, yTop, yBot, xRTop, xRBot);
         }
     }
 
-    /** 逐张错位的入场进度。 */
-    private static float introStep(float t, int index) {
-        float local = (t - index * 0.07f) / 0.55f;
-        if (local <= 0f) {
-            return 0f;
-        }
-        if (local >= 1f) {
-            return 1f;
-        }
-        return HubTween.easeOutCubic(local);
-    }
 }

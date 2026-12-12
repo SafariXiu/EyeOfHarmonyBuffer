@@ -133,6 +133,23 @@ public final class HubLayout {
         return RING_CX - (float) Math.sqrt(radius * radius - dy * dy) - gap;
     }
 
+    /**
+     * 入场时"从上到下逐个闪出"的归一化延迟（0~1）。
+     *
+     * <p>直接由屏幕 y 决定：y 越大越晚。整个界面因此天然形成一条从上往下的扫描线，
+     * 以后新增模块只要给出自己的 y 就自动排队，不用手工调时间轴。
+     */
+    public static float introDelayForY(float y) {
+        float t = y / DESIGN_H;
+        if (t < 0f) {
+            t = 0f;
+        } else if (t > 1f) {
+            t = 1f;
+        }
+        // 0.02 起步（最上面的元素也留一点点时间给缩放），最底部落在 0.87
+        return 0.02f + t * 0.85f;
+    }
+
     /** 第 i 张左卡的上边缘。 */
     public static float leftCardY(int index) {
         return LEFT_Y + index * (CARD_H + CARD_GAP);

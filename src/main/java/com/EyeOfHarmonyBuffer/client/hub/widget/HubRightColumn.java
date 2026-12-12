@@ -3,7 +3,6 @@ package com.EyeOfHarmonyBuffer.client.hub.widget;
 import com.EyeOfHarmonyBuffer.Config.HubConfig;
 import com.EyeOfHarmonyBuffer.client.hub.HubEntry;
 import com.EyeOfHarmonyBuffer.client.hub.HubLayout;
-import com.EyeOfHarmonyBuffer.client.hub.anim.HubTween;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import org.lwjgl.input.Mouse;
@@ -228,13 +227,15 @@ public final class HubRightColumn {
                     break;
                 }
                 HubCard card = cards.get(idx);
-                float k = intro ? introStep(introT, row) : 1f;
-                float ox = (1f - k) * 70f;
+                // 入场是"闪烁"：按行自身的 y 决定出现时机（用未滚动的 y，滚动不影响节奏）
+                if (intro && introT < HubLayout.introDelayForY(HubLayout.slotY(row))) {
+                    continue;
+                }
                 card.update(hovered == idx);
                 // 文字不受蒙版影响：只有卡片中心仍在视口内才画，否则会飘到蒙版外
                 float mid = y + HubLayout.SLOT_H * 0.5f;
                 boolean textIn = mid > vy && mid < vy + vh;
-                card.drawSquare(slotX(col, y) + ox, y, HubLayout.SLOT_W, HubLayout.SLOT_H, 1f, textIn);
+                card.drawSquare(slotX(col, y), y, HubLayout.SLOT_W, HubLayout.SLOT_H, 1f, textIn);
             }
         }
         HubDraw.clearMask();
@@ -257,15 +258,4 @@ public final class HubRightColumn {
         HubDraw.rect(trackX, thumbY, 2f, thumbH, HubTheme.ACCENT);
     }
 
-    /** 逐行错位的入场进度。 */
-    private static float introStep(float t, int index) {
-        float local = (t - index * 0.07f) / 0.55f;
-        if (local <= 0f) {
-            return 0f;
-        }
-        if (local >= 1f) {
-            return 1f;
-        }
-        return HubTween.easeOutCubic(local);
-    }
 }

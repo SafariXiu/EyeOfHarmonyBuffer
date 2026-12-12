@@ -155,6 +155,7 @@ public final class HubGlQuad {
             GL20.glUniform2f(GL20.glGetUniformLocation(program, "uPivot"), 960f, 540f);
             GL20.glUniform1f(GL20.glGetUniformLocation(program, "uTilt"), HubGlBatch.TILT + HubGlBatch.VIEW_PITCH);
         GL20.glUniform1f(GL20.glGetUniformLocation(program, "uYaw"), HubGlBatch.VIEW_YAW);
+        GL20.glUniform1f(GL20.glGetUniformLocation(program, "uViewScale"), HubGlBatch.VIEW_SCALE);
             GL20.glUniform1f(GL20.glGetUniformLocation(program, "uCamDist"), HubGlBatch.CAM_DIST);
             GL20.glUniform1f(GL20.glGetUniformLocation(program, "uFocal"), HubGlBatch.FOCAL);
             GL20.glUniform1f(GL20.glGetUniformLocation(program, "uDepthGain"), HubGlBatch.DEPTH_GAIN);

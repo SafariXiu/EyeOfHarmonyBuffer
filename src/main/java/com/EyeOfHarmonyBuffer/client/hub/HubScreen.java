@@ -1,6 +1,7 @@
 package com.EyeOfHarmonyBuffer.client.hub;
 
 import com.EyeOfHarmonyBuffer.Config.HubConfig;
+import com.EyeOfHarmonyBuffer.client.hub.anim.HubTween;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 import com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch;
@@ -98,9 +99,26 @@ public class HubScreen extends GuiScreen {
     /** 打开后的前几 tick 忽略 ESC，防止"打开即关闭"。 */
     private int ignoreCloseTicks = 3;
 
-    /** 开场动效时长（纳秒）与起点。 */
-    private static final long INTRO_NANOS = 420_000_000L;
+    /** 入场时长（纳秒）：按下 ESC 到这个面板完全就位。 */
+    private static final long INTRO_NANOS = 500_000_000L;
+    /** 退场时长（纳秒）：卷回去并缩回中心。 */
+    private static final long OUTRO_NANOS = 500_000_000L;
+
+    /** "翻手腕"这个姿态动画占入场时间的比例，剩下的时间给逐模块闪烁。 */
+    private static final float INTRO_POSE_PART = 0.62f;
+    /** 入场起手的额外俯仰角（度）：叠在基础 30° 上，85° 时几乎侧立。 */
+    private static final float INTRO_PITCH_DEG = 55f;
+    /** 入场起手的缩放：<b>0 = 真正缩成一个点</b>，然后在动画过程中舒展开。 */
+    private static final float INTRO_SCALE = 0f;
+    /** 回弹强度：1.70 是经典值。 */
+    private static final float INTRO_BACK = 1.7f;
+
     private long openedAtNanos = System.nanoTime();
+    /** 是否正在退场。 */
+    private boolean closing;
+    /** 退场结束后是"退出到标题"还是"直接关界面"。 */
+    private boolean closeToTitle;
+    private long closeStartNanos;
 
     /** 状态行刷新计数（不必每帧读世界）。 */
     private int statusTimer;
@@ -128,7 +146,8 @@ public class HubScreen extends GuiScreen {
 
         // 图层在这里注册；真正的绘制顺序由下面的 z 排序决定。
         // 地图两侧的弧带和圆盘同平面，z=0 会让它排在最前 = 紧跟地图之后绘制。
-        layers.add(layer("mapArcs", HubTheme.Z_SLOT_FRONT, HubParts.of((ctx, mx, my) -> HubMapArcs.draw())));
+        layers.add(
+            layerAt("mapArcs", HubTheme.Z_SLOT_FRONT, HubLayout.RING_CY, HubParts.of((ctx, mx, my) -> HubMapArcs.draw())));
         layers.add(layer("left", HubTheme.Z_LEFT_FRONT, HubParts.of((ctx, mx, my) -> leftColumn.draw(mx, my, ctx.introT),
             (ctx, mx, my) -> {
                 int i = leftColumn.findCard(mx, my);
@@ -148,25 +167,25 @@ public class HubScreen extends GuiScreen {
                 return true;
             })));
 
-        layers.add(layer("buttons", HubTheme.Z_BOTTOM_BTN,
+        layers.add(layerAt("buttons", HubTheme.Z_BOTTOM_BTN, HubLayout.BOTTOM_BAR_Y - 140f,
             HubParts.of((ctx, mx, my) -> buttons.draw(mx, my))));
 
-        layers.add(layer("top", HubTheme.Z_PANEL, HubParts.of((ctx, mx, my) -> topBar.draw(mx, my),
+        layers.add(layerAt("top", HubTheme.Z_PANEL, 0f, HubParts.of((ctx, mx, my) -> topBar.draw(mx, my),
             (ctx, mx, my) -> {
                 if (!topBar.hitClose(mx, my)) {
                     return false;
                 }
-                this.mc.displayGuiScreen(null);
+                requestClose(false);
                 return true;
             })));
 
-        layers.add(layer("bottom", HubTheme.Z_PANEL,
+        layers.add(layerAt("bottom", HubTheme.Z_PANEL, HubLayout.BOTTOM_BAR_Y,
             HubParts.of((ctx, mx, my) -> bottomBar.draw(ctx.mc, mx, my, statusBiome, statusHeight, statusHumidity),
                 (ctx, mx, my) -> {
                     if (!bottomBar.hitPower(mx, my)) {
                         return false;
                     }
-                    quitToTitle();
+                    requestClose(true);
                     return true;
                 })));
 
@@ -185,6 +204,16 @@ public class HubScreen extends GuiScreen {
         HubPart part) {
         return new HubLayer(name, z,
             java.util.Collections.singletonList(part));
+    }
+
+    /**
+     * 带入场延迟的图层：{@code y} 决定它在"从上到下"序列里的位置。
+     *
+     * <p>{@link HubLayer#draw} 里就是一句 {@code introT < introDelay 则不画}，
+     * 所以入场时到点直接出现（闪烁、不淡入），退场时倒着消失。
+     */
+    private static HubLayer layerAt(String name, float z, float y, HubPart part) {
+        return new HubLayer(name, z, java.util.Collections.singletonList(part), HubLayout.introDelayForY(y));
     }
 
     @Override
@@ -243,10 +272,47 @@ public class HubScreen extends GuiScreen {
         offY = (this.height - HubLayout.DESIGN_H * scale) * 0.5f;
     }
 
-    /** 开场进度 0~1。 */
+    /**
+     * 入场/退场进度 0~1。
+     *
+     * <p>入场时从 0 涨到 1；一旦开始关闭，就从 1 <b>倒放</b>回 0 ——
+     * 所有"还没到点就不画"的判断天然变成逆序消失，不需要为退场写第二套逻辑。
+     */
     private float introProgress() {
+        if (closing) {
+            long e = System.nanoTime() - closeStartNanos;
+            return Math.max(0f, 1f - e / (float) OUTRO_NANOS);
+        }
         long elapsed = System.nanoTime() - openedAtNanos;
         return Math.min(1f, elapsed / (float) INTRO_NANOS);
+    }
+
+    /**
+     * 入场/退场的整体姿态：<b>旋转为主、缩放为辅</b>。
+     *
+     * <p>想象把手腕翻过来看表：面板一开始几乎侧立（基础 30° + 55° = 85°），
+     * 一路"卷"到正常视角，冲过头一点点再回弹；同时从很小长到正常大小。
+     * 退场时 {@code introT} 倒放，同一套曲线把面板卷回去。
+     *
+     * <p>两个量都写进管线最后一环（{@link HubGlBatch}），所有元素自动参与。
+     */
+    private static void applyIntroPose(float t) {
+        float p = Math.min(1f, Math.max(0f, t) / INTRO_POSE_PART);
+        float e = HubTween.easeOutBack(p, INTRO_BACK);
+        // e: 0 → 1（中途会超过 1，就是"弹"一下）
+        HubGlBatch.VIEW_PITCH = (float) Math.toRadians(INTRO_PITCH_DEG) * (1f - e);
+        float s = INTRO_SCALE + (1f - INTRO_SCALE) * e;
+        HubGlBatch.VIEW_SCALE = Math.max(0f, Math.min(1.08f, s));
+    }
+
+    /** 请求关闭：进入退场状态，结束后才真正离开界面。 */
+    private void requestClose(boolean toTitle) {
+        if (closing) {
+            return;
+        }
+        closing = true;
+        closeToTitle = toTitle;
+        closeStartNanos = System.nanoTime();
     }
 
     /** GUI 单位 -> 设计单位。 */
@@ -274,6 +340,20 @@ public class HubScreen extends GuiScreen {
     public void updateScreen() {
         if (ignoreCloseTicks > 0) {
             ignoreCloseTicks--;
+        }
+
+        // 退场动画播完才真正离开：这段时间保持绘制，但不接受任何输入
+        if (closing && System.nanoTime() - closeStartNanos >= OUTRO_NANOS) {
+            closing = false;
+            if (closeToTitle) {
+                quitToTitle();
+            } else {
+                this.mc.displayGuiScreen(null);
+            }
+            return;
+        }
+        if (closing) {
+            return;
         }
 
         // 右列自己推进拖动/惯性；松开时若判定为点击，把入口交回来激活
@@ -344,8 +424,10 @@ public class HubScreen extends GuiScreen {
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
         long startedAt = System.nanoTime();
         layout();
-        // 视角跟随必须在 begin() 之前写入：uniform 是在 begin 里上传的
+        // 视角跟随 / 整体缩放必须在 begin() 之前写入：uniform 是在 begin 里上传的
         applyViewFollow(mouseX, mouseY);
+        float introT = introProgress();
+        applyIntroPose(introT);
 
         // 1) 世界保持可见：默认完全不铺底色（"对着什么就看到什么"）。
         //    只有配置里把"背景压暗百分比"调大于 0 时才铺近黑层。
@@ -361,8 +443,8 @@ public class HubScreen extends GuiScreen {
         GL11.glScalef(scale, scale, 1f);
 
         HubContext ctx = new HubContext(
-            this.mc, mouseX, mouseY, toDesignX(mouseX), toDesignY(mouseY), introProgress(), scale, offX, offY,
-            this.width, this.height);
+            this.mc, mouseX, mouseY, toDesignX(mouseX), toDesignY(mouseY), introT, scale, offX, offY, this.width,
+            this.height);
 
         // 所有纯色几何收进一个 VBO，整帧一次 draw call
         HubGlBatch.begin(offX, offY, scale, this.width, this.height);
@@ -401,11 +483,14 @@ public class HubScreen extends GuiScreen {
 
     @Override
     protected void keyTyped(char typedChar, int keyCode) {
+        if (closing) {
+            return;
+        }
         if (keyCode == Keyboard.KEY_ESCAPE) {
             if (ignoreCloseTicks > 0) {
                 return;
             }
-            this.mc.displayGuiScreen(null);
+            requestClose(false);
             return;
         }
         // P0：其余按键一律吞掉，避免 E 开背包、数字键切物品穿透到游戏
@@ -420,6 +505,9 @@ public class HubScreen extends GuiScreen {
     @Override
     public void handleMouseInput() {
         super.handleMouseInput();
+        if (closing) {
+            return;
+        }
 
         int gw = Math.max(1, this.mc.displayWidth);
         int gh = Math.max(1, this.mc.displayHeight);

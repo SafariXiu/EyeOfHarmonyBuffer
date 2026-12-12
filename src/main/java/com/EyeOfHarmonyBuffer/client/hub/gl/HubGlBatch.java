@@ -49,6 +49,7 @@ public final class HubGlBatch {
     private static int uPivot = -1;
     private static int uTilt = -1;
     private static int uYaw = -1;
+    private static int uViewScale = -1;
     private static int uCamDist = -1;
     private static int uFocal = -1;
     private static int uDepthGain = -1;
@@ -94,6 +95,7 @@ public final class HubGlBatch {
         // 视角跟随：俯仰 = 基础倾角 + 鼠标偏移；偏航直接叠加
         GL20.glUniform1f(uTilt, TILT + VIEW_PITCH);
         GL20.glUniform1f(uYaw, VIEW_YAW);
+        GL20.glUniform1f(uViewScale, VIEW_SCALE);
         GL20.glUniform1f(uCamDist, CAM_DIST);
         GL20.glUniform1f(uFocal, FOCAL);
         GL20.glUniform1f(uDepthGain, DEPTH_GAIN);
@@ -191,9 +193,10 @@ public final class HubGlBatch {
         float k = 1f;
         float px = 0f;
         float py = 0f;
+        float vs = Math.abs(VIEW_SCALE) < 1.0e-4f ? 1.0e-4f : VIEW_SCALE;
         for (int i = 0; i < 6; i++) {
-            float qx = (sx - 960f) / k;
-            float qy = (sy - 540f) / k;
+            float qx = (sx - 960f) / (k * vs);
+            float qy = (sy - 540f) / (k * vs);
             // 反偏航：p'.x = qx → px = (p'.x − pz·sin)/cos
             px = (qx - pz * syaw) / cyaw;
             float az = -px * syaw + pz * cyaw;   // 偏航后的 z（俯仰前）
@@ -237,6 +240,13 @@ public final class HubGlBatch {
     public static float VIEW_PITCH = 0f;
     /** 偏航角（弧度）：绕 Y 轴，左右跟随。 */
     public static float VIEW_YAW = 0f;
+
+    /**
+     * 出场/入场的<b>整体缩放</b>（绕 pivot）。0 = 缩成中心一个点，1 = 正常。
+     *
+     * <p>同样是管线最后一环：所有图元和文字一起缩放，新增元素不用处理。
+     */
+    public static float VIEW_SCALE = 1f;
 
     public static void end() {
         if (!started) {
@@ -411,8 +421,8 @@ public final class HubGlBatch {
         float qz = py * sy + az * cy;
         // 必须和着色器、unproject 用同一条公式，否则文字不会跟着相机距离缩放，就会和图元错位
         float k = FOCAL / Math.max(50f, CAM_DIST - qz);
-        out[0] = qx * k + 960f;
-        out[1] = qy * k + 540f;
+        out[0] = 960f + qx * k * VIEW_SCALE;
+        out[1] = 540f + qy * k * VIEW_SCALE;
         out[2] = k;
     }
 
@@ -540,6 +550,7 @@ public final class HubGlBatch {
             uPivot = GL20.glGetUniformLocation(program, "uPivot");
             uTilt = GL20.glGetUniformLocation(program, "uTilt");
             uYaw = GL20.glGetUniformLocation(program, "uYaw");
+            uViewScale = GL20.glGetUniformLocation(program, "uViewScale");
             uCamDist = GL20.glGetUniformLocation(program, "uCamDist");
             uFocal = GL20.glGetUniformLocation(program, "uFocal");
             uDepthGain = GL20.glGetUniformLocation(program, "uDepthGain");

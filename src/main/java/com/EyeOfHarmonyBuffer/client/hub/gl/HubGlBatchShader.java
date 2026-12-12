@@ -58,6 +58,7 @@ public final class HubGlBatchShader {
         "uniform float uCamDist;",
         "uniform float uFocal;",
         "uniform float uDepthGain;",
+        "uniform float uViewScale;",
         "vec2 hubProject(vec2 designXY, float z, out float kOut) {",
         "    vec3 p = vec3(designXY - uPivot, z * uDepthGain);",
         // 1) 偏航：绕 Y 轴，左右跟随鼠标
@@ -68,7 +69,8 @@ public final class HubGlBatchShader {
         "    vec3 q = vec3(p.x, p.y * cy - p.z * sy, p.y * sy + p.z * cy);",
         "    float k = uFocal / max(50.0, uCamDist - q.z);",
         "    kOut = k;",
-        "    vec2 s = q.xy * k + uPivot;",
+        // 出场/入场：绕 pivot 整体缩放（0 = 中心一个点）
+        "    vec2 s = uPivot + q.xy * k * uViewScale;",
         "    vec2 g = uOffset + s * uScale;",
         "    return vec2(g.x / uFrame.x * 2.0 - 1.0, 1.0 - g.y / uFrame.y * 2.0);",
         "}");
