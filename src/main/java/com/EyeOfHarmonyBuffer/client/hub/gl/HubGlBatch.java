@@ -48,6 +48,7 @@ public final class HubGlBatch {
     private static int uFrame = -1;
     private static int uPivot = -1;
     private static int uTilt = -1;
+    private static int uYaw = -1;
     private static int uCamDist = -1;
     private static int uFocal = -1;
     private static int uDepthGain = -1;
@@ -90,7 +91,9 @@ public final class HubGlBatch {
         GL20.glUniform1f(uScale, scale);
         GL20.glUniform2f(uFrame, frameW, frameH);
         GL20.glUniform2f(uPivot, 960f, 540f);
-        GL20.glUniform1f(uTilt, TILT);
+        // 视角跟随：俯仰 = 基础倾角 + 鼠标偏移；偏航直接叠加
+        GL20.glUniform1f(uTilt, TILT + VIEW_PITCH);
+        GL20.glUniform1f(uYaw, VIEW_YAW);
         GL20.glUniform1f(uCamDist, CAM_DIST);
         GL20.glUniform1f(uFocal, FOCAL);
         GL20.glUniform1f(uDepthGain, DEPTH_GAIN);
@@ -175,9 +178,12 @@ public final class HubGlBatch {
             return;
         }
         float pz = z * DEPTH_GAIN;
-        float cy = (float) Math.cos(TILT);
-        float sy2 = (float) Math.sin(TILT);
-        if (Math.abs(cy) < 1.0e-4f) {
+        float tilt = TILT + VIEW_PITCH;
+        float cy = (float) Math.cos(tilt);
+        float sy2 = (float) Math.sin(tilt);
+        float cyaw = (float) Math.cos(VIEW_YAW);
+        float syaw = (float) Math.sin(VIEW_YAW);
+        if (Math.abs(cy) < 1.0e-4f || Math.abs(cyaw) < 1.0e-4f) {
             out[0] = sx;
             out[1] = sy;
             return;
@@ -186,10 +192,14 @@ public final class HubGlBatch {
         float px = 0f;
         float py = 0f;
         for (int i = 0; i < 6; i++) {
-            px = (sx - 960f) / k;
+            float qx = (sx - 960f) / k;
             float qy = (sy - 540f) / k;
-            py = (qy + pz * sy2) / cy;
-            float qz = py * sy2 + pz * cy;
+            // 反偏航：p'.x = qx → px = (p'.x − pz·sin)/cos
+            px = (qx - pz * syaw) / cyaw;
+            float az = -px * syaw + pz * cyaw;   // 偏航后的 z（俯仰前）
+            // 反俯仰：qy = py·c − az·s → py = (qy + az·s)/c
+            py = (qy + az * sy2) / cy;
+            float qz = py * sy2 + az * cy;
             k = FOCAL / Math.max(50f, CAM_DIST - qz);
         }
         out[0] = px + 960f;
@@ -217,6 +227,16 @@ public final class HubGlBatch {
     public static float FOCAL = 2400f;
     /** 图层号到 z 的放大倍数。 */
     public static float DEPTH_GAIN = 14f;
+
+    /**
+     * 视角跟随鼠标的<b>偏移角</b>（弧度），由 {@code HubScreen} 每帧写入。
+     *
+     * <p>这是整条管线的最后一环：投影里叠加这两个角，所有图元（几何、文字、
+     * 地图圆盘、命中反投影）自动跟随，新增元素<b>不需要</b>各自处理。
+     */
+    public static float VIEW_PITCH = 0f;
+    /** 偏航角（弧度）：绕 Y 轴，左右跟随。 */
+    public static float VIEW_YAW = 0f;
 
     public static void end() {
         if (!started) {
@@ -377,11 +397,18 @@ public final class HubGlBatch {
         float px = x - 960f;
         float py = y - 540f;
         float pz = z * DEPTH_GAIN;
-        float cy = (float) Math.cos(TILT);
-        float sy = (float) Math.sin(TILT);
-        float qx = px;
-        float qy = py * cy - pz * sy;
-        float qz = py * sy + pz * cy;
+        // 1) 偏航（必须和 hubProject 同序）
+        float cyaw = (float) Math.cos(VIEW_YAW);
+        float syaw = (float) Math.sin(VIEW_YAW);
+        float ax = px * cyaw + pz * syaw;
+        float az = -px * syaw + pz * cyaw;
+        // 2) 俯仰（基础倾角 + 鼠标偏移）
+        float tilt = TILT + VIEW_PITCH;
+        float cy = (float) Math.cos(tilt);
+        float sy = (float) Math.sin(tilt);
+        float qx = ax;
+        float qy = py * cy - az * sy;
+        float qz = py * sy + az * cy;
         // 必须和着色器、unproject 用同一条公式，否则文字不会跟着相机距离缩放，就会和图元错位
         float k = FOCAL / Math.max(50f, CAM_DIST - qz);
         out[0] = qx * k + 960f;
@@ -512,6 +539,7 @@ public final class HubGlBatch {
             uFrame = GL20.glGetUniformLocation(program, "uFrame");
             uPivot = GL20.glGetUniformLocation(program, "uPivot");
             uTilt = GL20.glGetUniformLocation(program, "uTilt");
+            uYaw = GL20.glGetUniformLocation(program, "uYaw");
             uCamDist = GL20.glGetUniformLocation(program, "uCamDist");
             uFocal = GL20.glGetUniformLocation(program, "uFocal");
             uDepthGain = GL20.glGetUniformLocation(program, "uDepthGain");

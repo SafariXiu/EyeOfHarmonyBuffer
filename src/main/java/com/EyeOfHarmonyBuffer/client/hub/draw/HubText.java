@@ -22,7 +22,8 @@ import java.util.List;
  * 文字会留在"未倾斜的平面"上、和图标错位。所以这里用同一套公式（{@code HubGlBatch.project}）
  * 在 CPU 端算一次位置与字号，保证文字和所在的层严丝合缝。
  *
- * <p><b>注意</b>：投影公式在着色器、{@code project}、{@code unproject} 三处各有一份，
+ * <p><b>注意</b>：投影公式在共享 GLSL（{@code HubGlBatchShader.PROJECT}）、{@code project}、
+ * {@code unproject} 三处各有一份，
  * 必须同步修改（改相机模型时踩过这个坑）。
  */
 public final class HubText {

@@ -309,10 +309,43 @@ public class HubScreen extends GuiScreen {
 
     // ==================== 绘制 ====================
 
+    // ==================== 视角跟随鼠标 ====================
+
+    /** 最大俯仰角（度）：鼠标在屏幕上下边缘时达到。 */
+    private static final float VIEW_PITCH_MAX_DEG = 3f;
+    /** 最大偏航角（度）。 */
+    private static final float VIEW_YAW_MAX_DEG = 4f;
+
+    /**
+     * 让整个界面随鼠标轻微"转"一点 —— 鼠标越靠边，转得越多。
+     *
+     * <p>只写两个静态字段：{@link HubGlBatch#VIEW_PITCH} / {@link HubGlBatch#VIEW_YAW}。
+     * 投影会把它叠加到基础倾角上，于是<b>所有</b>图元（几何、文字、地图圆盘、命中反投影）
+     * 自动跟随 —— 以后往界面里加东西不需要各自处理，这是整条管线的最后一环。
+     *
+     * <p>方向：
+     * <ul>
+     *   <li>鼠标往上 → 俯仰减小 → 顶边抬起、底边下沉（像抬头看）；</li>
+     *   <li>鼠标往左 → 偏航为正 → 左侧靠近观察者（透视下左侧上抬、右侧下沉）。</li>
+     * </ul>
+     */
+    private void applyViewFollow(int mouseX, int mouseY) {
+        float nx = clampUnit(mouseX / (float) Math.max(1, this.width) * 2f - 1f);
+        float ny = clampUnit(mouseY / (float) Math.max(1, this.height) * 2f - 1f);
+        HubGlBatch.VIEW_PITCH = (float) Math.toRadians(VIEW_PITCH_MAX_DEG * ny);
+        HubGlBatch.VIEW_YAW = (float) Math.toRadians(-VIEW_YAW_MAX_DEG * nx);
+    }
+
+    private static float clampUnit(float v) {
+        return v < -1f ? -1f : (v > 1f ? 1f : v);
+    }
+
     @Override
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
         long startedAt = System.nanoTime();
         layout();
+        // 视角跟随必须在 begin() 之前写入：uniform 是在 begin 里上传的
+        applyViewFollow(mouseX, mouseY);
 
         // 1) 世界保持可见：默认完全不铺底色（"对着什么就看到什么"）。
         //    只有配置里把"背景压暗百分比"调大于 0 时才铺近黑层。
