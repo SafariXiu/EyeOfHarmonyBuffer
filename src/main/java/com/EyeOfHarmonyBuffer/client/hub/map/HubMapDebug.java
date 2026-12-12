@@ -174,7 +174,7 @@ public final class HubMapDebug {
             max = Math.max(max, v);
         }
 
-        int[] pixels = HubMapTexture.bakePixels(data, HubMapTexture.SIZE,
+        int[] pixels = HubMapBaker.bakePixels(data, HubMapTexture.SIZE,
             com.EyeOfHarmonyBuffer.Config.HubConfig.mapGrayscale);
         int visible = 0;
         for (int p : pixels) {

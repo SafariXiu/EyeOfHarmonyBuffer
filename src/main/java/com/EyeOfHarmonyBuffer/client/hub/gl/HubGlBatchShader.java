@@ -22,12 +22,51 @@ package com.EyeOfHarmonyBuffer.client.hub.gl;
  *   <li>没有 SDF 数据时直接输出顶点色（任意四边形、线段等）</li>
  * </ol>
  *
- * <p><b>注意</b>：透视公式在 {@code VS}、{@code HubGlBatch.project}、
- * {@code HubGlBatch.unproject} 三处各有一份，必须同步修改。
+ * <p><b>注意</b>：透视公式有<b>四份</b>拷贝，必须同步修改：
+ * <ol>
+ *   <li>本类的 {@code VS}（几何）；</li>
+ *   <li>{@code HubGlBatch.project}（文字投影）；</li>
+ *   <li>{@code HubGlBatch.unproject}（命中反投影）；</li>
+ *   <li>{@code HubGlQuad.VS}（地图圆盘）—— 它还额外用 {@code w = 1/k} 做透视校正插值，
+ *       漏了这条贴图就会被仿射拉伸（见交接说明 §十）。</li>
+ * </ol>
  */
 public final class HubGlBatchShader {
 
     private HubGlBatchShader() {}
+
+    /**
+     * 设计空间 → NDC 的<b>公共投影</b>：几何、文字、地图圆盘的着色器共用这一段。
+     *
+     * <p>它把"倾斜 + 透视"的定义收敛到<b>一处</b>：以前 {@code HubGlBatch.VS}、
+     * {@code HubGlQuad.VS} 各抄一份，改一处漏一处就会让地图和别的图元错位
+     * （交接说明 §十 那次"偏 24 格"就是这个家族的另一个成员造成的）。
+     *
+     * <p>{@code kOut} 返回该点的透视缩放系数。绝大多数图元用不到它，
+     * 但<b>贴图类</b>图元（地图圆盘）必须用它做 {@code w = 1/k} 的透视校正插值 ——
+     * 否则 UV 会按仿射插值，贴图被"线性拉伸"在斜视平面上。
+     *
+     * <p>引用它的着色器<b>不要</b>再自己声明这 8 个 uniform，否则 GLSL 会报重复声明。
+     */
+    public static final String PROJECT = String.join("\n",
+        "uniform vec2 uOffset;",
+        "uniform float uScale;",
+        "uniform vec2 uFrame;",
+        "uniform vec2 uPivot;",
+        "uniform float uTilt;",
+        "uniform float uCamDist;",
+        "uniform float uFocal;",
+        "uniform float uDepthGain;",
+        "vec2 hubProject(vec2 designXY, float z, out float kOut) {",
+        "    vec3 p = vec3(designXY - uPivot, z * uDepthGain);",
+        "    float cy = cos(uTilt), sy = sin(uTilt);",
+        "    vec3 q = vec3(p.x, p.y * cy - p.z * sy, p.y * sy + p.z * cy);",
+        "    float k = uFocal / max(50.0, uCamDist - q.z);",
+        "    kOut = k;",
+        "    vec2 s = q.xy * k + uPivot;",
+        "    vec2 g = uOffset + s * uScale;",
+        "    return vec2(g.x / uFrame.x * 2.0 - 1.0, 1.0 - g.y / uFrame.y * 2.0);",
+        "}");
 
     public static final String VS = String.join("\n",
         "#version 330 core",
@@ -43,32 +82,16 @@ public final class HubGlBatchShader {
         "out float vRadius;",
         "out float vStroke;",
         "out vec2 vLayout;",
-        "uniform vec2 uOffset;",
-        "uniform float uScale;",
-        "uniform vec2 uFrame;",
-        "uniform vec2 uPivot;",
-        "uniform float uTilt;",
-        "uniform float uCamDist;",
-        "uniform float uFocal;",
-        "uniform float uDepthGain;",
-        "uniform vec4 uMask;",
-        "uniform float uMaskOn;",
-        "uniform vec3 uLine;",
-        "uniform float uLineOn;",
+        PROJECT,
         "void main() {",
         "    vColor = Color;",
-        "    vec3 p = vec3(Position.xy - uPivot, Position.z * uDepthGain);",
-        "    float cy = cos(uTilt), sy = sin(uTilt);",
-        "    vec3 q = vec3(p.x, p.y * cy - p.z * sy, p.y * sy + p.z * cy);",
-        "    float k = uFocal / max(50.0, uCamDist - q.z);",
-        "    vec2 s = q.xy * k + uPivot;",
         "    vLocal = SdfLocal;",
         "    vHalf = SdfHalf;",
         "    vRadius = SdfRadius;",
         "    vStroke = SdfStroke;",
         "    vLayout = Position.xy;",
-        "    vec2 g = uOffset + s * uScale;",
-        "    vec2 ndc = vec2(g.x / uFrame.x * 2.0 - 1.0, 1.0 - g.y / uFrame.y * 2.0);",
+        "    float k;",
+        "    vec2 ndc = hubProject(Position.xy, Position.z, k);",
         "    gl_Position = vec4(ndc, 0.0, 1.0);",
         "}");
 

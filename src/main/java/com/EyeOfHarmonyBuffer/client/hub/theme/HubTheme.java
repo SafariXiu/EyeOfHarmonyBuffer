@@ -19,7 +19,6 @@ public final class HubTheme {
     public static final int ACCENT = 0xFFF7D726;
     /** 高亮黄（更亮，用在光晕/内描边）。 */
     public static final int ACCENT_BRIGHT = 0xFFFFEF00;
-    /** 半透明黄，用于色块填充。 */
     /** 告警橙（通知点）。 */
     public static final int DANGER = 0xFFFF7A1A;
     /** 电源键（退出存档）的红色。 */
@@ -96,10 +95,6 @@ public final class HubTheme {
 
     // ==================== 度量（设计空间像素） ====================
 
-    /** 描边基准线宽。 */
-    public static final float BORDER = 1.5f;
-    /** 卡片平行四边形斜切量。 */
-    public static final float SKEW = 14f;
     /** 元文字（小号）设计尺寸。 */
     public static final float FONT_SMALL = 15f;
     /** 正文设计尺寸。 */

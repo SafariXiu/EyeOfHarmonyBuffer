@@ -311,7 +311,8 @@ public class HubScreen extends GuiScreen {
         //    只有配置里把"背景压暗百分比"调大于 0 时才铺近黑层。
         if (HubConfig.backdropPercent > 0) {
             int alpha = Math.min(255, HubConfig.backdropPercent * 255 / 100);
-            HubDraw.rect(0f, 0f, this.width, this.height, (alpha & 0xFF) << 24 | 0x00050708);
+            // 颜色取自 HubTheme.BACKDROP 的 RGB，alpha 由配置决定
+            HubDraw.rect(0f, 0f, this.width, this.height, (alpha & 0xFF) << 24 | (HubTheme.BACKDROP & 0x00FFFFFF));
         }
 
         // 2) 设计空间

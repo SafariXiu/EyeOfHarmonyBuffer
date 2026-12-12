@@ -31,34 +31,28 @@ import java.nio.FloatBuffer;
  */
 public final class HubGlQuad {
 
+    /**
+     * 顶点着色器。
+     *
+     * <p>投影本身<b>不在这里定义</b>：它来自 {@link HubGlBatchShader#PROJECT}，
+     * 和批处理几何共用同一段 GLSL —— 保证地图和 UI 永远在同一个 3D 平面上。
+     *
+     * <p>唯一的区别是 {@code w}：圆盘是<b>贴图</b>，必须用 {@code w = 1/k} 让 UV 按
+     * 透视校正插值。用 {@code w = 1}（仿射）的话，贴图会被"线性拉伸"在斜视平面上，
+     * 30° 倾角下盘心处与设计坐标错开约 42 设计像素（≈24 格），
+     * 而箭头是逐点投影的 —— 表现就是"地图内容和箭头对不上"（交接说明 §十）。
+     */
     private static final String VS = "#version 330 core\n" + "in vec4 Position;\n"
         + "in vec2 UV;\n"
         + "out vec2 vUV;\n"
         + "uniform vec4 uRect;\n"
-        + "uniform vec2 uOffset;\n"
-        + "uniform float uScale;\n"
-        + "uniform vec2 uFrame;\n"
-        + "uniform vec2 uPivot;\n"
-        + "uniform float uTilt;\n"
-        + "uniform float uCamDist;\n" + "uniform float uFocal;\n"
-        + "uniform float uDepthGain;\n"
         + "uniform float uZ;\n"
+        + HubGlBatchShader.PROJECT + "\n"
         + "void main() {\n"
         + "    vUV = UV;\n"
         + "    vec2 d = mix(uRect.xy, uRect.zw, Position.xy);\n"
-        // 与 HubGlBatch 完全同一套倾斜 + 透视，保证地图和 UI 在同一个 3D 平面上
-        + "    vec3 p = vec3(d - uPivot, uZ * uDepthGain);\n"
-        + "    float cy = cos(uTilt), sy = sin(uTilt);\n"
-        + "    vec3 q = vec3(p.x, p.y * cy - p.z * sy, p.y * sy + p.z * cy);\n"
-        + "    float k = uFocal / max(50.0, uCamDist - q.z);\n"
-        + "    vec2 s = q.xy * k + uPivot;\n"
-        + "    vec2 g = uOffset + s * uScale;\n"
-        + "    vec2 ndc = vec2(g.x / uFrame.x * 2.0 - 1.0, 1.0 - g.y / uFrame.y * 2.0);\n"
-        // w = 1/k 是这条投影的齐次权重：交给 GPU 做透视校正插值，
-        // UV 才会在设计空间里线性分布。
-        // 若用 w = 1（仿射），整张圆盘会被"线性拉伸"贴在梯形上，
-        // 而箭头是按投影公式逐点算的 —— 两者在盘心处错开最多，30° 倾角下约 42 设计像素（≈24 格）。
-        // 表现就是"地图内容和箭头对不上，而且只差南北方向"。
+        + "    float k;\n"
+        + "    vec2 ndc = hubProject(d, uZ, k);\n"
         + "    float w = 1.0 / k;\n"
         + "    gl_Position = vec4(ndc * w, 0.0, w);\n"
         + "}\n";

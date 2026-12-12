@@ -219,4 +219,26 @@ public final class HubDraw {
     public static void setZ(float z) {
         HubGlBatch.setZ(z);
     }
+
+    // ==================== 蒙版（片元里按布局坐标裁） ====================
+    // 部件不直接摸 HubGlBatch：这一层门面保证"所有图元都经过 HubDraw"，
+    // 将来换渲染后端时只需要改这里。
+
+    /** 矩形蒙版（右列视口）。坐标是设计空间。 */
+    public static void setMask(float x0, float y0, float x1, float y1) {
+        HubGlBatch.setMask(x0, y0, x1, y1);
+    }
+
+    /** 半平面蒙版（斜切分界）。{@code dot(p, n) < c} 的部分被丢弃。 */
+    public static void setLineMask(float nx, float ny, float px, float py) {
+        HubGlBatch.setLineMask(nx, ny, px, py);
+    }
+
+    public static void clearLineMask() {
+        HubGlBatch.clearLineMask();
+    }
+
+    public static void clearMask() {
+        HubGlBatch.clearMask();
+    }
 }

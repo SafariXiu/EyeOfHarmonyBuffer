@@ -63,7 +63,6 @@ public final class HubLayout {
 
     public static float LEFT_X = 50f;
     public static final float LEFT_Y = 150f;
-    public static final float CARD_W = 438f;
     public static final float CARD_H = 138f;
     public static final float CARD_GAP = 22f;
     /** 左卡右边缘与圆盘外缘之间的留白。 */

@@ -5,7 +5,6 @@ import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubIcons;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubShape;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
-import com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch;
 import com.EyeOfHarmonyBuffer.client.hub.spec.ArcButtonSpec;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import net.minecraft.util.StatCollector;
@@ -59,9 +58,9 @@ public final class HubArcButtons {
         float top = face.topAtSplit();
         float bot = face.botAtSplit();
         float cutY = bot - (bot - top) * spec.solidRatio - spec.solidOffset;
-        HubGlBatch.setLineMask(0f, 1f, 0f, cutY);
+        HubDraw.setLineMask(0f, 1f, 0f, cutY);
         face.fill(hovered ? HubTheme.BTN_SOLID_HOVER : HubTheme.BTN_SOLID);
-        HubGlBatch.clearLineMask();
+        HubDraw.clearLineMask();
 
         face.ring(spec.outlineGap + spec.outlineWidth * 0.5f, spec.outlineWidth, accent);
 

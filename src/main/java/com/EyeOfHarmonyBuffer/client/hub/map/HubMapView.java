@@ -180,7 +180,7 @@ public final class HubMapView {
         Thread worker = new Thread(() -> {
             long t0 = System.nanoTime();
             try {
-                bakedResult = HubMapTexture.bakePixels(snapshot, HubMapTexture.SIZE, HubConfig.mapGrayscale);
+                bakedResult = HubMapBaker.bakePixels(snapshot, HubMapTexture.SIZE, HubConfig.mapGrayscale);
                 lastBakeMs = (System.nanoTime() - t0) / 1_000_000L;
             } catch (Throwable t) {
                 EyeOfHarmonyBuffer.LOGGER.error("[EOHB][hub] map bake failed", t);

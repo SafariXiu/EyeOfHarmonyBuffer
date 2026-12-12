@@ -41,15 +41,6 @@ public final class HubTween {
         this.startNanos = System.nanoTime();
     }
 
-    /** 瞬切，无过渡。 */
-    public void set(float value) {
-        this.from = value;
-        this.to = value;
-        this.current = value;
-        this.durationNanos = 1L;
-        this.startNanos = System.nanoTime() - 1L;
-    }
-
     /** 当前值（每次调用都会推进时间）。 */
     public float get() {
         long elapsed = System.nanoTime() - startNanos;

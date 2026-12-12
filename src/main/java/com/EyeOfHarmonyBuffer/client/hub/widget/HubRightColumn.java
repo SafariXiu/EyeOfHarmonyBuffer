@@ -5,7 +5,6 @@ import com.EyeOfHarmonyBuffer.client.hub.HubEntry;
 import com.EyeOfHarmonyBuffer.client.hub.HubLayout;
 import com.EyeOfHarmonyBuffer.client.hub.anim.HubTween;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
-import com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import org.lwjgl.input.Mouse;
 
@@ -217,7 +216,7 @@ public final class HubRightColumn {
             hovered = findSlot(mx, my);
         }
 
-        HubGlBatch.setMask(vx, vy, vx + vw, vy + vh);
+        HubDraw.setMask(vx, vy, vx + vw, vy + vh);
         for (int row = 0; row < rows; row++) {
             float y = HubLayout.slotY(row) - scroll;
             if (y > vy + vh || y + HubLayout.SLOT_H < vy) {
@@ -238,7 +237,7 @@ public final class HubRightColumn {
                 card.drawSquare(slotX(col, y) + ox, y, HubLayout.SLOT_W, HubLayout.SLOT_H, 1f, textIn);
             }
         }
-        HubGlBatch.clearMask();
+        HubDraw.clearMask();
 
         drawScrollBar();
     }
