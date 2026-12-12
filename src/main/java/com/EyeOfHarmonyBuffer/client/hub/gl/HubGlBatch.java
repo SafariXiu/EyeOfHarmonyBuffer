@@ -39,77 +39,6 @@ public final class HubGlBatch {
     private static final int FLOATS_PER_VERT = 13;
     private static final int STRIDE_BYTES = FLOATS_PER_VERT * 4;
 
-    private static final String VS = "#version 330 core\n" + "in vec4 Position;\n"
-        + "in vec4 Color;\n"
-        + "in vec2 SdfLocal;\n"
-        + "in vec2 SdfHalf;\n"
-        + "in float SdfRadius;\n"
-        + "in float SdfStroke;\n"
-        + "out vec4 vColor;\n"
-        + "out vec2 vLocal;\n"
-        + "out vec2 vHalf;\n"
-        + "out float vRadius;\n"
-        + "out float vStroke;\n"
-        + "out vec2 vLayout;\n"
-        + "uniform vec2 uOffset;\n"
-        + "uniform float uScale;\n"
-        + "uniform vec2 uFrame;\n"
-        + "uniform vec2 uPivot;\n"
-        + "uniform float uTilt;\n"
-        + "uniform float uCamDist;\n"
-        + "uniform float uFocal;\n"
-        + "uniform float uDepthGain;\n"
-        + "uniform vec4 uMask;\n" + "uniform float uMaskOn;\n"
-        + "uniform vec3 uLine;\n" + "uniform float uLineOn;\n"
-        + "void main() {\n"
-        + "    vColor = Color;\n" + "    vec3 p = vec3(Position.xy - uPivot, Position.z * uDepthGain);\n"
-        + "    float cy = cos(uTilt), sy = sin(uTilt);\n"
-        + "    vec3 q = vec3(p.x, p.y * cy - p.z * sy, p.y * sy + p.z * cy);\n"
-        + "    float k = uFocal / max(50.0, uCamDist - q.z);\n"
-        + "    vec2 s = q.xy * k + uPivot;\n"
-        + "    vLocal = SdfLocal;\n"
-        + "    vHalf = SdfHalf;\n"
-        + "    vRadius = SdfRadius;\n"
-        + "    vStroke = SdfStroke;\n"
-        + "    vLayout = Position.xy;\n"
-        + "    vec2 g = uOffset + s * uScale;\n"
-        + "    vec2 ndc = vec2(g.x / uFrame.x * 2.0 - 1.0, 1.0 - g.y / uFrame.y * 2.0);\n"
-        + "    gl_Position = vec4(ndc, 0.0, 1.0);\n"
-        + "}\n";
-
-    private static final String FS = "#version 330 core\n" + "in vec4 vColor;\n"
-        + "in vec2 vLocal;\n"
-        + "in vec2 vHalf;\n"
-        + "in float vRadius;\n"
-        + "in float vStroke;\n"
-        + "in vec2 vLayout;\n"
-        + "uniform vec4 uMask;\n"
-        + "uniform float uMaskOn;\n"
-        + "uniform vec3 uLine;\n"
-        + "uniform float uLineOn;\n"
-        + "out vec4 fragColor;\n"
-        + "void main() {\n"
-        + "    if (uMaskOn > 0.5 && (vLayout.x < uMask.x || vLayout.x > uMask.z || vLayout.y < uMask.y"
-        + " || vLayout.y > uMask.w)) { discard; }\n"
-        + "    if (uLineOn > 0.5 && (vLayout.x * uLine.x + vLayout.y * uLine.y) < uLine.z) { discard; }\n"
-        + "    if (vRadius >= 0.0) {\n"
-        + "        vec2 q = abs(vLocal) - vHalf + vec2(vRadius);\n"
-        + "        float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - vRadius;\n"
-        + "        float aa = max(fwidth(d), 0.001);\n"
-        + "        float a;\n"
-        + "        if (vStroke > 0.0) {\n"
-        + "            float ring = abs(d) - vStroke * 0.5;\n"
-        + "            a = 1.0 - smoothstep(-aa, aa, ring);\n"
-        + "        } else {\n"
-        + "            a = 1.0 - smoothstep(-aa, aa, d);\n"
-        + "        }\n"
-        + "        if (a <= 0.002) discard;\n"
-        + "        fragColor = vec4(vColor.rgb, vColor.a * a);\n"
-        + "    } else {\n"
-        + "        fragColor = vColor;\n"
-        + "    }\n"
-        + "}\n";
-
     private static final float[] DATA = new float[MAX_VERTS * FLOATS_PER_VERT];
     private static int used;
     private static int program = -1;
@@ -531,8 +460,8 @@ public final class HubGlBatch {
     }
 
     private static int buildProgram() {
-        int vs = compile(GL20.GL_VERTEX_SHADER, VS);
-        int fs = compile(GL20.GL_FRAGMENT_SHADER, FS);
+        int vs = compile(GL20.GL_VERTEX_SHADER, HubGlBatchShader.VS);
+        int fs = compile(GL20.GL_FRAGMENT_SHADER, HubGlBatchShader.FS);
         int id = GL20.glCreateProgram();
         GL20.glAttachShader(id, vs);
         GL20.glAttachShader(id, fs);

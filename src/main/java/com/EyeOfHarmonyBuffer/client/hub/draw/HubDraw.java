@@ -77,32 +77,6 @@ public final class HubDraw {
         rect(x + w - t, y + t, t, h - 2f * t, argb);
     }
 
-    /** 平行四边形（上边右移 skew，下边左移 skew）。 */
-    public static void skewRect(float x, float y, float w, float h, float skew, int argb) {
-        if (w <= 0f || h <= 0f) {
-            return;
-        }
-        solidQuad(x + skew, y, x, y + h, x + w, y + h, x + w - skew, y, argb);
-    }
-
-    /** 平行四边形描边。 */
-    public static void skewRectOutline(float x, float y, float w, float h, float skew, int argb, float thickness) {
-        if (w <= 0f || h <= 0f || thickness <= 0f) {
-            return;
-        }
-        float top = y;
-        float bottom = y + h;
-        // 上边
-        solidQuad(x + skew, top, x + skew + thickness, top, x + w - skew + thickness, top, x + w - skew, top, argb);
-        // 下边
-        solidQuad(x, bottom - thickness, x + thickness, bottom - thickness, x + w, bottom - thickness, x + w - thickness,
-            bottom - thickness, argb);
-        // 左边（斜）
-        solidQuad(x + skew, top, x, bottom, x + thickness, bottom, x + skew + thickness, top, argb);
-        // 右边（斜）
-        solidQuad(x + w - skew - thickness, top, x + w - skew, top, x + w, bottom, x + w - thickness, bottom, argb);
-    }
-
     /**
      * 圆角矩形。批处理模式下走片元着色器的 SDF（带抗锯齿），
      * 回落时退化成直角矩形。

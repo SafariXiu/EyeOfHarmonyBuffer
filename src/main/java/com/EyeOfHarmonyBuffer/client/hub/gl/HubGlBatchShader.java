@@ -1,0 +1,109 @@
+package com.EyeOfHarmonyBuffer.client.hub.gl;
+
+/**
+ * 批处理的着色器源码。
+ *
+ * <p>单独拆出来，是为了让 {@link HubGlBatch} 只留"缓冲与状态"的逻辑 ——
+ * 它原本将近 500 行，其中 120 行是这两段 GLSL。
+ *
+ * <h3>顶点着色器做什么</h3>
+ * 把设计坐标 + 图层深度做<b>倾斜 + 透视</b>，再换算成 NDC：
+ * <pre>
+ *   p  = (xy - pivot, z * depthGain)          // 抬到三维
+ *   q  = 绕 X 轴倾斜 θ                        // 低头看
+ *   k  = focal / (camDist - q.z)              // 透视缩放（焦距固定，所以相机距离能改整体大小）
+ *   ndc = ((offset + q.xy * k * scale) / frame) * 2 - 1
+ * </pre>
+ *
+ * <h3>片元着色器做什么</h3>
+ * <ol>
+ *   <li>两个<b>布局空间</b>的蒙版：矩形（右列视口）与半平面（斜切分界）</li>
+ *   <li>圆角矩形走距离场（SDF）：实心 / 描边环，都带 1px 抗锯齿</li>
+ *   <li>没有 SDF 数据时直接输出顶点色（任意四边形、线段等）</li>
+ * </ol>
+ *
+ * <p><b>注意</b>：透视公式在 {@code VS}、{@code HubGlBatch.project}、
+ * {@code HubGlBatch.unproject} 三处各有一份，必须同步修改。
+ */
+public final class HubGlBatchShader {
+
+    private HubGlBatchShader() {}
+
+    public static final String VS = String.join("\n",
+        "#version 330 core",
+        "in vec4 Position;",
+        "in vec4 Color;",
+        "in vec2 SdfLocal;",
+        "in vec2 SdfHalf;",
+        "in float SdfRadius;",
+        "in float SdfStroke;",
+        "out vec4 vColor;",
+        "out vec2 vLocal;",
+        "out vec2 vHalf;",
+        "out float vRadius;",
+        "out float vStroke;",
+        "out vec2 vLayout;",
+        "uniform vec2 uOffset;",
+        "uniform float uScale;",
+        "uniform vec2 uFrame;",
+        "uniform vec2 uPivot;",
+        "uniform float uTilt;",
+        "uniform float uCamDist;",
+        "uniform float uFocal;",
+        "uniform float uDepthGain;",
+        "uniform vec4 uMask;",
+        "uniform float uMaskOn;",
+        "uniform vec3 uLine;",
+        "uniform float uLineOn;",
+        "void main() {",
+        "    vColor = Color;",
+        "    vec3 p = vec3(Position.xy - uPivot, Position.z * uDepthGain);",
+        "    float cy = cos(uTilt), sy = sin(uTilt);",
+        "    vec3 q = vec3(p.x, p.y * cy - p.z * sy, p.y * sy + p.z * cy);",
+        "    float k = uFocal / max(50.0, uCamDist - q.z);",
+        "    vec2 s = q.xy * k + uPivot;",
+        "    vLocal = SdfLocal;",
+        "    vHalf = SdfHalf;",
+        "    vRadius = SdfRadius;",
+        "    vStroke = SdfStroke;",
+        "    vLayout = Position.xy;",
+        "    vec2 g = uOffset + s * uScale;",
+        "    vec2 ndc = vec2(g.x / uFrame.x * 2.0 - 1.0, 1.0 - g.y / uFrame.y * 2.0);",
+        "    gl_Position = vec4(ndc, 0.0, 1.0);",
+        "}");
+
+    public static final String FS = String.join("\n",
+        "#version 330 core",
+        "in vec4 vColor;",
+        "in vec2 vLocal;",
+        "in vec2 vHalf;",
+        "in float vRadius;",
+        "in float vStroke;",
+        "in vec2 vLayout;",
+        "uniform vec4 uMask;",
+        "uniform float uMaskOn;",
+        "uniform vec3 uLine;",
+        "uniform float uLineOn;",
+        "out vec4 fragColor;",
+        "void main() {",
+        "    if (uMaskOn > 0.5 && (vLayout.x < uMask.x || vLayout.x > uMask.z"
+            + " || vLayout.y < uMask.y || vLayout.y > uMask.w)) { discard; }",
+        "    if (uLineOn > 0.5 && (vLayout.x * uLine.x + vLayout.y * uLine.y) < uLine.z) { discard; }",
+        "    if (vRadius >= 0.0) {",
+        "        vec2 q = abs(vLocal) - vHalf + vec2(vRadius);",
+        "        float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - vRadius;",
+        "        float aa = max(fwidth(d), 0.001);",
+        "        float a;",
+        "        if (vStroke > 0.0) {",
+        "            float ring = abs(d) - vStroke * 0.5;",
+        "            a = 1.0 - smoothstep(-aa, aa, ring);",
+        "        } else {",
+        "            a = 1.0 - smoothstep(-aa, aa, d);",
+        "        }",
+        "        if (a <= 0.002) discard;",
+        "        fragColor = vec4(vColor.rgb, vColor.a * a);",
+        "    } else {",
+        "        fragColor = vColor;",
+        "    }",
+        "}");
+}

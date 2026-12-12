@@ -6,7 +6,6 @@ import com.EyeOfHarmonyBuffer.client.hub.HubLayout;
 import com.EyeOfHarmonyBuffer.client.hub.anim.HubTween;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
 import com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch;
-import com.EyeOfHarmonyBuffer.client.hub.spec.CardSpec;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import org.lwjgl.input.Mouse;
 
@@ -32,7 +31,6 @@ public final class HubRightColumn {
     private static final float DRAG_THRESHOLD = 3f;
 
     private final List<HubCard> cards;
-    private final CardSpec spec;
 
     private float scroll;
     private float scrollVel;
@@ -44,9 +42,8 @@ public final class HubRightColumn {
     private int dragAnchorY;
     private float dragAnchorScroll;
 
-    public HubRightColumn(List<HubCard> cards, CardSpec spec) {
+    public HubRightColumn(List<HubCard> cards) {
         this.cards = cards;
-        this.spec = spec;
     }
 
     public float scroll() {

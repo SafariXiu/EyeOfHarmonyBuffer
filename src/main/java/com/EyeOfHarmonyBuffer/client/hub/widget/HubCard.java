@@ -25,22 +25,16 @@ import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 public final class HubCard {
 
     private final HubEntry entry;
-    private final boolean big;
     private final CardSpec spec;
     private final HubTween hover = new HubTween(0f);
 
-    public HubCard(HubEntry entry, boolean big, CardSpec spec) {
+    public HubCard(HubEntry entry, CardSpec spec) {
         this.entry = entry;
-        this.big = big;
         this.spec = spec;
     }
 
     public HubEntry entry() {
         return entry;
-    }
-
-    public boolean big() {
-        return big;
     }
 
     public void update(boolean hovered) {
@@ -52,14 +46,6 @@ public final class HubCard {
     }
 
     // ==================== 右侧：圆角正方形 ====================
-
-    public void drawSquare(float x, float y, float w, float h) {
-        drawSquare(x, y, w, h, 1f, true);
-    }
-
-    public void drawSquare(float x, float y, float w, float h, float alphaMul) {
-        drawSquare(x, y, w, h, alphaMul, true);
-    }
 
     /**
      * @param withText 是否绘制图标与文字。几何会被着色器蒙版裁掉，但文字走 FontRenderer、

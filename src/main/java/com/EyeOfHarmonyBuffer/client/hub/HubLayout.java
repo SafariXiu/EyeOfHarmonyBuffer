@@ -11,7 +11,7 @@ package com.EyeOfHarmonyBuffer.client.hub;
  * <p>尺寸口径统一为<b>设计空间像素</b>，与参考图的 2560x1440 像素按 0.75 缩放对应
  * （例如参考图中央圆盘圆心约 (1178,691)、半径约 672，这里折算成 (883,518)、504）。
  *
- * <p>P0 只用到其中一部分常量；上下留白/分栏间距等会在 P1 校准。
+ * <p>所有量都随画布宽度自适应，见 {@link #fit(float)}。
  */
 public final class HubLayout {
 
@@ -84,7 +84,6 @@ public final class HubLayout {
 
     // ==================== 顶部 / 底部 ====================
 
-    public static final float TOP_BAR_H = 96f;
     public static final float BOTTOM_BAR_Y = 900f;
 
     /** 退出存档（电源键）左上角与尺寸。 */

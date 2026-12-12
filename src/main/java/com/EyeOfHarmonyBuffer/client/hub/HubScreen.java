@@ -2,11 +2,18 @@ package com.EyeOfHarmonyBuffer.client.hub;
 
 import com.EyeOfHarmonyBuffer.Config.HubConfig;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
-import com.EyeOfHarmonyBuffer.client.hub.draw.HubIcons;
+import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 import com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch;
 import com.EyeOfHarmonyBuffer.client.hub.map.HubMapView;
-import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
+import com.EyeOfHarmonyBuffer.client.hub.scene.HubContext;
+import com.EyeOfHarmonyBuffer.client.hub.scene.HubLayer;
+import com.EyeOfHarmonyBuffer.client.hub.scene.HubPart;
 import com.EyeOfHarmonyBuffer.client.hub.scene.HubParts;
+import com.EyeOfHarmonyBuffer.client.hub.spec.ArcButtonSpec;
+import com.EyeOfHarmonyBuffer.client.hub.spec.BottomBarSpec;
+import com.EyeOfHarmonyBuffer.client.hub.spec.CardSpec;
+import com.EyeOfHarmonyBuffer.client.hub.spec.TopBarSpec;
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import com.EyeOfHarmonyBuffer.client.hub.widget.HubArcButtons;
 import com.EyeOfHarmonyBuffer.client.hub.widget.HubBottomBar;
 import com.EyeOfHarmonyBuffer.client.hub.widget.HubCard;
@@ -16,18 +23,17 @@ import com.EyeOfHarmonyBuffer.client.hub.widget.HubRing;
 import com.EyeOfHarmonyBuffer.client.hub.widget.HubTopBar;
 import net.minecraft.client.gui.GuiMainMenu;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.StatCollector;
 import net.minecraft.world.biome.BiomeGenBase;
 import org.lwjgl.input.Keyboard;
 import org.lwjgl.input.Mouse;
 import org.lwjgl.opengl.GL11;
-
 import java.util.ArrayList;
 import java.util.List;
-import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 
 /**
- * Hub 主界面（P0 骨架）。
+ * Hub 主界面：变换、事件路由、帧编排。
  *
  * <h3>坐标系统：为什么不用 GUI 坐标排版</h3>
  * MC 的 GUI 坐标是 {@code scaledWidth/scaledHeight}（2560x1440 + guiScale=auto 时只有
@@ -77,14 +83,14 @@ public class HubScreen extends GuiScreen {
      * <p>想整组调（换层、加延迟、整体上移），只动这里的一行。
      */
     private final HubArcButtons buttons = new HubArcButtons(
-        com.EyeOfHarmonyBuffer.client.hub.spec.ArcButtonSpec.defaults());
-    private final HubTopBar topBar = new HubTopBar(com.EyeOfHarmonyBuffer.client.hub.spec.TopBarSpec.defaults());
+        ArcButtonSpec.defaults());
+    private final HubTopBar topBar = new HubTopBar(TopBarSpec.defaults());
     private final HubBottomBar bottomBar = new HubBottomBar(
-        com.EyeOfHarmonyBuffer.client.hub.spec.BottomBarSpec.defaults());
+        BottomBarSpec.defaults());
 
-    private final List<com.EyeOfHarmonyBuffer.client.hub.scene.HubLayer> layers = new ArrayList<>();
+    private final List<HubLayer> layers = new ArrayList<>();
     /** 命中顺序：按 z 从高到低（绘制顺序的逆序不一定等于层高顺序）。 */
-    private final List<com.EyeOfHarmonyBuffer.client.hub.scene.HubLayer> hitOrder = new ArrayList<>();
+    private final List<HubLayer> hitOrder = new ArrayList<>();
 
     // ==================== 其它 ====================
 
@@ -108,15 +114,15 @@ public class HubScreen extends GuiScreen {
 
     public HubScreen() {
         this.openedAtNanos = System.nanoTime();
-        com.EyeOfHarmonyBuffer.client.hub.spec.CardSpec cardSpec = com.EyeOfHarmonyBuffer.client.hub.spec.CardSpec
+        CardSpec cardSpec = CardSpec
             .defaults();
         for (HubEntry e : HubEntries.left()) {
-            leftCards.add(new HubCard(e, true, cardSpec));
+            leftCards.add(new HubCard(e, cardSpec));
         }
         for (HubEntry e : HubEntries.right()) {
-            rightCards.add(new HubCard(e, false, cardSpec));
+            rightCards.add(new HubCard(e, cardSpec));
         }
-        rightColumn = new HubRightColumn(rightCards, cardSpec);
+        rightColumn = new HubRightColumn(rightCards);
         leftColumn = new HubLeftColumn(leftCards);
 
         // 绘制顺序（下层 → 上层）。命中检测按 z 从高到低问，见 hitOrder。
@@ -168,9 +174,9 @@ public class HubScreen extends GuiScreen {
         hitOrder.sort((a, b) -> Float.compare(b.z, a.z));
     }
 
-    private static com.EyeOfHarmonyBuffer.client.hub.scene.HubLayer layer(String name, float z,
-        com.EyeOfHarmonyBuffer.client.hub.scene.HubPart part) {
-        return new com.EyeOfHarmonyBuffer.client.hub.scene.HubLayer(name, z,
+    private static HubLayer layer(String name, float z,
+        HubPart part) {
+        return new HubLayer(name, z,
             java.util.Collections.singletonList(part));
     }
 
@@ -313,7 +319,7 @@ public class HubScreen extends GuiScreen {
         GL11.glTranslatef(offX, offY, 0f);
         GL11.glScalef(scale, scale, 1f);
 
-        com.EyeOfHarmonyBuffer.client.hub.scene.HubContext ctx = new com.EyeOfHarmonyBuffer.client.hub.scene.HubContext(
+        HubContext ctx = new HubContext(
             this.mc, mouseX, mouseY, toDesignX(mouseX), toDesignY(mouseY), introProgress(), scale, offX, offY,
             this.width, this.height);
 
@@ -329,7 +335,7 @@ public class HubScreen extends GuiScreen {
         HubGlBatch.resume();
 
         // 按层的先后绘制（层内共享一个深度平面，鼠标坐标由 ctx 反投影）
-        for (com.EyeOfHarmonyBuffer.client.hub.scene.HubLayer layer : layers) {
+        for (HubLayer layer : layers) {
             layer.draw(ctx);
         }
 
@@ -378,7 +384,7 @@ public class HubScreen extends GuiScreen {
         int gh = Math.max(1, this.mc.displayHeight);
         int mouseGuiX = Mouse.getX() * this.width / gw;
         int mouseGuiY = this.height - Mouse.getY() * this.height / gh - 1;
-        com.EyeOfHarmonyBuffer.client.hub.scene.HubContext ctx = new com.EyeOfHarmonyBuffer.client.hub.scene.HubContext(
+        HubContext ctx = new HubContext(
             this.mc, mouseGuiX, mouseGuiY, toDesignX(mouseGuiX), toDesignY(mouseGuiY), 1f, scale, offX, offY,
             this.width, this.height);
 
@@ -392,7 +398,7 @@ public class HubScreen extends GuiScreen {
 
         if (Mouse.getEventButtonState() && Mouse.getEventButton() == 0) {
             // 按 z 从高到低问每个层，第一个消费掉的生效 —— 加部件不用改这里
-            for (com.EyeOfHarmonyBuffer.client.hub.scene.HubLayer layer : hitOrder) {
+            for (HubLayer layer : hitOrder) {
                 float[] m = ctx.mouseFor(layer.z);
                 if (layer.dispatchPress(ctx, m[0], m[1])) {
                     return;

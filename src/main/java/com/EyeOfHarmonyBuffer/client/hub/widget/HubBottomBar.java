@@ -3,18 +3,46 @@ package com.EyeOfHarmonyBuffer.client.hub.widget;
 import com.EyeOfHarmonyBuffer.client.hub.HubLayout;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubIcons;
+import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 import com.EyeOfHarmonyBuffer.client.hub.spec.BottomBarSpec;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import net.minecraft.client.Minecraft;
 import net.minecraft.util.StatCollector;
-import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 
 /**
  * 底部：玩家卡、电源键、MOD 名、状态行。
  *
- * <p>位置与尺寸来自 {@link BottomBarSpec}；环形主按钮不在这里（见 {@link HubArcButtons}）。
+ * <p>位置与尺寸来自 {@link BottomBarSpec}；面板外观来自 {@link HubTheme}。
+ * 环形主按钮不在这里（见 {@link HubArcButtons}）。
  */
 public final class HubBottomBar {
+
+    // 玩家卡内部排版
+    private static final float AVATAR_X = 20f;
+    private static final float AVATAR_Y = 12f;
+    private static final float AVATAR_ICON = 40f;
+    private static final float NAME_DX = 130f;
+    private static final float NAME_DY = 14f;
+    private static final float LEVEL_DX = 132f;
+    private static final float LEVEL_DY = 44f;
+    private static final float LEVEL_LABEL_DX = 200f;
+    private static final float LEVEL_LABEL_DY = 46f;
+    private static final float XP_DX = 130f;
+    private static final float XP_DY = 88f;
+    private static final float XP_W = 300f;
+    private static final float XP_H = 6f;
+    private static final float UID_DY = 98f;
+
+    // 电源键图标
+    private static final float POWER_ARC_R = 13f;
+    private static final float POWER_ARC_INNER = 10.5f;
+    private static final float POWER_BAR_W = 5f;
+    private static final float POWER_BAR_H = 12f;
+    private static final float POWER_BAR_DY = -15f;
+
+    // 状态行
+    private static final float STATUS_PAD = 16f;
+    private static final float STATUS_PAD_Y = 8f;
 
     private final BottomBarSpec spec;
 
@@ -40,32 +68,34 @@ public final class HubBottomBar {
         float x = spec.playerX + HubLayout.SHIFT_X;
         float top = HubLayout.BOTTOM_BAR_Y + spec.playerTopGap;
 
-        HubDraw.roundRect(x, top, spec.playerW, spec.playerH, 6f, HubTheme.PANEL_DARK);
-        HubDraw.roundRectRing(x, top, spec.playerW, spec.playerH, 6f, 2f, HubTheme.ACCENT);
+        HubDraw.roundRect(x, top, spec.playerW, spec.playerH, HubTheme.PANEL_RADIUS, HubTheme.PANEL_DARK);
+        HubDraw.roundRectRing(x, top, spec.playerW, spec.playerH, HubTheme.PANEL_RADIUS, HubTheme.PANEL_RING_W,
+            HubTheme.ACCENT);
 
-        // 头像框：暂无立绘，用红框 + 星形占位
-        float ax = x + 20f;
-        float ay = top + 12f;
-        HubDraw.roundRect(ax, ay, spec.avatarSize, spec.avatarSize, 6f, 0xB3401410);
-        HubDraw.roundRectRing(ax, ay, spec.avatarSize, spec.avatarSize, 6f, 2f, HubTheme.POWER_RED);
-        HubIcons.draw("star", ax + spec.avatarSize * 0.5f, ay + spec.avatarSize * 0.5f, 40f, HubTheme.POWER_RED);
+        // 头像框：暂无立绘，红框 + 星形占位
+        float ax = x + AVATAR_X;
+        float ay = top + AVATAR_Y;
+        HubDraw.roundRect(ax, ay, spec.avatarSize, spec.avatarSize, HubTheme.PANEL_RADIUS, HubTheme.AVATAR_BG);
+        HubDraw.roundRectRing(ax, ay, spec.avatarSize, spec.avatarSize, HubTheme.PANEL_RADIUS, HubTheme.PANEL_RING_W,
+            HubTheme.POWER_RED);
+        HubIcons.draw("star", ax + spec.avatarSize * 0.5f, ay + spec.avatarSize * 0.5f, AVATAR_ICON,
+            HubTheme.POWER_RED);
 
         if (mc.thePlayer == null) {
             return;
         }
-        HubText.text(mc.thePlayer.getCommandSenderName(), x + 130f, top + 14f, HubTheme.FONT_TITLE, HubTheme.TEXT);
-        HubText.text(String.valueOf(mc.thePlayer.experienceLevel), x + 132f, top + 44f, HubTheme.FONT_NUMBER,
-            HubTheme.ACCENT);
-        HubText.text(StatCollector.translateToLocal("EOHB_Hub_Level"), x + 200f, top + 46f, HubTheme.FONT_SMALL,
-            HubTheme.TEXT_DIM);
+        HubText.text(mc.thePlayer.getCommandSenderName(), x + NAME_DX, top + NAME_DY, HubTheme.FONT_TITLE,
+            HubTheme.TEXT);
+        HubText.text(String.valueOf(mc.thePlayer.experienceLevel), x + LEVEL_DX, top + LEVEL_DY,
+            HubTheme.FONT_NUMBER, HubTheme.ACCENT);
+        HubText.text(StatCollector.translateToLocal("EOHB_Hub_Level"), x + LEVEL_LABEL_DX, top + LEVEL_LABEL_DY,
+            HubTheme.FONT_SMALL, HubTheme.TEXT_DIM);
 
-        float barX = x + 130f;
-        float barY = top + 88f;
-        float barW = 300f;
-        HubDraw.rect(barX, barY, barW, 6f, HubTheme.LINE_SOFT);
-        HubDraw.rect(barX, barY, barW * Math.min(1f, mc.thePlayer.experience), 6f, HubTheme.ACCENT);
+        float xp = Math.min(1f, mc.thePlayer.experience);
+        HubDraw.rect(x + XP_DX, top + XP_DY, XP_W, XP_H, HubTheme.LINE_SOFT);
+        HubDraw.rect(x + XP_DX, top + XP_DY, XP_W * xp, XP_H, HubTheme.ACCENT);
 
-        HubText.text("UID: " + uid(mc), x + 130f, top + 98f, HubTheme.FONT_SMALL, HubTheme.TEXT_DIM);
+        HubText.text("UID: " + uid(mc), x + XP_DX, top + UID_DY, HubTheme.FONT_SMALL, HubTheme.TEXT_DIM);
     }
 
     /** 原版没有数字 UID，用 UUID 前 12 位大写代替。 */
@@ -85,14 +115,15 @@ public final class HubBottomBar {
         float h = HubLayout.POWER_H;
         boolean hovered = hitPower(mx, my);
 
-        HubDraw.roundRect(x, y, w, h, 6f, hovered ? HubTheme.POWER_RED : HubTheme.POWER_BG);
-        HubDraw.roundRectRing(x, y, w, h, 6f, 2f, hovered ? 0xFFFFFFFF : HubTheme.POWER_RED);
+        HubDraw.roundRect(x, y, w, h, HubTheme.PANEL_RADIUS, hovered ? HubTheme.POWER_RED : HubTheme.POWER_BG);
+        HubDraw.roundRectRing(x, y, w, h, HubTheme.PANEL_RADIUS, HubTheme.PANEL_RING_W,
+            hovered ? HubTheme.WHITE : HubTheme.POWER_RED);
 
         float cx = x + w * 0.5f;
         float cy = y + h * 0.5f;
-        int ink = hovered ? 0xFFFFFFFF : HubTheme.POWER_RED;
-        HubDraw.arc(cx, cy + 1f, 13f, 10.5f, -60f, 240f, ink, 48);
-        HubDraw.rect(cx - 2.5f, cy - 15f, 5f, 12f, ink);
+        int ink = hovered ? HubTheme.WHITE : HubTheme.POWER_RED;
+        HubDraw.arc(cx, cy + 1f, POWER_ARC_R, POWER_ARC_INNER, -60f, 240f, ink, 48);
+        HubDraw.rect(cx - POWER_BAR_W * 0.5f, cy + POWER_BAR_DY, POWER_BAR_W, POWER_BAR_H, ink);
 
         if (hovered) {
             HubText.text(StatCollector.translateToLocal("EOHB_Hub_QuitSave"), x + w + 12f,
@@ -106,7 +137,7 @@ public final class HubBottomBar {
         HubDraw.rect(x, spec.statusY, spec.statusW, spec.statusH, HubTheme.PANEL_DARK);
         String line = biome + "   " + height + "   " + StatCollector.translateToLocal("EOHB_Hub_Humidity") + " "
             + humidity;
-        HubText.text(line, x + 16f, spec.statusY + 8f, HubTheme.FONT_BODY, HubTheme.TEXT);
+        HubText.text(line, x + STATUS_PAD, spec.statusY + STATUS_PAD_Y, HubTheme.FONT_BODY, HubTheme.TEXT);
     }
 
     /** MOD 名：整个地图底部的正中、两个黄按钮下方。 */

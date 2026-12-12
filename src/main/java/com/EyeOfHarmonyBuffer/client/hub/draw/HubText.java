@@ -62,10 +62,6 @@ public final class HubText {
         QUEUE.clear();
     }
 
-    public static void clearText() {
-        QUEUE.clear();
-    }
-
     /** 文字（左上角对齐）。批处理模式下进队列，最后统一输出。 */
     public static void text(String s, float x, float y, float sizePx, int argb) {
         if (s == null || s.isEmpty() || sizePx <= 0f) {
@@ -80,19 +76,6 @@ public final class HubText {
 
     public static void textCentered(String s, float cx, float y, float sizePx, int argb) {
         text(s, cx - textWidth(s, sizePx) * 0.5f, y, sizePx, argb);
-    }
-
-    public static void textRight(String s, float rx, float y, float sizePx, int argb) {
-        text(s, rx - textWidth(s, sizePx), y, sizePx, argb);
-    }
-
-    public static void textInBox(String s, float x, float boxY, float boxH, float sizePx, int argb) {
-        text(s, x, boxY + (boxH - sizePx) * 0.5f, sizePx, argb);
-    }
-
-    public static void textCenteredInBox(String s, float boxX, float boxY, float boxW, float boxH, float sizePx,
-        int argb) {
-        text(s, boxX + (boxW - textWidth(s, sizePx)) * 0.5f, boxY + (boxH - sizePx) * 0.5f, sizePx, argb);
     }
 
     public static float textWidth(String s, float sizePx) {

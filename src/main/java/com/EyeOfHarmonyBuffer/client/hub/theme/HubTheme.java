@@ -20,7 +20,6 @@ public final class HubTheme {
     /** 高亮黄（更亮，用在光晕/内描边）。 */
     public static final int ACCENT_BRIGHT = 0xFFFFEF00;
     /** 半透明黄，用于色块填充。 */
-    public static final int ACCENT_FILL = 0x55F7D726;
     /** 告警橙（通知点）。 */
     public static final int DANGER = 0xFFFF7A1A;
     /** 电源键（退出存档）的红色。 */
@@ -39,11 +38,14 @@ public final class HubTheme {
 
     // ==================== 卡片 ====================
 
-    /** 卡片底色（暖灰，参考图实测 #CBC8BE）。 */
-    public static final int CARD_BG = 0xD8CBC8BE;
-    /** 卡片 hover 底色（更亮）。 */
-    public static final int CARD_BG_HOVER = 0xF2E2DFD2;
-    /** 卡片描边。 */
+    /** 玩家头像框的底色（深红，因为暂无立绘）。 */
+    public static final int AVATAR_BG = 0xB3401410;
+
+    /** 面板类元素（玩家卡、新闻卡、状态行、电源键）的圆角与描边宽度。 */
+    public static final float PANEL_RADIUS = 6f;
+    public static final float PANEL_RING_W = 2f;
+
+    /** 卡片贴边细边的颜色。 */
     public static final int CARD_BORDER = 0x99FFFFFF;
     /** 底层：不透明灰板（无图标）。 */
     public static final int CARD_PLATE = 0xC06A6A62;
@@ -62,7 +64,6 @@ public final class HubTheme {
     public static final int BTN_SOLID_HOVER = 0xFFF0DC38;
 
     // ==================== 图层深度（0 = 世界平面，越大越靠近观察者） ====================
-    public static final float Z_MAP = 1f;
     public static final float Z_ARC_YELLOW = 2f;
     public static final float Z_SLOT_PLATE = 3f;
     public static final float Z_ARC_WHITE = 4f;
@@ -75,9 +76,14 @@ public final class HubTheme {
 
     // ==================== 文字 ====================
 
+    public static final int WHITE = 0xFFFFFFFF;
+    /** 10% 白：用于细描边、分隔线。 */
+    public static final int WHITE_10 = 0x40FFFFFF;
+    /** 13% 白：用于占位方块。 */
+    public static final int WHITE_13 = 0x22FFFFFF;
+
     public static final int TEXT = 0xFFFFFFFF;
     public static final int TEXT_DIM = 0xFF9AA09A;
-    public static final int TEXT_ACCENT = 0xFFF7D726;
 
     // ==================== 线条 ====================
 
