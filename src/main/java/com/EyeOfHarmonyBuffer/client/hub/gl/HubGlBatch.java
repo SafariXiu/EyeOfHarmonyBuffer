@@ -57,13 +57,15 @@ public final class HubGlBatch {
         + "uniform vec2 uPivot;\n"
         + "uniform float uTilt;\n"
         + "uniform float uCamDist;\n"
+        + "uniform float uFocal;\n"
         + "uniform float uDepthGain;\n"
         + "uniform vec4 uMask;\n" + "uniform float uMaskOn;\n"
+        + "uniform vec3 uLine;\n" + "uniform float uLineOn;\n"
         + "void main() {\n"
         + "    vColor = Color;\n" + "    vec3 p = vec3(Position.xy - uPivot, Position.z * uDepthGain);\n"
         + "    float cy = cos(uTilt), sy = sin(uTilt);\n"
         + "    vec3 q = vec3(p.x, p.y * cy - p.z * sy, p.y * sy + p.z * cy);\n"
-        + "    float k = uCamDist / max(1.0, uCamDist - q.z);\n"
+        + "    float k = uFocal / max(50.0, uCamDist - q.z);\n"
         + "    vec2 s = q.xy * k + uPivot;\n"
         + "    vLocal = SdfLocal;\n"
         + "    vHalf = SdfHalf;\n"
@@ -83,10 +85,13 @@ public final class HubGlBatch {
         + "in vec2 vLayout;\n"
         + "uniform vec4 uMask;\n"
         + "uniform float uMaskOn;\n"
+        + "uniform vec3 uLine;\n"
+        + "uniform float uLineOn;\n"
         + "out vec4 fragColor;\n"
         + "void main() {\n"
         + "    if (uMaskOn > 0.5 && (vLayout.x < uMask.x || vLayout.x > uMask.z || vLayout.y < uMask.y"
         + " || vLayout.y > uMask.w)) { discard; }\n"
+        + "    if (uLineOn > 0.5 && (vLayout.x * uLine.x + vLayout.y * uLine.y) < uLine.z) { discard; }\n"
         + "    if (vRadius >= 0.0) {\n"
         + "        vec2 q = abs(vLocal) - vHalf + vec2(vRadius);\n"
         + "        float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - vRadius;\n"
@@ -115,10 +120,14 @@ public final class HubGlBatch {
     private static int uPivot = -1;
     private static int uTilt = -1;
     private static int uCamDist = -1;
+    private static int uFocal = -1;
     private static int uDepthGain = -1;
     private static int uMask = -1;
     private static int uMaskOn = -1;
+    private static int uLine = -1;
+    private static int uLineOn = -1;
     private static boolean maskOn;
+    private static boolean lineOn;
     /** 当前绘制的图层深度（由调用方设定，写进每个顶点）。 */
     private static float currentZ;
     private static FloatBuffer upload;
@@ -143,6 +152,10 @@ public final class HubGlBatch {
         }
         started = true;
         used = 0;
+        // 每帧同步一次配置：改 hub.cfg 后 /eoh_reloadconfig 即可生效，不用重编译
+        TILT = (float) Math.toRadians(com.EyeOfHarmonyBuffer.Config.HubConfig.uiTiltDeg);
+        CAM_DIST = Math.max(200f, com.EyeOfHarmonyBuffer.Config.HubConfig.uiCamDist);
+        DEPTH_GAIN = com.EyeOfHarmonyBuffer.Config.HubConfig.uiDepthGain;
         GL20.glUseProgram(program);
         GL20.glUniform2f(uOffset, offX, offY);
         GL20.glUniform1f(uScale, scale);
@@ -150,10 +163,13 @@ public final class HubGlBatch {
         GL20.glUniform2f(uPivot, 960f, 540f);
         GL20.glUniform1f(uTilt, TILT);
         GL20.glUniform1f(uCamDist, CAM_DIST);
+        GL20.glUniform1f(uFocal, FOCAL);
         GL20.glUniform1f(uDepthGain, DEPTH_GAIN);
         maskOn = false;
+        lineOn = false;
         GL20.glUniform1f(uMaskOn, 0f);
         GL20.glUniform4f(uMask, 0f, 0f, 0f, 0f);
+        GL20.glUniform1f(uLineOn, 0f);
     }
 
     /**
@@ -171,6 +187,37 @@ public final class HubGlBatch {
         maskOn = true;
         GL20.glUniform4f(uMask, x0, y0, x1, y1);
         GL20.glUniform1f(uMaskOn, 1f);
+    }
+
+    /**
+     * 半平面蒙版：只保留 {@code nx*x + ny*y >= 过点(px,py) 的值} 的一侧。
+     *
+     * <p>用来做<b>斜切</b> —— 矩形蒙版切不出斜线。和矩形蒙版一样，判断用的是布局坐标，
+     * 所以切出来的斜边在屏幕上始终是一条直的斜线，不受 3D 倾斜影响。
+     */
+    public static void setLineMask(float nx, float ny, float px, float py) {
+        if (!active()) {
+            return;
+        }
+        flush();
+        float len = (float) Math.sqrt(nx * nx + ny * ny);
+        if (len < 1.0e-5f) {
+            return;
+        }
+        nx /= len;
+        ny /= len;
+        lineOn = true;
+        GL20.glUniform3f(uLine, nx, ny, nx * px + ny * py);
+        GL20.glUniform1f(uLineOn, 1f);
+    }
+
+    public static void clearLineMask() {
+        if (!active() || !lineOn) {
+            return;
+        }
+        flush();
+        lineOn = false;
+        GL20.glUniform1f(uLineOn, 0f);
     }
 
     public static void clearMask() {
@@ -214,7 +261,7 @@ public final class HubGlBatch {
             float qy = (sy - 540f) / k;
             py = (qy + pz * sy2) / cy;
             float qz = py * sy2 + pz * cy;
-            k = CAM_DIST / Math.max(1f, CAM_DIST - qz);
+            k = FOCAL / Math.max(50f, CAM_DIST - qz);
         }
         out[0] = px + 960f;
         out[1] = py + 540f;
@@ -232,8 +279,13 @@ public final class HubGlBatch {
     // ---- 透视参数（可按配置覆盖） ----
     /** 倾斜角（弧度）。0 = 正视；越大越像"从上往下看一块表"。 */
     public static float TILT = (float) Math.toRadians(12.0);
-    /** 相机距离（设计空间）。越小透视越强。 */
+    /**
+     * 相机距离（设计空间）。现在是<b>真正的相机位置</b>：
+     * 变小 = 拉近（整体变大），变大 = 拉远（整体变小）。
+     */
     public static float CAM_DIST = 2400f;
+    /** 焦距（固定）。保证相机距离 = FOCAL 时整体尺寸正好是设计尺寸。 */
+    public static float FOCAL = 2400f;
     /** 图层号到 z 的放大倍数。 */
     public static float DEPTH_GAIN = 14f;
 
@@ -330,7 +382,8 @@ public final class HubGlBatch {
         float qx = px;
         float qy = py * cy - pz * sy;
         float qz = py * sy + pz * cy;
-        float k = CAM_DIST / Math.max(1f, CAM_DIST - qz);
+        // 必须和着色器、unproject 用同一条公式，否则文字不会跟着相机距离缩放，就会和图元错位
+        float k = FOCAL / Math.max(50f, CAM_DIST - qz);
         out[0] = qx * k + 960f;
         out[1] = qy * k + 540f;
         out[2] = k;
@@ -460,9 +513,12 @@ public final class HubGlBatch {
             uPivot = GL20.glGetUniformLocation(program, "uPivot");
             uTilt = GL20.glGetUniformLocation(program, "uTilt");
             uCamDist = GL20.glGetUniformLocation(program, "uCamDist");
+            uFocal = GL20.glGetUniformLocation(program, "uFocal");
             uDepthGain = GL20.glGetUniformLocation(program, "uDepthGain");
             uMask = GL20.glGetUniformLocation(program, "uMask");
             uMaskOn = GL20.glGetUniformLocation(program, "uMaskOn");
+            uLine = GL20.glGetUniformLocation(program, "uLine");
+            uLineOn = GL20.glGetUniformLocation(program, "uLineOn");
             vbo = GL15.glGenBuffers();
             upload = BufferUtils.createFloatBuffer(MAX_VERTS * FLOATS_PER_VERT);
             EyeOfHarmonyBuffer.LOGGER.info("[EOHB][hub] solid batch ready (program={})", program);

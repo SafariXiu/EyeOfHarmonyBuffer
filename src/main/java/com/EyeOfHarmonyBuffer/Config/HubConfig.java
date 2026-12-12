@@ -54,6 +54,26 @@ public class HubConfig {
     /** 不画地图的维度 id，逗号分隔（例如空间站/虚空维度）。 */
     public static String mapDimensionBlacklist = "";
 
+    // ==================== 3D 表现 ====================
+
+    /**
+     * 界面俯角（度）。0 = 正对屏幕，越大越像"低头看一块表"。
+     * 角度越大：顶部越收、底部越放、图层厚度感越强；过大会明显变形。
+     */
+    public static int uiTiltDeg = 12;
+
+    /**
+     * 相机距离（设计空间）。越小透视越猛（近大远小越明显）。
+     * 2000~3000 是比较克制的范围。
+     */
+    public static int uiCamDist = 2400;
+
+    /**
+     * 层次增益：图层号 → 实际深度的放大倍数。
+     * 越大，卡片浮得越高、层与层之间拉得越开。
+     */
+    public static int uiDepthGain = 14;
+
     /**
      * 地图样式：false = 按海拔分层着色（默认，能读出河谷/台地/山脊）；
      * true = 分带填灰（只有灰阶 + 等高线，更接近小比例尺地形图，但不分水陆）。
@@ -121,6 +141,24 @@ public class HubConfig {
         pauseGame = config
             .get("界面", "打开时暂停游戏", false, "开启后单人打开界面会暂停世界（含区块生成），关闭则世界继续运行")
             .getBoolean(false);
+
+        uiTiltDeg = config
+            .get("界面", "界面俯角", 12, "0 = 正对屏幕；越大越像低头看一块表（建议 6~14）")
+            .setMinValue(0)
+            .setMaxValue(30)
+            .getInt();
+
+        uiCamDist = config
+            .get("界面", "相机距离", 2400, "越小透视越猛（建议 1800~3200）")
+            .setMinValue(800)
+            .setMaxValue(8000)
+            .getInt();
+
+        uiDepthGain = config
+            .get("界面", "层次增益", 14, "越大图层之间拉得越开、厚度感越强（建议 8~24）")
+            .setMinValue(0)
+            .setMaxValue(40)
+            .getInt();
 
         mapGrayscale = config
             .get("界面", "地图灰阶分带", false, "true = 只用灰阶分带 + 等高线；false = 按海拔着色（默认）")

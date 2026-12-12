@@ -54,6 +54,13 @@ public final class HubTheme {
     /** 距本体 3px 的 1px 圆角描边。 */
     public static final int CARD_RING = 0x66FFFFFF;
 
+    /** 环形主按钮：上层压暗的橄榄金（半透明）。 */
+    public static final int BTN_SOFT = 0x998A7A2C;
+    public static final int BTN_SOFT_HOVER = 0xCCA08E32;
+    /** 环形主按钮：下沿实心亮金。 */
+    public static final int BTN_SOLID = 0xF2D8C42A;
+    public static final int BTN_SOLID_HOVER = 0xFFF0DC38;
+
     // ==================== 图层深度（0 = 世界平面，越大越靠近观察者） ====================
     public static final float Z_MAP = 1f;
     public static final float Z_ARC_YELLOW = 2f;

@@ -40,7 +40,7 @@ public final class HubGlQuad {
         + "uniform vec2 uFrame;\n"
         + "uniform vec2 uPivot;\n"
         + "uniform float uTilt;\n"
-        + "uniform float uCamDist;\n"
+        + "uniform float uCamDist;\n" + "uniform float uFocal;\n"
         + "uniform float uDepthGain;\n"
         + "uniform float uZ;\n"
         + "void main() {\n"
@@ -50,7 +50,7 @@ public final class HubGlQuad {
         + "    vec3 p = vec3(d - uPivot, uZ * uDepthGain);\n"
         + "    float cy = cos(uTilt), sy = sin(uTilt);\n"
         + "    vec3 q = vec3(p.x, p.y * cy - p.z * sy, p.y * sy + p.z * cy);\n"
-        + "    float k = uCamDist / max(1.0, uCamDist - q.z);\n"
+        + "    float k = uFocal / max(50.0, uCamDist - q.z);\n"
         + "    vec2 s = q.xy * k + uPivot;\n"
         + "    vec2 g = uOffset + s * uScale;\n"
         + "    vec2 ndc = vec2(g.x / uFrame.x * 2.0 - 1.0, 1.0 - g.y / uFrame.y * 2.0);\n"
@@ -149,6 +149,7 @@ public final class HubGlQuad {
             GL20.glUniform2f(GL20.glGetUniformLocation(program, "uPivot"), 960f, 540f);
             GL20.glUniform1f(GL20.glGetUniformLocation(program, "uTilt"), HubGlBatch.TILT);
             GL20.glUniform1f(GL20.glGetUniformLocation(program, "uCamDist"), HubGlBatch.CAM_DIST);
+            GL20.glUniform1f(GL20.glGetUniformLocation(program, "uFocal"), HubGlBatch.FOCAL);
             GL20.glUniform1f(GL20.glGetUniformLocation(program, "uDepthGain"), HubGlBatch.DEPTH_GAIN);
             GL20.glUniform1f(GL20.glGetUniformLocation(program, "uZ"), 0f);
             GL20.glUniform4f(uTint, (tint >> 16 & 255) / 255f, (tint >> 8 & 255) / 255f, (tint & 255) / 255f,

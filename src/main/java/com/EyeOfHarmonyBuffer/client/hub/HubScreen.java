@@ -207,8 +207,18 @@ public class HubScreen extends GuiScreen {
         return rows * (HubLayout.SLOT_H + HubLayout.SLOT_GAP_Y) - HubLayout.SLOT_GAP_Y;
     }
 
+    /**
+     * 右列可见高度。
+     *
+     * <p>不能简单地按"5 行"算：5 行会一直排到 y≈1028，压到底栏的 LOGO 和按钮上。
+     * 这里按<b>底栏上沿</b>反推可用高度，超出部分由蒙版裁掉 ——
+     * 滚到底时下面的卡片就完全看不见了。
+     */
     private float viewportHeight() {
-        return HubLayout.RIGHT_ROWS_VISIBLE * (HubLayout.SLOT_H + HubLayout.SLOT_GAP_Y) - HubLayout.SLOT_GAP_Y;
+        float full = HubLayout.RIGHT_ROWS_VISIBLE * (HubLayout.SLOT_H + HubLayout.SLOT_GAP_Y)
+            - HubLayout.SLOT_GAP_Y;
+        float available = HubLayout.BOTTOM_BAR_Y - 34f - HubLayout.RIGHT_Y;
+        return Math.min(full, Math.max(200f, available));
     }
 
     private float maxScroll() {
@@ -562,8 +572,8 @@ public class HubScreen extends GuiScreen {
         float y = 16f;
         float w = 380f;
         float h = 108f;
-        HubDraw.skewRect(x, y, w, h, 10f, HubTheme.PANEL_DARK);
-        HubDraw.skewRectOutline(x, y, w, h, 10f, HubTheme.ACCENT, 1.5f);
+        HubDraw.roundRect(x, y, w, h, 6f, HubTheme.PANEL_DARK);
+        HubDraw.roundRectRing(x, y, w, h, 6f, 2f, HubTheme.ACCENT);
 
         HubDraw.rect(x + 14f, y - 6f, 132f, 18f, HubTheme.POWER_RED);
         HubDraw.text(StatCollector.translateToLocal("EOHB_Hub_News"), x + 22f, y - 3f, 13f, 0xFFFFFFFF);
@@ -578,13 +588,125 @@ public class HubScreen extends GuiScreen {
 
     // ==================== 底部 ====================
 
+    // ==================== 环形主按钮 ====================
+    // 这两个按钮是<b>和大地图共圆心</b>的一段圆环、中间一分为二。
+    // 共圆心是硬要求：按钮圆弧边与地图弧处处等距，看似"托在地图下方"。
+    // 也正因为共圆心，屏幕下方的那一段天然就是"中间低、两端高"。
+    private static final float BTN_CX = HubLayout.RING_CX;
+    private static final float BTN_CY = HubLayout.RING_CY;
+    /**
+     * 环带的中线是<b>椭圆</b>，不是正圆。
+     *
+     * <p>参考图里整个环是扁的（水平半轴 > 垂直半轴），所以按钮的弧"中间平、两端收"。
+     * 用正圆画会太圆、太拱。
+     */
+    /** 外缘比地图内圈再退 18，形成一圈留白。 */
+    private static final float BTN_R_OUT = HubLayout.RING_R - 18f;
+    /** 环带厚度。 */
+    private static final float BTN_R_IN = BTN_R_OUT - 104f;
+    /** 整条环带的角度范围（以正下方 90° 为中点）。 */
+    private static final float BTN_A0 = 54f;
+    private static final float BTN_A1 = 126f;
+    private static final float BTN_MID = (BTN_A0 + BTN_A1) * 0.5f;
+    /** 灰色底板比黄色上层外扩的量。 */
+    private static final float PLATE_EXPAND = 4f;
+    /** 中间缺口 20px 对应的角度（半径取环带中径）。 */
+    private static final float BTN_GAP_DEG = (float) Math.toDegrees(20.0 / (BTN_R_OUT + BTN_R_IN) * 2.0);
+
     private void drawBottomBar(float dx, float dy) {
         float y = HubLayout.BOTTOM_BAR_Y;
         drawPlayerCard(y);
         // 主按钮在 Z_BOTTOM_BTN 层，命中要用该层的反投影坐标
-        drawArcButton(700f, y - 4f, 356f, 96f, "network", "EOHB_Hub_Plan", mLayer6[0], mLayer6[1]);
-        drawArcButton(1076f, y - 4f, 356f, 96f, "chart", "EOHB_Hub_Report", mLayer6[0], mLayer6[1]);
+        // 角度顺时针增长：左半段（工业计划）在 90°~126°，右半段（工业简报）在 54°~90°
+        float edge = BTN_GAP_DEG * 0.5f;
+        drawArcButton(BTN_MID + edge, BTN_A1, "network", "EOHB_Hub_Plan", mLayer6[0], mLayer6[1]);
+        drawArcButton(BTN_A0, BTN_MID - edge, "chart", "EOHB_Hub_Report", mLayer6[0], mLayer6[1]);
         drawLogo();
+    }
+
+    /** 圆环扇段内是否命中。 */
+    private boolean hitArc(float x, float y, float a0, float a1) {
+        float dx = x - BTN_CX;
+        float dy = y - BTN_CY;
+        float r = (float) Math.sqrt(dx * dx + dy * dy);
+        if (r < BTN_R_IN || r > BTN_R_OUT) {
+            return false;
+        }
+        float ang = (float) Math.toDegrees(Math.atan2(dy, dx));
+        if (ang < 0f) {
+            ang += 360f;
+        }
+        return ang >= a0 && ang <= a1;
+    }
+
+    /**
+     * 环形按钮：一条圆环扇段。
+     *
+     * <p>绘制 = 填充扇段 + 外缘高亮弧；文字与图标放在扇段的"角度中点、半径中点"处，
+     * 不做字形旋转（参考图里文字也是水平的）。
+     */
+    /**
+     * 环形按钮，结构与右侧卡片一致：<b>灰色底板 → 上层 → 外侧描边</b>。
+     *
+     * <p>上层是半透明黄，但在"文字下方约 7px"处切成<b>不透明黄</b> ——
+     * 这条水平分界线用批处理的片元蒙版实现（按布局坐标裁，跟着 3D 变换走），
+     * 所以它在屏幕上永远是水平的一条，不受倾斜影响。
+     */
+    private void drawArcButton(float a0, float a1, String iconId, String labelKey, float dx, float dy) {
+        HubDraw.setZ(HubTheme.Z_BOTTOM_BTN);
+        boolean hovered = hitArc(dx, dy, a0, a1);
+
+        float midAng = (float) Math.toRadians((a0 + a1) * 0.5f);
+        float rMid = (BTN_R_OUT + BTN_R_IN) * 0.5f;
+        float cx = BTN_CX + (float) Math.cos(midAng) * rMid;
+        float cy = BTN_CY + (float) Math.sin(midAng) * rMid;
+
+        // 1) 灰色底板：<b>比上层低两个图层</b>，透视下才会真的"托在下面"。
+        //    之前底板和上层都画在 Z_BOTTOM_BTN，共面 → 看不出层次。
+        HubDraw.setZ(HubTheme.Z_BOTTOM_BTN - 2f);
+        HubDraw.arc(BTN_CX, BTN_CY, BTN_R_OUT + PLATE_EXPAND, BTN_R_IN - PLATE_EXPAND, a0, a1, HubTheme.CARD_PLATE,
+            96);
+
+        // 2) 上层：压暗的橄榄金（不是高饱和亮黄 —— 那是我们和参考图最大的色差）
+        HubDraw.setZ(HubTheme.Z_BOTTOM_BTN);
+        HubDraw.arc(BTN_CX, BTN_CY, BTN_R_OUT, BTN_R_IN, a0, a1, hovered ? HubTheme.BTN_SOFT_HOVER : HubTheme.BTN_SOFT,
+            96);
+
+        // 3) 下沿实心亮金：用半平面蒙版切一条<b>斜线</b>（参考图是斜切，不是水平切）
+        float cutY = cy + 14f;
+        // 法线 (0.30, 1)：保留线以下的一侧，于是左厚右薄，形成左下角的亮金楔形
+        com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch.setLineMask(0.30f, 1f, cx, cutY);
+        HubDraw.arc(BTN_CX, BTN_CY, BTN_R_OUT, BTN_R_IN, a0, a1,
+            hovered ? HubTheme.BTN_SOLID_HOVER : HubTheme.BTN_SOLID, 96);
+        com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch.clearLineMask();
+
+        // 4) 黄色描边：距灰色底板 7px、宽 4px，内外弧 + 两端径向封口
+        drawArcOutline(a0, a1, 7f, 4f, hovered ? HubTheme.ACCENT_BRIGHT : HubTheme.ACCENT);
+
+        // 图标与文字：白
+        HubIcons.draw(iconId, cx - 92f, cy, 44f, 0xFFFFFFFF);
+        HubDraw.textCentered(StatCollector.translateToLocal(labelKey), cx + 34f, cy - HubTheme.FONT_TITLE * 0.5f,
+            HubTheme.FONT_TITLE, 0xFFFFFFFF);
+    }
+
+    /**
+     * 扇形环带的描边：内外两条弧 + 两端径向短线，围成一圈闭合的框。
+     *
+     * <p>基准是<b>灰色底板</b>的外缘（底板比黄色上层外扩 4），不是黄色上层 ——
+     * 所以这一圈是"包住整个按钮（含底板）"的，与底板之间留 7。
+     */
+    private void drawArcOutline(float a0, float a1, float gap, float thickness, int argb) {
+        float rOut = BTN_R_OUT + PLATE_EXPAND + gap;
+        float rIn = BTN_R_IN - PLATE_EXPAND - gap;
+        HubDraw.arc(BTN_CX, BTN_CY, rOut + thickness * 0.5f, rOut - thickness * 0.5f, a0, a1, argb, 96);
+        HubDraw.arc(BTN_CX, BTN_CY, rIn + thickness * 0.5f, rIn - thickness * 0.5f, a0, a1, argb, 96);
+        for (float a : new float[] { a0, a1 }) {
+            double rad = Math.toRadians(a);
+            float cos = (float) Math.cos(rad);
+            float sin = (float) Math.sin(rad);
+            HubDraw.line(BTN_CX + cos * rIn, BTN_CY + sin * rIn, BTN_CX + cos * rOut, BTN_CY + sin * rOut, argb,
+                thickness);
+        }
     }
 
     private void drawPlayerCard(float y) {
@@ -593,14 +715,14 @@ public class HubScreen extends GuiScreen {
         float top = y + 8f;
         float w = 470f;
         float h = 118f;
-        HubDraw.skewRect(x, top, w, h, 12f, HubTheme.PANEL_DARK);
-        HubDraw.skewRectOutline(x, top, w, h, 12f, HubTheme.ACCENT, 1.5f);
+        HubDraw.roundRect(x, top, w, h, 6f, HubTheme.PANEL_DARK);
+        HubDraw.roundRectRing(x, top, w, h, 6f, 2f, HubTheme.ACCENT);
 
         // 头像框：暂无立绘，用红框 + 星形占位
         float ax = x + 20f;
         float ay = top + 12f;
-        HubDraw.skewRect(ax, ay, 92f, 92f, 6f, 0xB3401410);
-        HubDraw.skewRectOutline(ax, ay, 92f, 92f, 6f, HubTheme.POWER_RED, 2f);
+        HubDraw.roundRect(ax, ay, 92f, 92f, 6f, 0xB3401410);
+        HubDraw.roundRectRing(ax, ay, 92f, 92f, 6f, 2f, HubTheme.POWER_RED);
         HubIcons.draw("star", ax + 46f, ay + 46f, 40f, HubTheme.POWER_RED);
 
         if (this.mc.thePlayer == null) {
@@ -632,29 +754,20 @@ public class HubScreen extends GuiScreen {
     }
 
     /**
-     * 底部主按钮。
+     * MOD 名：整个地图底部的<b>正中</b>、两个黄按钮下方，不与之重叠。
      *
-     * <p>参考图里这两个按钮是贴着圆盘曲率的弧形，P1 先用斜切条近似 —— 视觉上它在
-     * 圆盘同一侧、同样的斜切方向，扫一眼能对上；真正贴合曲率需要按扇段排字（P3）。
+     * <p>按钮外缘在正下方最低到 y = RING_CY + BTN_R_OUT ≈ 1004，
+     * 所以文字从 1010 开始排，水平居中于地图圆心。
      */
-    private void drawArcButton(float x, float y, float w, float h, String iconId, String labelKey, float dx, float dy) {
-        HubDraw.setZ(HubTheme.Z_BOTTOM_BTN);
-        boolean hovered = dx >= x && dx <= x + w && dy >= y && dy <= y + h;
-        float skew = 20f;
-        HubDraw.skewRect(x, y, w, h, skew, hovered ? HubTheme.ACCENT_BRIGHT : HubTheme.ACCENT);
-        HubDraw.skewRectOutline(x, y, w, h, skew, hovered ? 0xFFFFFFFF : 0x80FFFFFF, 2f);
-        HubIcons.draw(iconId, x + w * 0.27f, y + h * 0.5f, 42f, HubTheme.CARD_INK);
-        HubDraw.text(StatCollector.translateToLocal(labelKey), x + w * 0.42f,
-            y + h * 0.5f - HubTheme.FONT_TITLE * 0.5f, HubTheme.FONT_TITLE, HubTheme.CARD_INK);
-    }
-
     private void drawLogo() {
         HubDraw.setZ(HubTheme.Z_PANEL);
-        float cx = 1240f;
-        float y = 1000f;
-        HubDraw.textCentered("EYE OF HARMONY", cx, y, 30f, HubTheme.TEXT);
-        HubDraw.rect(cx - 120f, y + 38f, 240f, 2f, HubTheme.ACCENT);
-        HubDraw.textCentered("BUFFER", cx, y + 46f, 15f, HubTheme.TEXT_DIM);
+        float cx = HubLayout.RING_CX;
+        // 下移 40 并放大主标：26 号字底缘已到 1072，
+        // 所以去掉分隔线、副标压到最底部（设计画布高 1080，再往下就出画了）。
+        float y = 1042f;
+        HubDraw.textCentered("EYE OF HARMONY", cx, y, 26f, HubTheme.TEXT);
+        // 副标贴在设计画布最下沿（1080），再往下就出画了
+        HubDraw.textCentered("BUFFER", cx, y + 26f, 10f, HubTheme.TEXT_DIM);
     }
 
     /**
@@ -672,8 +785,9 @@ public class HubScreen extends GuiScreen {
         HubDraw.setZ(HubTheme.Z_PANEL);
         boolean hovered = dx >= x && dx <= x + w && dy >= y && dy <= y + h;
 
-        HubDraw.skewRect(x, y, w, h, 6f, hovered ? HubTheme.POWER_RED : HubTheme.POWER_BG);
-        HubDraw.skewRectOutline(x, y, w, h, 6f, hovered ? 0xFFFFFFFF : HubTheme.POWER_RED, 2f);
+        // 正方形，不再斜切
+        HubDraw.roundRect(x, y, w, h, 6f, hovered ? HubTheme.POWER_RED : HubTheme.POWER_BG);
+        HubDraw.roundRectRing(x, y, w, h, 6f, 2f, hovered ? 0xFFFFFFFF : HubTheme.POWER_RED);
 
         float cx = x + w * 0.5f;
         float cy = y + h * 0.5f;
