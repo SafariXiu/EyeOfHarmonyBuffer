@@ -63,9 +63,17 @@ public final class HubTheme {
     public static final int BTN_SOLID_HOVER = 0xFFF0DC38;
 
     // ==================== 图层深度（0 = 世界平面，越大越靠近观察者） ====================
-    public static final float Z_ARC_YELLOW = 2f;
+    /**
+     * 地图圆盘所在的平面。
+     *
+     * <p><b>任何必须"贴着地图"的装饰（主环、刻度、指北针）都必须用这个深度</b>。
+     * 原因：界面是斜视的，深度会被投影成<b>屏幕上的纵向位移</b> ——
+     * 30° 倾角、层次增益 18 时，z=2 就抬高 18 像素、z=4 抬高 37 像素，
+     * 半径还会被放大 2.4%。看起来就像"装饰偏移了"。
+     * 要厚度请用固定的 XY 偏移，别用深度差（见交接说明 §4.3）。
+     */
+    public static final float Z_MAP_PLANE = 0f;
     public static final float Z_SLOT_PLATE = 3f;
-    public static final float Z_ARC_WHITE = 4f;
     public static final float Z_SLOT_FRONT = 5f;
     public static final float Z_BOTTOM_BTN = 6f;
     public static final float Z_PANEL = 10f;
@@ -86,10 +94,6 @@ public final class HubTheme {
 
     // ==================== 线条 ====================
 
-    /** 主环亮弧。 */
-    public static final int RING_BRIGHT = 0xF2FFFFFF;
-    /** 主环暗弧/内描边。 */
-    public static final int RING_DIM = 0x4DFFFFFF;
     /** 细分割线。 */
     public static final int LINE_SOFT = 0x33FFFFFF;
 

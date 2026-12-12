@@ -19,7 +19,8 @@ import com.EyeOfHarmonyBuffer.client.hub.widget.HubBottomBar;
 import com.EyeOfHarmonyBuffer.client.hub.widget.HubCard;
 import com.EyeOfHarmonyBuffer.client.hub.widget.HubLeftColumn;
 import com.EyeOfHarmonyBuffer.client.hub.widget.HubRightColumn;
-import com.EyeOfHarmonyBuffer.client.hub.widget.HubRing;
+import com.EyeOfHarmonyBuffer.client.hub.widget.HubBackdrop;
+import com.EyeOfHarmonyBuffer.client.hub.widget.HubMapArcs;
 import com.EyeOfHarmonyBuffer.client.hub.widget.HubTopBar;
 import net.minecraft.client.gui.GuiMainMenu;
 import net.minecraft.client.gui.GuiScreen;
@@ -125,9 +126,9 @@ public class HubScreen extends GuiScreen {
         rightColumn = new HubRightColumn(rightCards);
         leftColumn = new HubLeftColumn(leftCards);
 
-        // 绘制顺序（下层 → 上层）。命中检测按 z 从高到低问，见 hitOrder。
-        layers.add(layer("ring", HubTheme.Z_ARC_WHITE, HubParts.of((ctx, mx, my) -> HubRing.draw())));
-
+        // 图层在这里注册；真正的绘制顺序由下面的 z 排序决定。
+        // 地图两侧的弧带和圆盘同平面，z=0 会让它排在最前 = 紧跟地图之后绘制。
+        layers.add(layer("mapArcs", HubTheme.Z_SLOT_FRONT, HubParts.of((ctx, mx, my) -> HubMapArcs.draw())));
         layers.add(layer("left", HubTheme.Z_LEFT_FRONT, HubParts.of((ctx, mx, my) -> leftColumn.draw(mx, my, ctx.introT),
             (ctx, mx, my) -> {
                 int i = leftColumn.findCard(mx, my);
@@ -169,7 +170,13 @@ public class HubScreen extends GuiScreen {
                     return true;
                 })));
 
-        // 命中顺序：按图层深度从高到低，保证"看得见的最上面"先响应
+        // 绘制顺序 = 层深顺序：小 z 先画、大 z 后画。
+        // 这里没有深度缓冲，后画的必然覆盖先画的 —— 只有排过序，
+        // "层深"才真正等于"前后关系"（否则注册顺序会悄悄压过 z）。
+        // 同 z 的层保持注册顺序（List.sort 是稳定排序）。
+        layers.sort((a, b) -> Float.compare(a.z, b.z));
+
+        // 命中顺序正好相反：深度高的先问，保证"看得见的最上面"先响应
         hitOrder.addAll(layers);
         hitOrder.sort((a, b) -> Float.compare(b.z, a.z));
     }
@@ -328,7 +335,7 @@ public class HubScreen extends GuiScreen {
         HubGlBatch.begin(offX, offY, scale, this.width, this.height);
 
         // 背景 → 地图 → 主环 → 左右两列 → 顶栏 → 底栏
-        HubRing.drawBackdropGrid();
+        HubBackdrop.drawGrid();
         mapView.pump();
         HubGlBatch.suspend();
         mapView.draw(this.mc, HubLayout.RING_CX, HubLayout.RING_CY, HubLayout.RING_R, offX, offY, scale, this.width,

@@ -70,9 +70,10 @@ public final class HubGlQuad {
         + "    float a = 1.0 - smoothstep(0.985, 1.0, r);\n"
         + "    if (a <= 0.002) discard;\n"
         + "    vec4 c = texture(uTex, mix(uUv.xy, uUv.zw, vUV));\n"
-        // 边缘暗角：圆盘最外 ~0.016R（约 8 设计像素）渐变压黑，像地形图收边
-        + "    float edge = smoothstep(0.984, 1.0, r);\n"
-        + "    vec3 col = c.rgb * uTint.rgb * (1.0 - edge * 0.85);\n"
+        // 边缘暗角：从 0.88R 开始压黑，到盘缘压到 8% 亮度 —— 像地形图上墨收边。
+        // 原来的范围是 0.984~1.0（只有 8 设计像素），在深灰底上基本看不出来。
+        + "    float edge = smoothstep(0.88, 1.0, r);\n"
+        + "    vec3 col = c.rgb * uTint.rgb * mix(1.0, 0.08, edge);\n"
         + "    fragColor = vec4(col, c.a * uTint.a * a);\n"
         + "}\n";
 
