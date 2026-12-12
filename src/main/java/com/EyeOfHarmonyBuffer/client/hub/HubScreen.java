@@ -300,7 +300,8 @@ public class HubScreen extends GuiScreen {
         float p = Math.min(1f, Math.max(0f, t) / INTRO_POSE_PART);
         float e = HubTween.easeOutBack(p, INTRO_BACK);
         // e: 0 → 1（中途会超过 1，就是"弹"一下）
-        HubGlBatch.VIEW_PITCH = (float) Math.toRadians(INTRO_PITCH_DEG) * (1f - e);
+        // 注意：写 INTRO_PITCH，不能写 VIEW_PITCH —— 后者是鼠标跟随专用的
+        HubGlBatch.INTRO_PITCH = (float) Math.toRadians(INTRO_PITCH_DEG) * (1f - e);
         float s = INTRO_SCALE + (1f - INTRO_SCALE) * e;
         HubGlBatch.VIEW_SCALE = Math.max(0f, Math.min(1.08f, s));
     }

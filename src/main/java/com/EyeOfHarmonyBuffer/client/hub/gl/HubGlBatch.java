@@ -93,7 +93,7 @@ public final class HubGlBatch {
         GL20.glUniform2f(uFrame, frameW, frameH);
         GL20.glUniform2f(uPivot, 960f, 540f);
         // 视角跟随：俯仰 = 基础倾角 + 鼠标偏移；偏航直接叠加
-        GL20.glUniform1f(uTilt, TILT + VIEW_PITCH);
+        GL20.glUniform1f(uTilt, TILT + VIEW_PITCH + INTRO_PITCH);
         GL20.glUniform1f(uYaw, VIEW_YAW);
         GL20.glUniform1f(uViewScale, VIEW_SCALE);
         GL20.glUniform1f(uCamDist, CAM_DIST);
@@ -180,7 +180,7 @@ public final class HubGlBatch {
             return;
         }
         float pz = z * DEPTH_GAIN;
-        float tilt = TILT + VIEW_PITCH;
+        float tilt = TILT + VIEW_PITCH + INTRO_PITCH;
         float cy = (float) Math.cos(tilt);
         float sy2 = (float) Math.sin(tilt);
         float cyaw = (float) Math.cos(VIEW_YAW);
@@ -240,6 +240,12 @@ public final class HubGlBatch {
     public static float VIEW_PITCH = 0f;
     /** 偏航角（弧度）：绕 Y 轴，左右跟随。 */
     public static float VIEW_YAW = 0f;
+
+    /**
+     * 入场/退场姿态的<b>额外俯仰</b>（弧度）。和 {@link #VIEW_PITCH}（鼠标跟随）
+     * <b>分开存</b>：两者在投影里相加，谁也不会覆盖谁。
+     */
+    public static float INTRO_PITCH = 0f;
 
     /**
      * 出场/入场的<b>整体缩放</b>（绕 pivot）。0 = 缩成中心一个点，1 = 正常。
@@ -412,8 +418,8 @@ public final class HubGlBatch {
         float syaw = (float) Math.sin(VIEW_YAW);
         float ax = px * cyaw + pz * syaw;
         float az = -px * syaw + pz * cyaw;
-        // 2) 俯仰（基础倾角 + 鼠标偏移）
-        float tilt = TILT + VIEW_PITCH;
+        // 2) 俯仰（基础倾角 + 鼠标跟随 + 入场姿态）
+        float tilt = TILT + VIEW_PITCH + INTRO_PITCH;
         float cy = (float) Math.cos(tilt);
         float sy = (float) Math.sin(tilt);
         float qx = ax;
