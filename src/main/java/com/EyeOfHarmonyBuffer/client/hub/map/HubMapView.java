@@ -6,6 +6,7 @@ import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import net.minecraft.client.Minecraft;
 import net.minecraft.util.StatCollector;
+import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 
 /**
  * 圆形等高线地图：何时重采、何时烘焙、画成什么样。
@@ -207,7 +208,7 @@ public final class HubMapView {
         if (!hasPixels || !texture.ready()) {
             // 明确画一个"还没好"的占位，避免让人误以为是地形太平台
             HubDraw.circle(cx, cy, radius, 0x40101512, 64);
-            HubDraw.textCentered(StatCollector.translateToLocal("EOHB_Hub_MapLoading"), cx,
+            HubText.textCentered(StatCollector.translateToLocal("EOHB_Hub_MapLoading"), cx,
                 cy - HubTheme.FONT_BODY * 0.5f, HubTheme.FONT_BODY, HubTheme.TEXT_DIM);
             return;
         }

@@ -4,6 +4,8 @@ import com.EyeOfHarmonyBuffer.client.hub.HubEntry;
 import com.EyeOfHarmonyBuffer.client.hub.anim.HubTween;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubIcons;
+import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
+import com.EyeOfHarmonyBuffer.client.hub.spec.CardSpec;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 
 /**
@@ -14,21 +16,21 @@ import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
  *   <li><b>左侧大卡</b>：四边形，右边缘贴着圆盘的弧（{@link #drawHugged}），
  *       越靠上下越往外扩，四张拼起来才像"围着圆"</li>
  * </ul>
+ *
+ * <p>几何参数全部来自 {@link CardSpec}；本类只负责"按规格画"。
  */
 public final class HubCard {
 
-    /** 右侧小格圆角半径（设计空间）。 */
-    private static final float SQUARE_RADIUS = 12f;
-    /** 外侧描边宽度。 */
-    private static final float RING_THICKNESS = 4f;
-
     private final HubEntry entry;
     private final boolean big;
+    /** 几何规格（圆角、描边、底板外扩等）。 */
+    private final CardSpec spec;
     private final HubTween hover = new HubTween(0f);
 
-    public HubCard(HubEntry entry, boolean big) {
+    public HubCard(HubEntry entry, boolean big, CardSpec spec) {
         this.entry = entry;
         this.big = big;
+        this.spec = spec;
     }
 
     public HubEntry entry() {
@@ -55,26 +57,22 @@ public final class HubCard {
      *   <li>底层一块不透明的灰板（没有图标）</li>
      *   <li>上层一块白色半透明板，图标与文字画在它上面</li>
      * </ol>
-     * 另外整体外面还有一圈「距本体 3px、1px 宽」的圆角描边。
+     * 另外整体外面还有一圈圆角描边。
      */
     public void drawSquare(float x, float y, float w, float h) {
         drawSquare(x, y, w, h, 1f, true);
-    }
-
-    /**
-     * @param withText 是否绘制图标与文字。
-     *                 几何会被着色器蒙版裁掉，但文字走 FontRenderer、不受蒙版影响，
-     *                 所以必须在调用方按"是否落在蒙版内"过滤，否则会飘在蒙版外面。
-     */
-    public void drawSquare(float x, float y, float w, float h, float alphaMul, boolean withText) {
-        drawSquareBody(x, y, w, h, alphaMul, withText);
     }
 
     public void drawSquare(float x, float y, float w, float h, float alphaMul) {
         drawSquare(x, y, w, h, alphaMul, true);
     }
 
-    private void drawSquareBody(float x, float y, float w, float h, float alphaMul, boolean withText) {
+    /**
+     * @param withText 是否绘制图标与文字。
+     *                 几何会被着色器蒙版裁掉，但文字走 FontRenderer、不受蒙版影响，
+     *                 所以必须在调用方按"是否落在蒙版内"过滤，否则会飘到蒙版外面。
+     */
+    public void drawSquare(float x, float y, float w, float h, float alphaMul, boolean withText) {
         if (alphaMul <= 0.01f) {
             return;
         }
@@ -83,19 +81,23 @@ public final class HubCard {
         int front = withAlpha(blend(HubTheme.CARD_FRONT, HubTheme.CARD_FRONT_HOVER, t), alphaMul);
         int ring = withAlpha(blend(HubTheme.CARD_RING, HubTheme.ACCENT, t), alphaMul);
 
+        float gap = spec.ringGap;
+        float pe = spec.plateExpand;
+
         HubDraw.setZ(HubTheme.Z_SLOT_PLATE);
-        // 描边：距本体 7px、宽 4px（1px 在缩放后经常不足一个像素，等于看不见）
-        HubDraw.roundRectRing(x - 7f, y - 7f, w + 14f, h + 14f, SQUARE_RADIUS + 7f, RING_THICKNESS, ring);
+        // 描边：距本体 gap、宽 spec.ringThickness（1px 在缩放后经常不足一个像素，等于看不见）
+        HubDraw.roundRectRing(x - gap, y - gap, w + gap * 2f, h + gap * 2f, spec.radius + gap, spec.ringThickness,
+            ring);
         // 底层灰板（比本体略大一点，形成"叠了一层"的厚度）
-        HubDraw.roundRect(x - 1.5f, y - 1.5f, w + 3f, h + 3f, SQUARE_RADIUS + 1.5f, plate);
+        HubDraw.roundRect(x - pe, y - pe, w + pe * 2f, h + pe * 2f, spec.radius + pe, plate);
 
         HubDraw.setZ(HubTheme.Z_SLOT_FRONT);
-        HubDraw.roundRect(x, y, w, h, SQUARE_RADIUS, front);
+        HubDraw.roundRect(x, y, w, h, spec.radius, front);
 
         float cx = x + w * 0.5f;
-        HubIcons.draw(entry.iconId, cx, y + h * 0.33f, w * 0.30f, HubTheme.CARD_INK);
+        HubIcons.draw(entry.iconId, cx, y + h * spec.iconYRatio, w * spec.iconRatio, HubTheme.CARD_INK);
         if (withText) {
-            HubDraw.textCentered(entry.label(), cx, y + h * 0.62f, HubTheme.FONT_BODY, HubTheme.CARD_INK);
+            HubText.textCentered(entry.label(), cx, y + h * spec.labelYRatio, HubTheme.FONT_BODY, HubTheme.CARD_INK);
         }
     }
 
@@ -111,17 +113,19 @@ public final class HubCard {
         int plate = blend(HubTheme.CARD_PLATE, HubTheme.CARD_PLATE_HOVER, t);
         int front = blend(HubTheme.CARD_FRONT, HubTheme.CARD_FRONT_HOVER, t);
 
-        // 底层灰板（外扩 2）→ 上层白板（内缩 3），同样的"两层叠放"观感
+        // 底层灰板（外扩）→ 上层白板（内缩），同样的"两层叠放"观感
+        float pe = spec.huggedPlateExpand;
         HubDraw.setZ(HubTheme.Z_PANEL);
-        HubDraw.quad(xL - 2f, yTop - 2f, xL - 2f, yBot + 2f, xRBot + 2f, yBot + 2f, xRTop + 2f, yTop - 2f, plate);
+        HubDraw.quad(xL - pe, yTop - pe, xL - pe, yBot + pe, xRBot + pe, yBot + pe, xRTop + pe, yTop - pe, plate);
+
         HubDraw.setZ(HubTheme.Z_LEFT_FRONT);
-        float i = 3f;
+        float i = spec.huggedInset;
         HubDraw.quad(xL + i, yTop + i, xL + i, yBot - i, xRBot - i, yBot - i, xRTop - i, yTop + i, front);
 
         float cx = (xL + (xRTop + xRBot) * 0.5f) * 0.5f;
         float h = yBot - yTop;
-        HubIcons.draw(entry.iconId, cx, yTop + h * 0.33f, 46f, HubTheme.CARD_INK);
-        HubDraw.textCentered(entry.label(), cx, yTop + h * 0.62f, HubTheme.FONT_TITLE, HubTheme.CARD_INK);
+        HubIcons.draw(entry.iconId, cx, yTop + h * spec.iconYRatio, spec.huggedIconSize, HubTheme.CARD_INK);
+        HubText.textCentered(entry.label(), cx, yTop + h * spec.labelYRatio, HubTheme.FONT_TITLE, HubTheme.CARD_INK);
     }
 
     /** 缩放整体透明度（保留色相）。 */

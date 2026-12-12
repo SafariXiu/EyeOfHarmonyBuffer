@@ -2,15 +2,11 @@ package com.EyeOfHarmonyBuffer.client.hub.draw;
 
 import com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.renderer.Tessellator;
 import org.lwjgl.opengl.GL11;
 
-import java.util.ArrayList;
-import java.util.List;
-
 /**
- * Hub 界面的绘制原语：所有坐标都是<b>设计空间</b>，调用方不碰 GL。
+ * Hub 界面的<b>几何</b>原语：所有坐标都是设计空间，调用方不碰 GL。
  *
  * <h3>两条路径</h3>
  * <ul>
@@ -19,54 +15,11 @@ import java.util.List;
  *   <li><b>回落（旧路）</b>：批处理着色器编译失败时退回 Tessellator，保证界面不会整体消失。</li>
  * </ul>
  *
- * <h3>文字为什么延后</h3>
- * 字体渲染由 {@code FontRenderer} 自己提交，没法塞进我们的 VBO；如果边画边插文字，
- * 每段文字都要把批处理 flush 一次，等于回到逐图元提交。所以文字进队列，
- * 在几何画完之后统一输出（{@link #flushText()}）—— 视觉上文字永远在最上层，
- * 对界面来说正好。
+ * <p>文字不在这里 —— 它走 {@link HubText} 的队列，在几何画完之后统一输出。
  */
 public final class HubDraw {
 
     private HubDraw() {}
-
-    // ==================== 文字队列 ====================
-
-    private static final List<TextCmd> TEXT = new ArrayList<>();
-    private static final float[] PROJ = new float[3];
-
-    private static final class TextCmd {
-
-        final String s;
-        final float x;
-        final float y;
-        final float size;
-        final float z;
-        final int color;
-
-        TextCmd(String s, float x, float y, float size, float z, int color) {
-            this.s = s;
-            this.x = x;
-            this.y = y;
-            this.size = size;
-            this.z = z;
-            this.color = color;
-        }
-    }
-
-    /** 输出并清空文字队列。应在几何绘制全部结束之后调用。 */
-    public static void flushText() {
-        if (TEXT.isEmpty()) {
-            return;
-        }
-        for (TextCmd c : TEXT) {
-            drawTextNow(c.s, c.x, c.y, c.size, c.z, c.color);
-        }
-        TEXT.clear();
-    }
-
-    public static void clearText() {
-        TEXT.clear();
-    }
 
     // ==================== 纯色图元 ====================
 
@@ -288,68 +241,8 @@ public final class HubDraw {
         HubGlBatch.resume();
     }
 
-    // ==================== 文字 ====================
-
-    /** 文字（左上角对齐）。批处理模式下进队列，最后统一输出。 */
-    public static void text(String s, float x, float y, float sizePx, int argb) {
-        if (s == null || s.isEmpty() || sizePx <= 0f) {
-            return;
-        }
-        if (HubGlBatch.active()) {
-            TEXT.add(new TextCmd(s, x, y, sizePx, HubGlBatch.z(), argb));
-            return;
-        }
-        drawTextNow(s, x, y, sizePx, 0f, argb);
-    }
-
-    /** 设定后续图元与文字所在的图层深度。 */
+    /** 设定后续图元所在的图层深度。文字会读取它，见 {@link HubText}。 */
     public static void setZ(float z) {
         HubGlBatch.setZ(z);
-    }
-
-    private static void drawTextNow(String s, float x, float y, float sizePx, float z, int argb) {
-        // 文字进不了 VBO，所以就按着色器同一套变换在 CPU 端投影一次：
-        // 位置跟着倾斜走、字号按透视系数缩放，视觉上才和几何是一个平面上的东西。
-        if (HubGlBatch.enabled()) {
-            HubGlBatch.project(x, y, z, PROJ);
-            x = PROJ[0];
-            y = PROJ[1];
-            sizePx *= PROJ[2];
-        }
-        FontRenderer font = font();
-        float scale = sizePx / 8f;
-        GL11.glPushMatrix();
-        GL11.glTranslatef(x, y, 0f);
-        GL11.glScalef(scale, scale, 1f);
-        font.drawString(s, 0, 0, argb);
-        GL11.glPopMatrix();
-    }
-
-    public static void textCentered(String s, float cx, float y, float sizePx, int argb) {
-        text(s, cx - textWidth(s, sizePx) * 0.5f, y, sizePx, argb);
-    }
-
-    public static void textRight(String s, float rx, float y, float sizePx, int argb) {
-        text(s, rx - textWidth(s, sizePx), y, sizePx, argb);
-    }
-
-    public static void textInBox(String s, float x, float boxY, float boxH, float sizePx, int argb) {
-        text(s, x, boxY + (boxH - sizePx) * 0.5f, sizePx, argb);
-    }
-
-    public static void textCenteredInBox(String s, float boxX, float boxY, float boxW, float boxH, float sizePx,
-        int argb) {
-        text(s, boxX + (boxW - textWidth(s, sizePx)) * 0.5f, boxY + (boxH - sizePx) * 0.5f, sizePx, argb);
-    }
-
-    public static float textWidth(String s, float sizePx) {
-        if (s == null || s.isEmpty()) {
-            return 0f;
-        }
-        return font().getStringWidth(s) * (sizePx / 8f);
-    }
-
-    private static FontRenderer font() {
-        return Minecraft.getMinecraft().fontRenderer;
     }
 }

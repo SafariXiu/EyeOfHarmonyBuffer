@@ -19,13 +19,39 @@ public final class HubLayout {
 
     // ==================== 设计画布 ====================
 
-    public static final int DESIGN_W = 1920;
-    public static final int DESIGN_H = 1080;
+    /**
+     * 设计画布高度固定，宽度<b>随窗口宽高比自适应</b>。
+     *
+     * <p>为什么不固定 1920：在 21:9 / 32:9 上会左右空出大片，而右锚定的元素
+     * （关闭键、新闻卡）离右边缘越来越远。让宽度跟着比例走，圆盘重新居中，
+     * 右锚定元素自然贴住右边缘。
+     *
+     * <p>下限保持 1920（4:3 等窄屏只做上下留边，不压缩横向排版）；
+     * 上限 2880 防止超宽屏把元素拉得太散。
+     */
+    public static float DESIGN_W = 1920f;
+    public static final float DESIGN_H = 1080f;
+
+    /** 自适应宽度的允许范围。 */
+    public static final float DESIGN_W_MIN = 1920f;
+    public static final float DESIGN_W_MAX = 2560f;
+
+    /**
+     * 整块内容的水平平移量。
+     *
+     * <p>界面是"以圆盘为核心"的整体装配：左边距 50、右边距 99，本身不是左右对称的。
+     * 画布变宽时如果只让圆盘跟着变，左右留白会不对称、左卡还会被拉宽。
+     * 所以这里把<b>整块内容</b>平移一半的增量，留白左右均分，所有相对关系不变。
+     */
+    public static float SHIFT_X = 0f;
 
     // ==================== 中央圆盘 ====================
 
-    /** 圆盘圆心 X。 */
-    public static final float RING_CX = 883f;
+    /**
+     * 圆盘圆心 X。不是画布正中：右侧要给一列卡片留位置，所以整体左移 77。
+     * 由 {@link #fit(float)} 随画布宽度重算。
+     */
+    public static float RING_CX = 883f;
     /** 圆盘圆心 Y。 */
     public static final float RING_CY = 518f;
     /** 圆盘外半径（地图裁切半径）。 */
@@ -35,7 +61,7 @@ public final class HubLayout {
 
     // ==================== 左侧 4 张大卡 ====================
 
-    public static final float LEFT_X = 50f;
+    public static float LEFT_X = 50f;
     public static final float LEFT_Y = 150f;
     public static final float CARD_W = 438f;
     public static final float CARD_H = 138f;
@@ -62,15 +88,35 @@ public final class HubLayout {
     public static final float BOTTOM_BAR_Y = 900f;
 
     /** 退出存档（电源键）左上角与尺寸。 */
-    public static final float POWER_X = 36f;
+    public static float POWER_X = 36f;
     public static final float POWER_Y = 916f;
     public static final float POWER_W = 58f;
     public static final float POWER_H = 58f;
 
-    /** 关闭按钮（右上角 X）中心。 */
-    public static final float CLOSE_CX = 1856f;
+    /** 关闭按钮（右上角 X）中心，右锚定。 */
+    public static float CLOSE_CX = 1856f;
     public static final float CLOSE_CY = 44f;
     public static final float CLOSE_R = 18f;
+
+    // ==================== 自适应 ====================
+
+    /**
+     * 按窗口宽高比调整设计画布宽度，并重算所有右锚定/居中量。
+     *
+     * @param aspect 窗口宽 / 窗口高（物理像素，与 GUI 缩放无关）
+     */
+    public static void fit(float aspect) {
+        float w = aspect * DESIGN_H;
+        w = Math.max(DESIGN_W_MIN, Math.min(DESIGN_W_MAX, w));
+        DESIGN_W = w;
+        // 整块内容平移一半增量：左右留白均分，内部所有相对位置保持不变
+        SHIFT_X = (w - 1920f) * 0.5f;
+        RING_CX = 883f + SHIFT_X;
+        LEFT_X = 50f + SHIFT_X;
+        POWER_X = 36f + SHIFT_X;
+        // 这两个是真正的"贴右边缘"，不参与平移
+        CLOSE_CX = w - 64f;
+    }
 
     // ==================== 便捷计算 ====================
 
