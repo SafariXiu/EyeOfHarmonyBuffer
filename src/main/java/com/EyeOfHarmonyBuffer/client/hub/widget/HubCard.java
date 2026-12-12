@@ -4,26 +4,28 @@ import com.EyeOfHarmonyBuffer.client.hub.HubEntry;
 import com.EyeOfHarmonyBuffer.client.hub.anim.HubTween;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubIcons;
+import com.EyeOfHarmonyBuffer.client.hub.draw.HubShape;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
+import com.EyeOfHarmonyBuffer.client.hub.draw.QuadShape;
+import com.EyeOfHarmonyBuffer.client.hub.draw.RoundRectShape;
 import com.EyeOfHarmonyBuffer.client.hub.spec.CardSpec;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 
 /**
- * 一张卡片。两种形态，对应参考图里左右两侧完全不同的几何：
+ * 一张卡片。
  *
- * <ul>
- *   <li><b>右侧小格</b>：正方形 + 圆角（{@link #drawSquare}），圆角由片元着色器的 SDF 算，带抗锯齿</li>
- *   <li><b>左侧大卡</b>：四边形，右边缘贴着圆盘的弧（{@link #drawHugged}），
- *       越靠上下越往外扩，四张拼起来才像"围着圆"</li>
- * </ul>
+ * <p><b>左右两列是同一套构造</b>，区别只在"形状"这一层：
+ * 右列是 {@link RoundRectShape}（圆角正方形），左列是 {@link QuadShape}
+ * （右边缘贴着地图弧的四边形）。面板、侧面、空隙、描边全部由形状派生出来，
+ * 不再逐层手写坐标。
  *
- * <p>几何参数全部来自 {@link CardSpec}；本类只负责"按规格画"。
+ * <p>侧面画在<b>更深一层</b>，描边与面板同层 —— 描边是面板的装饰，跟面板一起走，
+ * 所以空隙处处相等；侧面靠深度差产生"厚度"。
  */
 public final class HubCard {
 
     private final HubEntry entry;
     private final boolean big;
-    /** 几何规格（圆角、描边、底板外扩等）。 */
     private final CardSpec spec;
     private final HubTween hover = new HubTween(0f);
 
@@ -51,14 +53,6 @@ public final class HubCard {
 
     // ==================== 右侧：圆角正方形 ====================
 
-    /**
-     * 参考图的卡片是<b>两层</b>：
-     * <ol>
-     *   <li>底层一块不透明的灰板（没有图标）</li>
-     *   <li>上层一块白色半透明板，图标与文字画在它上面</li>
-     * </ol>
-     * 另外整体外面还有一圈圆角描边。
-     */
     public void drawSquare(float x, float y, float w, float h) {
         drawSquare(x, y, w, h, 1f, true);
     }
@@ -68,31 +62,15 @@ public final class HubCard {
     }
 
     /**
-     * @param withText 是否绘制图标与文字。
-     *                 几何会被着色器蒙版裁掉，但文字走 FontRenderer、不受蒙版影响，
-     *                 所以必须在调用方按"是否落在蒙版内"过滤，否则会飘到蒙版外面。
+     * @param withText 是否绘制图标与文字。几何会被着色器蒙版裁掉，但文字走 FontRenderer、
+     *                 不受蒙版影响，所以必须在调用方按"是否落在蒙版内"过滤。
      */
     public void drawSquare(float x, float y, float w, float h, float alphaMul, boolean withText) {
         if (alphaMul <= 0.01f) {
             return;
         }
-        float t = hover.get();
-        int plate = withAlpha(blend(HubTheme.CARD_PLATE, HubTheme.CARD_PLATE_HOVER, t), alphaMul);
-        int front = withAlpha(blend(HubTheme.CARD_FRONT, HubTheme.CARD_FRONT_HOVER, t), alphaMul);
-        int ring = withAlpha(blend(HubTheme.CARD_RING, HubTheme.ACCENT, t), alphaMul);
-
-        float gap = spec.ringGap;
-        float pe = spec.plateExpand;
-
-        HubDraw.setZ(HubTheme.Z_SLOT_PLATE);
-        // 描边：距本体 gap、宽 spec.ringThickness（1px 在缩放后经常不足一个像素，等于看不见）
-        HubDraw.roundRectRing(x - gap, y - gap, w + gap * 2f, h + gap * 2f, spec.radius + gap, spec.ringThickness,
-            ring);
-        // 底层灰板（比本体略大一点，形成"叠了一层"的厚度）
-        HubDraw.roundRect(x - pe, y - pe, w + pe * 2f, h + pe * 2f, spec.radius + pe, plate);
-
-        HubDraw.setZ(HubTheme.Z_SLOT_FRONT);
-        HubDraw.roundRect(x, y, w, h, spec.radius, front);
+        HubShape face = new RoundRectShape(x, y, w, h, spec.radius);
+        paint(face, alphaMul, HubTheme.Z_SLOT_PLATE, HubTheme.Z_SLOT_FRONT);
 
         float cx = x + w * 0.5f;
         HubIcons.draw(entry.iconId, cx, y + h * spec.iconYRatio, w * spec.iconRatio, HubTheme.CARD_INK);
@@ -103,29 +81,49 @@ public final class HubCard {
 
     // ==================== 左侧：贴弧四边形 ====================
 
-    /**
-     * @param xL 左边缘
-     * @param yTop/yBot 上下边缘
-     * @param xRTop/xRBot 右上角/右下角的 x（由圆方程给出，所以右边缘是一条贴着弧的弦）
-     */
     public void drawHugged(float xL, float yTop, float yBot, float xRTop, float xRBot) {
-        float t = hover.get();
-        int plate = blend(HubTheme.CARD_PLATE, HubTheme.CARD_PLATE_HOVER, t);
-        int front = blend(HubTheme.CARD_FRONT, HubTheme.CARD_FRONT_HOVER, t);
-
-        // 底层灰板（外扩）→ 上层白板（内缩），同样的"两层叠放"观感
-        float pe = spec.huggedPlateExpand;
-        HubDraw.setZ(HubTheme.Z_PANEL);
-        HubDraw.quad(xL - pe, yTop - pe, xL - pe, yBot + pe, xRBot + pe, yBot + pe, xRTop + pe, yTop - pe, plate);
-
-        HubDraw.setZ(HubTheme.Z_LEFT_FRONT);
-        float i = spec.huggedInset;
-        HubDraw.quad(xL + i, yTop + i, xL + i, yBot - i, xRBot - i, yBot - i, xRTop - i, yTop + i, front);
+        HubShape face = new QuadShape(xL, yTop, yBot, xRTop, xRBot);
+        paint(face, 1f, HubTheme.Z_PANEL, HubTheme.Z_LEFT_FRONT);
 
         float cx = (xL + (xRTop + xRBot) * 0.5f) * 0.5f;
         float h = yBot - yTop;
         HubIcons.draw(entry.iconId, cx, yTop + h * spec.iconYRatio, spec.huggedIconSize, HubTheme.CARD_INK);
         HubText.textCentered(entry.label(), cx, yTop + h * spec.labelYRatio, HubTheme.FONT_TITLE, HubTheme.CARD_INK);
+    }
+
+    // ==================== 统一的构造 ====================
+
+    /**
+     * 一张卡片 = <b>两颗同样的按钮</b>叠在一起。
+     *
+     * <p>灰板不是"面板的影子"，它是一颗完整的按钮 —— 同样有形状、空隙、描边、填充，
+     * 只是画在更深一层、并整体平移。所以两层的构造代码完全是同一个 {@link #shell}。
+     */
+    private void paint(HubShape face, float alphaMul, float zSide, float zFace) {
+        float t = hover.get();
+        int side = withAlpha(blend(HubTheme.CARD_PLATE, HubTheme.CARD_PLATE_HOVER, t), alphaMul);
+        int front = withAlpha(blend(HubTheme.CARD_FRONT, HubTheme.CARD_FRONT_HOVER, t), alphaMul);
+        int ring = withAlpha(blend(HubTheme.CARD_RING, HubTheme.ACCENT, t), alphaMul);
+
+        // 下层：同样的构造，更深一层、整体平移
+        HubDraw.setZ(zSide);
+        shell(face.grow(spec.sideExpand)
+            .translate(spec.sideDx, spec.sideDy), side, ring, alphaMul);
+
+        // 上层
+        HubDraw.setZ(zFace);
+        shell(face, front, ring, alphaMul);
+    }
+
+    /**
+     * 一颗按钮的完整构造：<b>外描边 → 填充 → 贴边细边</b>。
+     *
+     * <p>描边中线在形状外扩 {@code ringGap + 厚度/2} 处，所以它与形状之间正好空出 ringGap。
+     */
+    private void shell(HubShape shape, int fillColor, int ringColor, float alphaMul) {
+        shape.ring(spec.ringGap + spec.ringThickness * 0.5f, spec.ringThickness, ringColor);
+        shape.fill(fillColor);
+        shape.ring(spec.borderWidth * 0.5f, spec.borderWidth, withAlpha(HubTheme.CARD_BORDER, alphaMul));
     }
 
     /** 缩放整体透明度（保留色相）。 */

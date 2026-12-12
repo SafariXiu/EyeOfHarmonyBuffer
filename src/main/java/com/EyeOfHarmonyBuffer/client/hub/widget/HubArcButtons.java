@@ -3,23 +3,29 @@ package com.EyeOfHarmonyBuffer.client.hub.widget;
 import com.EyeOfHarmonyBuffer.client.hub.HubLayout;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubIcons;
+import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 import com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch;
 import com.EyeOfHarmonyBuffer.client.hub.spec.ArcButtonSpec;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import net.minecraft.util.StatCollector;
-import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 
 /**
- * 底部两个环形主按钮（工业计划 / 工业简报）。
+ * 底部两颗环形主按钮。
  *
- * <p>几何与尺寸全部来自 {@link ArcButtonSpec}；本类只负责"按规格画"。
- * 圆心与地图<b>共圆心</b>（{@link HubLayout#RING_CX}），且随画布宽度自适应，
- * 所以每次都实时读取，不能缓存成常量。
+ * <p>形状（左按钮为例，右按钮镜像）：
+ * <ol>
+ *   <li><b>上边</b>：从远端尖角起，<b>水平直线</b>走到 {@code dipStart}（默认 70%）处</li>
+ *   <li><b>下弯弧</b>：从那里起，四分之一椭圆过渡到内端，终点比直线低 {@code dipDepth}
+ *       （默认 10%）。起点水平、终点竖直，所以接得上中缝</li>
+ *   <li><b>中缝</b>：竖直线</li>
+ *   <li><b>外弧</b>：与地图同心的外圆</li>
+ * </ol>
  *
- * <p>分层（与右侧卡片同款）：灰色底板（低两个图层）→ 半透明橄榄金 →
- * 斜切实心亮金 → 绕底板的黄色描边。
+ * <p>采样按 <b>x</b> 而不是按角度：中缝天然竖直，弧的端点和竖直段也能严丝合缝对上。
  */
 public final class HubArcButtons {
+
+    private static final int SEG = 56;
 
     private final ArcButtonSpec spec;
 
@@ -27,83 +33,188 @@ public final class HubArcButtons {
         this.spec = spec;
     }
 
-    private float mid() {
-        return (spec.a0 + spec.a1) * 0.5f;
+    private float cx() {
+        return HubLayout.RING_CX;
     }
 
-    /** 中间缺口换算成角度（按环带中径）。 */
-    private float gapDeg() {
-        return (float) Math.toDegrees(spec.gapPx / ((spec.rOut + spec.rIn) * 0.5f));
+    private float cy() {
+        return HubLayout.RING_CY;
     }
 
     public void draw(float dx, float dy) {
-        float edge = gapDeg() * 0.5f;
-        // 角度顺时针增长：左半段在 90°~126°，右半段在 54°~90°
-        drawOne(mid() + edge, spec.a1, "network", "EOHB_Hub_Plan", dx, dy);
-        drawOne(spec.a0, mid() - edge, "chart", "EOHB_Hub_Report", dx, dy);
+        drawOne(true, "network", "EOHB_Hub_Plan", dx, dy);
+        drawOne(false, "chart", "EOHB_Hub_Report", dx, dy);
     }
 
-    private boolean hit(float x, float y, float a0, float a1) {
-        float cx = HubLayout.RING_CX;
-        float cy = HubLayout.RING_CY;
-        float dx = x - cx;
-        float dy = y - cy;
-        float r = (float) Math.sqrt(dx * dx + dy * dy);
-        if (r < spec.rIn || r > spec.rOut) {
-            return false;
-        }
-        float ang = (float) Math.toDegrees(Math.atan2(dy, dx));
-        if (ang < 0f) {
-            ang += 360f;
-        }
-        return ang >= a0 && ang <= a1;
+    // ==================== 几何 ====================
+
+    /**
+     * 水平弦的 y。
+     *
+     * <p>弦是形状的<b>上边</b>，所以往外偏移时应该<b>往上</b>走（y 减小）。
+     * 早先写成 {@code (rOut + expand) * sin} 会让弦随半径一起往下移 ——
+     * 结果外弧（下边）偏对了、弦却压进本体里。
+     */
+    private float chordY(float expand) {
+        return cy() + spec.rOut * (float) Math.sin(Math.toRadians(spec.startDeg)) - expand;
     }
 
-    private void drawOne(float a0, float a1, String iconId, String labelKey, float dx, float dy) {
-        boolean hovered = hit(dx, dy, a0, a1);
-        float cx = HubLayout.RING_CX;
-        float cy = HubLayout.RING_CY;
+    /** 远端尖角（左侧）的 x：弦与外圆的交点。 */
+    private float tipX(float expand) {
+        float r = spec.rOut + expand;
+        float dy = chordY(expand) - cy();
+        return cx() - (float) Math.sqrt(Math.max(0f, r * r - dy * dy));
+    }
 
-        float midAng = (float) Math.toRadians((a0 + a1) * 0.5f);
-        float rMid = (spec.rOut + spec.rIn) * 0.5f;
-        float tx = cx + (float) Math.cos(midAng) * rMid;
-        float ty = cy + (float) Math.sin(midAng) * rMid;
+    /** 中缝（左侧）的 x。 */
+    private float splitX() {
+        return cx() - spec.gapPx * 0.5f;
+    }
 
-        // 1) 灰色底板（低两个图层，透视下才真的"托在下面"）
+    /** 外圆在 x 处的下半部分 y。 */
+    private float outerY(float x, float expand) {
+        float r = spec.rOut + expand;
+        float d = x - cx();
+        return cy() + (float) Math.sqrt(Math.max(0f, r * r - d * d));
+    }
+
+    /**
+     * 上边界在 x 处的 y：直线段 + <b>往下塌</b>的过渡段。
+     *
+     * <p>过渡段的斜率是<b>先很陡、然后越来越缓</b>：到 70% 处几乎垂直往下掉，
+     * 到中缝前已经放平。用二次贝塞尔表达，控制点放在
+     * {@code (xP, yEnd)} —— 起点切线竖直、终点切线水平。
+     */
+    private float topY(float x, float expand) {
+        float xTip = tipX(expand);
+        float xSplit = splitX();
+        float len = xSplit - xTip;
+        float xP = xTip + spec.dipStart * len;
+        float base = chordY(expand);
+        if (x <= xP || len <= 1.0e-3f) {
+            return base;
+        }
+        float span = Math.max(1.0e-3f, xSplit - xP);
+        float u = Math.max(0f, Math.min(1f, (x - xP) / span));
+        float t = (float) Math.sqrt(u);
+        float drop = spec.dipDepth * len;
+        // (2t - t²) 是"起点斜率无穷大、终点斜率 0"的缓动
+        return base + drop * (2f * t - t * t);
+    }
+
+    /** 生成一条带：[0]=上边界 y、[1]=下边界 y，x 从远端到中缝。 */
+    private float[][] strip(float expand) {
+        float xTip = tipX(expand);
+        float xSplit = splitX();
+        float[] top = new float[SEG + 1];
+        float[] bot = new float[SEG + 1];
+        float[] xs = new float[SEG + 1];
+        for (int i = 0; i <= SEG; i++) {
+            float x = xTip + (xSplit - xTip) * i / (float) SEG;
+            xs[i] = x;
+            top[i] = topY(x, expand);
+            bot[i] = outerY(x, expand);
+        }
+        return new float[][] { xs, top, bot };
+    }
+
+    /** 镜像到右侧（以圆心竖轴为镜）。 */
+    private float mirrorX(boolean left, float x) {
+        return left ? x : 2f * cx() - x;
+    }
+
+    private void fillStrip(boolean left, float[][] p, float oy, int argb) {
+        float[] xs = p[0];
+        float[] top = p[1];
+        float[] bot = p[2];
+        for (int i = 0; i < SEG; i++) {
+            HubDraw.quad(mirrorX(left, xs[i]), top[i] + oy, mirrorX(left, xs[i]), bot[i] + oy,
+                mirrorX(left, xs[i + 1]), bot[i + 1] + oy, mirrorX(left, xs[i + 1]), top[i + 1] + oy, argb);
+        }
+    }
+
+    /** 沿边界描一圈：上边（直+弧）→ 中缝 → 外弧。{@code oy} 是整体纵向偏移。 */
+    private void strokeStrip(boolean left, float[][] p, float oy, int argb, float width) {
+        float[] xs = p[0];
+        float[] top = p[1];
+        float[] bot = p[2];
+        for (int i = 0; i < SEG; i++) {
+            HubDraw.line(mirrorX(left, xs[i]), top[i] + oy, mirrorX(left, xs[i + 1]), top[i + 1] + oy, argb, width);
+            HubDraw.line(mirrorX(left, xs[i]), bot[i] + oy, mirrorX(left, xs[i + 1]), bot[i + 1] + oy, argb, width);
+        }
+        HubDraw.line(mirrorX(left, xs[SEG]), top[SEG] + oy, mirrorX(left, xs[SEG]), bot[SEG] + oy, argb, width);
+    }
+
+    // ==================== 绘制 ====================
+
+    private void drawOne(boolean left, String iconId, String labelKey, float dx, float dy) {
+        boolean hovered = contains(left, dx, dy);
+
+        // 1) 灰色侧面：同形状、外扩 + 下移，画在更深一层。
+        //    描边和本体一样遵守"空隙 + 半个线宽"：中线在 sideOutlineGap + 线宽/2 处，
+        //    这样描边与灰板之间才留得出可见的空档。
         HubDraw.setZ(HubTheme.Z_BOTTOM_BTN - 2f);
-        HubDraw.arc(cx, cy, spec.rOut + spec.plateExpand, spec.rIn - spec.plateExpand, a0, a1, HubTheme.CARD_PLATE,
-            96);
+        fillStrip(left, strip(spec.sideExpand), spec.sideDy, HubTheme.CARD_PLATE);
+        strokeStrip(left, strip(spec.sideExpand + spec.sideOutlineGap + spec.outlineWidth * 0.5f), spec.sideDy,
+            HubTheme.ACCENT, spec.outlineWidth);
 
-        // 2) 上层半透明橄榄金
+        // 2) 本体（半透明橄榄金）
         HubDraw.setZ(HubTheme.Z_BOTTOM_BTN);
-        HubDraw.arc(cx, cy, spec.rOut, spec.rIn, a0, a1, hovered ? HubTheme.BTN_SOFT_HOVER : HubTheme.BTN_SOFT, 96);
+        float[][] body = strip(0f);
+        fillStrip(left, body, 0f, hovered ? HubTheme.BTN_SOFT_HOVER : HubTheme.BTN_SOFT);
 
-        // 3) 下沿实心亮金：半平面蒙版切斜线
-        HubGlBatch.setLineMask(spec.cutSlope, 1f, tx, ty + spec.cutBelow);
-        HubDraw.arc(cx, cy, spec.rOut, spec.rIn, a0, a1, hovered ? HubTheme.BTN_SOLID_HOVER : HubTheme.BTN_SOLID, 96);
+        // 内容锚点：长度上 contentAnchor 处、该处带子的垂直中点
+        float[] xs = body[0];
+        int ai = Math.max(1, Math.min(SEG - 1, Math.round(SEG * spec.contentAnchor)));
+        float anchorX = mirrorX(left, xs[ai]);
+        float tx = anchorX;
+        float ty = (body[1][ai] + body[2][ai]) * 0.5f;
+
+        // 3) 底部实心亮金：分界线<b>水平</b>，且从<b>底边</b>往上量 solidRatio。
+        //    底部这一截不透明，往上都是半透明。
+        float topAtSplit = body[1][SEG];
+        float botAtSplit = body[2][SEG];
+        float cutY = botAtSplit - (botAtSplit - topAtSplit) * spec.solidRatio - spec.solidOffset;
+        HubGlBatch.setLineMask(0f, 1f, 0f, cutY);
+        fillStrip(left, body, 0f, hovered ? HubTheme.BTN_SOLID_HOVER : HubTheme.BTN_SOLID);
         HubGlBatch.clearLineMask();
 
-        // 4) 绕灰色底板的黄色描边
-        outline(a0, a1, spec.outlineGap, spec.outlineWidth, hovered ? HubTheme.ACCENT_BRIGHT : HubTheme.ACCENT);
+        // 4) 外描边
+        // 本体描边同样退开 outlineGap，留出镂空
+        strokeStrip(left, strip(spec.outlineGap + spec.outlineWidth * 0.5f), 0f,
+            hovered ? HubTheme.ACCENT_BRIGHT : HubTheme.ACCENT, spec.outlineWidth);
 
-        HubIcons.draw(iconId, tx - 92f, ty, 44f, 0xFFFFFFFF);
-        HubText.textCentered(StatCollector.translateToLocal(labelKey), tx + 34f, ty - HubTheme.FONT_TITLE * 0.5f,
-            HubTheme.FONT_TITLE, 0xFFFFFFFF);
+        // 图标 + 间距 + 文字，作为一"组"整体居中
+        String label = StatCollector.translateToLocal(labelKey);
+        float textW = HubText.textWidth(label, spec.textSize);
+        float total = spec.iconSize + spec.contentGap + textW;
+        float startX = tx - total * 0.5f;
+
+        // 图标永远在<b>远端</b>、文字靠近中缝。
+        // 左按钮远端在左，右按钮远端在右，所以右按钮的顺序是反的 —— 两颗看起来才是镜像对称的。
+        if (left) {
+            HubIcons.draw(iconId, startX + spec.iconSize * 0.5f, ty, spec.iconSize, 0xFFFFFFFF);
+            HubText.text(label, startX + spec.iconSize + spec.contentGap, ty - spec.textSize * 0.5f, spec.textSize,
+                0xFFFFFFFF);
+        } else {
+            HubText.text(label, startX, ty - spec.textSize * 0.5f, spec.textSize, 0xFFFFFFFF);
+            HubIcons.draw(iconId, startX + textW + spec.contentGap + spec.iconSize * 0.5f, ty, spec.iconSize,
+                0xFFFFFFFF);
+        }
     }
 
-    /** 扇形环带描边：内外两条弧 + 两端径向封口。 */
-    private void outline(float a0, float a1, float gap, float thickness, int argb) {
-        float cx = HubLayout.RING_CX;
-        float cy = HubLayout.RING_CY;
-        float rOut = spec.rOut + spec.plateExpand + gap;
-        float rIn = spec.rIn - spec.plateExpand - gap;
-        HubDraw.arc(cx, cy, rOut + thickness * 0.5f, rOut - thickness * 0.5f, a0, a1, argb, 96);
-        HubDraw.arc(cx, cy, rIn + thickness * 0.5f, rIn - thickness * 0.5f, a0, a1, argb, 96);
-        for (float a : new float[] { a0, a1 }) {
-            double rad = Math.toRadians(a);
-            float cos = (float) Math.cos(rad);
-            float sin = (float) Math.sin(rad);
-            HubDraw.line(cx + cos * rIn, cy + sin * rIn, cx + cos * rOut, cy + sin * rOut, argb, thickness);
+    /** 命中：在正确的半边、x 在两端之内、y 在上边界与外弧之间。 */
+    private boolean contains(boolean left, float x, float y) {
+        boolean isLeft = x <= cx();
+        if (isLeft != left) {
+            return false;
         }
+        float lx = left ? x : 2f * cx() - x;
+        float xTip = tipX(0f);
+        float xSplit = splitX();
+        if (lx < xTip || lx > xSplit) {
+            return false;
+        }
+        return y >= topY(lx, 0f) && y <= outerY(lx, 0f);
     }
 }

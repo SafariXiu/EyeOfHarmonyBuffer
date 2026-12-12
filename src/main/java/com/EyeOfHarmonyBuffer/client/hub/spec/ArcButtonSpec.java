@@ -3,52 +3,89 @@ package com.EyeOfHarmonyBuffer.client.hub.spec;
 import com.EyeOfHarmonyBuffer.client.hub.HubLayout;
 
 /**
- * 环形主按钮的规格：<b>只有数据，没有绘制逻辑</b>。
+ * 环形主按钮的规格。
  *
- * <p>把十个散落的常量收成一个不可变对象后：
- * <ul>
- *   <li>整组换样式 = 换一个 spec 实例，不用改绘制代码</li>
- *   <li>以后可以从配置/JSON 生成，玩家能调按钮的大小与弧度</li>
- *   <li>绘制类只负责"按这份规格画"，职责单一</li>
- * </ul>
+ * <p>形状定义：<b>圆环被一条水平弦切掉上半部分，再在正中竖切一刀，取左右两半</b>。
+ * 因此每条边界是四段：
+ * <ol>
+ *   <li>上边 —— 水平弦（直线）</li>
+ *   <li>内圆弧 —— 弦与内圆的交点往下弯到中缝</li>
+ *   <li>中缝 —— 竖直线</li>
+ *   <li>外圆弧 —— 与地图<b>同心</b>的外圆，扫回弦与外圆的交点（尖角）</li>
+ * </ol>
  */
 public final class ArcButtonSpec {
 
-    /** 外半径。 */
+    /** 外半径（与地图同心，所以外弧的弧度自动和地图一致）。 */
     public final float rOut;
-    /** 内半径。 */
+    /** 内半径：决定"中缝"的长度，也就是按钮的厚度。 */
     public final float rIn;
-    /** 角度范围（正下方 90° 为中点，角度顺时针增长）。 */
-    public final float a0;
-    public final float a1;
-    /** 灰色底板相对上层的外扩量。 */
-    public final float plateExpand;
-    /** 中间缺口宽度（设计像素），内部换算成角度。 */
+    /** 水平弦的起始角（度）。角度越小，弦越高、按钮越短。左按钮取 90~180 之间。 */
+    public final float startDeg;
+    /** 中缝宽度。 */
     public final float gapPx;
-    /** 实心亮金的分界线：在文字下方多少、法线斜率（0 = 水平）。 */
-    public final float cutBelow;
-    public final float cutSlope;
-    /** 外描边：与底板之间的空隙、线宽。 */
+    /**
+     * 上边从"远端"算起，走到这个比例处开始往下弯（0.7 = 70%）。
+     * 弯过去的形状是一条四分之一椭圆：起点水平、终点竖直。
+     */
+    public final float dipStart;
+    /** 内端下沉的比例：相对按钮的水平长度（0.1 = 10%）。 */
+    public final float dipDepth;
+    /** 灰色侧面：相对本体外扩多少、往下平移多少。 */
+    public final float sideExpand;
+    public final float sideDy;
+    /**
+     * 半透明 / 不透明黄的分界线：<b>水平</b>，且<b>从底边往上量</b>。
+     *
+     * <p>底部 {@code solidRatio} 这一截是不透明亮金，往上都是半透明。
+     * {@code solidOffset} 是对这条线的微调（正数 = 往上收）。
+     */
+    public final float solidRatio;
+    public final float solidOffset;
+    /** 本体外描边：与本体之间的空隙、线宽。 */
     public final float outlineGap;
     public final float outlineWidth;
+    /** 灰板描边的空隙：单独可调，不跟本体共用。 */
+    public final float sideOutlineGap;
+    /** 内容排版：图标边长、文字字号、图标与文字的间距、内容锚点在长度上的比例。 */
+    public final float iconSize;
+    public final float textSize;
+    public final float contentGap;
+    public final float contentAnchor;
 
-    public ArcButtonSpec(float rOut, float rIn, float a0, float a1, float plateExpand, float gapPx, float cutBelow,
-        float cutSlope, float outlineGap, float outlineWidth) {
+    public ArcButtonSpec(float rOut, float rIn, float startDeg, float gapPx, float dipStart, float dipDepth,
+        float sideExpand, float sideDy, float solidRatio, float solidOffset, float outlineGap, float outlineWidth,
+        float sideOutlineGap, float iconSize, float textSize, float contentGap, float contentAnchor) {
+        this.dipStart = dipStart;
+        this.dipDepth = dipDepth;
         this.rOut = rOut;
         this.rIn = rIn;
-        this.a0 = a0;
-        this.a1 = a1;
-        this.plateExpand = plateExpand;
+        this.startDeg = startDeg;
         this.gapPx = gapPx;
-        this.cutBelow = cutBelow;
-        this.cutSlope = cutSlope;
+        this.sideExpand = sideExpand;
+        this.sideDy = sideDy;
+        this.solidRatio = solidRatio;
+        this.solidOffset = solidOffset;
         this.outlineGap = outlineGap;
         this.outlineWidth = outlineWidth;
+        this.sideOutlineGap = sideOutlineGap;
+        this.iconSize = iconSize;
+        this.textSize = textSize;
+        this.contentGap = contentGap;
+        this.contentAnchor = contentAnchor;
     }
 
-    /** 以当前设计为准的默认规格：外缘距地图内圈 18、环带厚 104、跨度 54°~126°。 */
+    /**
+     * 默认：外半径 = 地图半径 - 18（外面留一圈呼吸），内半径 290（厚度 196），
+     * 弦在 165°。
+     *
+     * <p>165° 是有讲究的：弦到圆心的垂直距离 = R·sin(165°) ≈ 126，
+     * 小于内半径 290，所以弦会"落进"内圆 —— 上边先是一段直的，
+     * 之后接上内圆弧往下弯，这正是参考图里那道弧。
+     */
     public static ArcButtonSpec defaults() {
-        float rOut = HubLayout.RING_R - 18f;
-        return new ArcButtonSpec(rOut, rOut - 104f, 54f, 126f, 4f, 20f, 14f, 0.30f, 7f, 4f);
+        // sideExpand 必须够大，灰板才露得出来；它的描边才能和本体那圈错开。
+        return new ArcButtonSpec(HubLayout.RING_R - 18f, 290f, 135f, 20f, 0.80f, 0.05f, 4f, 6f, 0.30f, 0f,
+            7f, 4f, 7f, 38f, 26f, 18f, 0.55f);
     }
 }
