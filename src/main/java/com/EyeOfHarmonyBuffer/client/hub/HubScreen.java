@@ -226,6 +226,7 @@ public class HubScreen extends GuiScreen {
         // 整块界面右移半个右列格宽（视觉配平用；投影里统一处理，所有元素自动跟随）
         HubGlBatch.UI_SHIFT_X = 84f;      // 固定半个"原"右列格宽，不随格子尺寸变化
         HubState.markOpen();
+        topBar.onOpen();
         // 预热固定文案的字形：首帧不掉帧，也给玩家名/群系名留出图集空间
         com.EyeOfHarmonyBuffer.client.hub.text.HubFont.prewarm();
         refreshStatus();

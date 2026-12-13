@@ -38,7 +38,8 @@ public final class HubRightColumn {
 
     private float scroll;
     private float scrollVel;
-    private float scrollAtPrevTick;
+    /** 拖动过程中每帧的位移，松手时当作"甩出"初速度。 */
+    private float dragVel;
 
     private boolean dragArmed;
     private boolean dragged;
@@ -46,7 +47,7 @@ public final class HubRightColumn {
     private int dragAnchorY;
     private float dragAnchorScroll;
 
-    /** 调试用：把右列蒙版画成红框（调好之后改 false 即可）。 */
+    /** 调试用：把右列蒙版画成红框（看范围时临时改 true）。 */
     private static final boolean DEBUG_MASK = false;
 
     public HubRightColumn(List<HubCard> cards) {
@@ -75,7 +76,7 @@ public final class HubRightColumn {
     }
 
     /** 蒙版左侧留白：容下卡片外侧那圈悬空描边（空隙 7 + 线宽 4 = 11）还有富余。 */
-    private static final float MASK_PAD_LEFT = 72f;
+    private static final float MASK_PAD_LEFT = 122f;
     /** 蒙版右侧留白：卡片最外侧描边之外再留一点，别正好切在描边上。 */
     private static final float MASK_PAD_RIGHT = 8f;
     /** 卡片外侧描边比面板多探出的距离（CardSpec.ringGap + ringThickness = 11）。 */
@@ -150,7 +151,7 @@ public final class HubRightColumn {
         pendingSlot = findSlot(dx, dy);
         dragAnchorY = mouseGuiY;
         dragAnchorScroll = scroll;
-        scrollAtPrevTick = scroll;
+        dragVel = 0f;
         scrollVel = 0f;
     }
 
@@ -180,7 +181,9 @@ public final class HubRightColumn {
                 if (Math.abs(mouseGuiY - dragAnchorY) > DRAG_THRESHOLD) {
                     dragged = true;
                 }
-                scroll = rubber(dragAnchorScroll + (dragAnchorY - mouseGuiY) / Math.max(1.0e-4f, designPerGui));
+                float next = rubber(dragAnchorScroll + (dragAnchorY - mouseGuiY) / Math.max(1.0e-4f, designPerGui));
+                dragVel = (next - scroll) * 0.8f;
+                scroll = next;
             } else {
                 dragArmed = false;
                 if (!dragged && pendingSlot >= 0 && pendingSlot < cards.size()) {
@@ -188,7 +191,11 @@ public final class HubRightColumn {
                 }
                 pendingSlot = -1;
                 if (HubConfig.scrollInertia) {
-                    scrollVel = (scroll - scrollAtPrevTick) * 0.8f;
+                    // 松手那一帧 scroll 还没被更新过，所以不能拿"本帧位移"当速度（那永远是 0）；
+                    // 用拖动过程中记下的最后一帧位移，并夹一下上限，避免猛甩。
+                    float v = dragVel;
+                    float cap = 80f;
+                    scrollVel = v > cap ? cap : (v < -cap ? -cap : v);
                     if (Math.abs(scrollVel) < 0.5f) {
                         scrollVel = 0f;
                     }
@@ -215,7 +222,6 @@ public final class HubRightColumn {
                 }
             }
         }
-        scrollAtPrevTick = scroll;
         return clicked;
     }
 

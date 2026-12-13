@@ -35,26 +35,38 @@ public final class HubTopBar {
     private static final int STAMINA_SEGMENTS = 10;
 
     // 新闻卡的内部排版
-    private static final float NEWS_TAG_X = 14f;
-    private static final float NEWS_TAG_Y = -6f;
-    private static final float NEWS_TAG_W = 132f;
-    private static final float NEWS_TAG_H = 18f;
-    private static final float NEWS_TAG_TEXT_X = 22f;
-    private static final float NEWS_TAG_TEXT_Y = -3f;
-    private static final float NEWS_TAG_FONT = 13f;
-    private static final float NEWS_LINE_X = 18f;
-    private static final float NEWS_LINE_Y0 = 30f;
-    private static final float NEWS_LINE_STEP = 16f;
-    private static final float NEWS_LINE_W = 150f;
-    private static final float NEWS_LINE_SHRINK = 26f;
-    private static final float NEWS_LINE_H = 6f;
-    private static final float NEWS_ART_X = 206f;
-    private static final float NEWS_ART_Y = 22f;
-    private static final float NEWS_ART_W = 156f;
-    private static final float NEWS_ART_H = 72f;
-    private static final float NEWS_ART_ICON_X = 284f;
-    private static final float NEWS_ART_ICON_Y = 58f;
-    private static final float NEWS_ART_ICON_SIZE = 34f;
+    //
+    //  结构：一层半透明深色面板 → 外侧黄色描边（左亮右淡的渐变）
+    //        内容区 = 内侧缩（黄 8*S + 边距 16*S），只是"显示范围"，不单独铺底色
+    //
+    /** 黄色描边宽度（最外层）。 */
+    private static final float NEWS_RING_W = 12f;
+    /** 新闻卡面板底色：半透明深色，不透明度 50%（其它面板仍用 PANEL_DARK）。 */
+    private static final int NEWS_PANEL = 0x80121512;
+    /** 内容相对面板的内缩：黄描边 12 + 边距 24。 */
+    private static final float NEWS_FRAME_W = 24f;
+    private static final float NEWS_PAGE_INSET = NEWS_FRAME_W + NEWS_RING_W;
+    /** 描边中线所在矩形的圆角；面板用它的外沿半径。 */
+    private static final float NEWS_RING_RADIUS = 39f;
+    private static final float NEWS_OUTER_RADIUS = NEWS_RING_RADIUS + NEWS_RING_W * 0.5f;
+    /** 红色标签与新闻栏上方描边的间隙；标签整块挂在卡片外面。 */
+    private static final float NEWS_TAG_GAP = 1.5f;
+    /** 标签整体再往下压的补偿量：抵消画布顶部的裁切。 */
+    private static final float NEWS_TAG_DOWN = 4f;
+    private static final float NEWS_TAG_W = 198f;
+    private static final float NEWS_TAG_H = 27f;
+    /** 标签内文字相对标签左上角的偏移。 */
+    private static final float NEWS_TAG_TEXT_DX = 12f;
+    private static final float NEWS_TAG_TEXT_DY = 4.5f;
+    private static final float NEWS_TAG_FONT = 19.5f;
+    /** 缩略图框：相对内容区左上角。 */
+    private static final float NEWS_ART_X = 306f;
+    private static final float NEWS_ART_Y = 12f;
+    private static final float NEWS_ART_W = 174f;
+    private static final float NEWS_ART_H = 66f;
+    private static final float NEWS_ART_ICON_X = 393f;
+    private static final float NEWS_ART_ICON_Y = 45f;
+    private static final float NEWS_ART_ICON_SIZE = 36f;
 
     // 关闭键的叉
     private static final float CLOSE_CROSS = 6f;
@@ -62,11 +74,15 @@ public final class HubTopBar {
 
     private final TopBarSpec spec;
 
+    /** 新闻轮播：7 条内容 + 指示条 + 扫描条。 */
+    private final HubNewsCarousel news = new HubNewsCarousel();
+
     public HubTopBar(TopBarSpec spec) {
         this.spec = spec;
     }
 
     public void draw(float mx, float my, float introT) {
+        news.update();
         HubDraw.setZ(HubTheme.Z_PANEL);
         HubDraw.rect(0f, 0f, HubLayout.DESIGN_W, 2f, HubTheme.LINE_SOFT);
 
@@ -83,6 +99,11 @@ public final class HubTopBar {
         HubNewsLink.draw(introT);
         drawNewsCard(HubLayout.DESIGN_W - spec.newsRight);
         drawCloseButton(mx, my);
+    }
+
+    /** 界面打开时调用：重置轮播计时（关掉界面期间不计时）。 */
+    public void onOpen() {
+        news.onOpen();
     }
 
     /** 关闭键（右上角 X）是否命中。 */
@@ -127,22 +148,36 @@ public final class HubTopBar {
         // 降到 Z_NEWS：顶栏其余元素仍在 Z_PANEL，白弧排线的末端要落在卡片这个平面上才接得上
         HubDraw.setZ(HubTheme.Z_NEWS);
         float y = spec.newsY;
-        HubDraw.roundRect(x, y, spec.newsW, spec.newsH, HubTheme.PANEL_RADIUS, HubTheme.PANEL_DARK);
-        HubDraw.roundRectRing(x, y, spec.newsW, spec.newsH, HubTheme.PANEL_RADIUS, HubTheme.PANEL_RING_W,
-            HubTheme.ACCENT);
+        float w = spec.newsW;
+        float h = spec.newsH;
+        float px = x + NEWS_PAGE_INSET;
+        float py = y + NEWS_PAGE_INSET;
+        float pw = w - NEWS_PAGE_INSET * 2f;
+        float ph = h - NEWS_PAGE_INSET * 2f;
 
-        HubDraw.rect(x + NEWS_TAG_X, y + NEWS_TAG_Y, NEWS_TAG_W, NEWS_TAG_H, HubTheme.POWER_RED);
-        HubText.text(StatCollector.translateToLocal("EOHB_Hub_News"), x + NEWS_TAG_TEXT_X, y + NEWS_TAG_TEXT_Y,
-            NEWS_TAG_FONT, HubTheme.WHITE);
+        // 1) 面板<b>缩进到黄描边内侧</b>：黑色永远不会顶到黄描边外面。
+        //    （之前面板铺满整张卡，黄描边又是"右端淡到全透明"的渐变 —— 右侧没有黄色压着，
+        //      面板自己的边和圆角就露在轮廓上，看起来像"黑框超出黄框"。
+        //      这不是缩放的问题：两层的半径本来是同心同外沿的，纯粹是黑色画到了黄不该盖住的地方。）
+        float panelInset = NEWS_RING_W;
+        HubDraw.roundRect(x + panelInset, y + panelInset, w - panelInset * 2f, h - panelInset * 2f,
+            NEWS_OUTER_RADIUS - panelInset, NEWS_PANEL);
+        // 2) 外侧黄色描边：左边最亮，越往右越淡，到右边缘收没
+        HubDraw.roundRectRingGradient(x + NEWS_RING_W * 0.5f, y + NEWS_RING_W * 0.5f, w - NEWS_RING_W,
+            h - NEWS_RING_W, NEWS_RING_RADIUS, NEWS_RING_W, HubTheme.ACCENT, HubTheme.ACCENT & 0x00FFFFFF);
 
-        // 三条占位文字（长度递减）
-        for (int i = 0; i < 3; i++) {
-            HubDraw.rect(x + NEWS_LINE_X, y + NEWS_LINE_Y0 + i * NEWS_LINE_STEP, NEWS_LINE_W - i * NEWS_LINE_SHRINK,
-                NEWS_LINE_H, HubTheme.LINE_SOFT);
-        }
-        HubDraw.rect(x + NEWS_ART_X, y + NEWS_ART_Y, NEWS_ART_W, NEWS_ART_H, HubTheme.WHITE_13);
-        HubDraw.rectOutline(x + NEWS_ART_X, y + NEWS_ART_Y, NEWS_ART_W, NEWS_ART_H, HubTheme.LINE_SOFT, 1f);
-        HubIcons.draw("hex", x + NEWS_ART_ICON_X, y + NEWS_ART_ICON_Y, NEWS_ART_ICON_SIZE, HubTheme.LINE_SOFT);
+        // 红色标签：<b>挂在卡片外面</b>，底边距黄色描边外沿 NEWS_TAG_GAP（=1px），左边与描边对齐
+        float tagX = x + NEWS_RING_W * 0.5f;
+        float tagY = y - NEWS_TAG_GAP - NEWS_TAG_H + NEWS_TAG_DOWN;
+        HubDraw.rect(tagX, tagY, NEWS_TAG_W, NEWS_TAG_H, HubTheme.POWER_RED);
+        HubText.text(StatCollector.translateToLocal("EOHB_Hub_News"), tagX + NEWS_TAG_TEXT_DX,
+            tagY + NEWS_TAG_TEXT_DY, NEWS_TAG_FONT, HubTheme.WHITE);
+
+        HubDraw.rect(px + NEWS_ART_X, py + NEWS_ART_Y, NEWS_ART_W, NEWS_ART_H, HubTheme.WHITE_13);
+        HubDraw.rectOutline(px + NEWS_ART_X, py + NEWS_ART_Y, NEWS_ART_W, NEWS_ART_H, HubTheme.LINE_SOFT, 1f);
+        HubIcons.draw("hex", px + NEWS_ART_ICON_X, py + NEWS_ART_ICON_Y, NEWS_ART_ICON_SIZE, HubTheme.LINE_SOFT);
+        // 轮播内容（滑动）+ 页面内的点阵扫描条 + 卡片外侧的指示条
+        news.draw(px, py, pw, ph, px, y + h + 3f, pw);
         HubDraw.setZ(HubTheme.Z_PANEL);
     }
 

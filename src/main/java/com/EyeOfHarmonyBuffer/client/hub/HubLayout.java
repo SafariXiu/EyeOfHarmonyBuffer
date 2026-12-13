@@ -77,10 +77,10 @@ public final class HubLayout {
 
     // ==================== 右侧列（5 行 x 2 格） ====================
 
-    /** 右列首行的上沿。300 上移一个格高（112）→ 188。 */
-    public static final float RIGHT_Y = 188f;
-    /** 右列<b>蒙版</b>（可见区）的下边界：对齐最后一行的"维度传送"文字。 */
-    public static final float RIGHT_MASK_BOTTOM = 940f;
+    /** 右列首行的上沿（给新闻卡腾地方，整体下移了 50）。 */
+    public static final float RIGHT_Y = 238f;
+    /** 右列<b>蒙版</b>（可见区）的下边界：和 RIGHT_Y 一起下移，视口高度保持不变。 */
+    public static final float RIGHT_MASK_BOTTOM = 970f;
     /** 右侧是正方形格子。 */
     public static final float SLOT_W = 130f;
     public static final float SLOT_H = 130f;
@@ -102,10 +102,10 @@ public final class HubLayout {
     // ---- 右上角新闻卡（顶栏用它定位，关闭键也相对它定位）----
     /** 新闻卡右边缘距画布右边的距离。 */
     public static final float NEWS_RIGHT = 753f;
-    /** 新闻卡上边缘距画布顶的距离。 */
-    public static final float NEWS_TOP = 16f;      // 上移半个卡高（54）
-    public static final float NEWS_W = 380f;
-    public static final float NEWS_H = 108f;
+    /** 新闻卡上边缘距画布顶的距离（连同红色标签、关闭键一起由它定位）。 */
+    public static final float NEWS_TOP = 25f;
+    public static final float NEWS_W = 570f;
+    public static final float NEWS_H = 162f;
 
     /**
      * 关闭按钮（右上角 X）中心：新闻卡右侧 50；纵向 = 卡片上沿 + 20，再往下<b>半个卡宽</b>
@@ -201,10 +201,13 @@ public final class HubLayout {
     }
 
     /**
-     * 右列每行的左边界：同样贴着圆盘右缘。
+     * 右列每行的左边界：贴着圆盘右缘。
      *
      * <p>参考图里右侧那两列并不是竖直排的 —— 每行的 x 会随圆盘的弧偏移，
      * 和左边四张卡是同一个道理，只是方向相反。
+     *
+     * <p>参数是<b>滚动后的当前行中心 y</b>：贴弧是"活"的，所以滚动时整列会横向扭动 ——
+     * 这是刻意的观感，不是 bug（想改成冻结每行 x 会破坏贴弧）。
      */
     public static float slotRowX(float yCenter) {
         float radius = RING_R + RING_BAND;

@@ -567,6 +567,51 @@ public final class HubGlBatch {
     /** 材质码：等高线（见 {@link #quadContour}）。 */
     private static final float CONTOUR_FILL_STROKE = -3f;
 
+    /**
+     * 带<b>左右渐变</b>的圆角描边环：左端 leftColor、右端 rightColor，逐顶点插值。
+     *
+     * <p>环本身就是一个 SDF 四边形，四个角给不同颜色后片元颜色会沿 x 线性插值 ——
+     * 正好是"越往右越淡"，而且不需要额外 draw call。
+     */
+    public static void roundRectRingGradient(float x, float y, float w, float h, float radius, float thickness,
+        int leftColor, int rightColor) {
+        if (!active() || w <= 0f || h <= 0f || thickness <= 0f) {
+            return;
+        }
+        if (used + 6 * FLOATS_PER_VERT > DATA.length) {
+            flush();
+        }
+        float hx = w * 0.5f;
+        float hy = h * 0.5f;
+        float rr = Math.min(radius, Math.min(hx, hy));
+        float cx = x + hx;
+        float cy = y + hy;
+        float[][] corners = { { x, y }, { x, y + h }, { x + w, y + h }, { x + w, y } };
+        int[] order = { 0, 1, 2, 0, 2, 3 };
+        for (int idx : order) {
+            float[] c = corners[idx];
+            float t = (c[0] - x) / w;
+            int col = lerpColor(leftColor, rightColor, t);
+            putVertex(c[0], c[1], (col >> 16 & 255) / 255f, (col >> 8 & 255) / 255f, (col & 255) / 255f,
+                (col >>> 24 & 255) / 255f, c[0] - cx, c[1] - cy, hx, hy, rr, thickness);
+        }
+    }
+
+    /** 两个 ARGB 之间线性插值。 */
+    private static int lerpColor(int a, int b, float t) {
+        if (t <= 0f) {
+            return a;
+        }
+        if (t >= 1f) {
+            return b;
+        }
+        int aa = (int) ((a >>> 24 & 255) + ((b >>> 24 & 255) - (a >>> 24 & 255)) * t);
+        int ar = (int) ((a >> 16 & 255) + ((b >> 16 & 255) - (a >> 16 & 255)) * t);
+        int ag = (int) ((a >> 8 & 255) + ((b >> 8 & 255) - (a >> 8 & 255)) * t);
+        int ab = (int) ((a & 255) + ((b & 255) - (a & 255)) * t);
+        return (aa & 255) << 24 | (ar & 255) << 16 | (ag & 255) << 8 | (ab & 255);
+    }
+
     /** 圆角描边环：只画距离场边界 ±thickness/2 的一圈。 */
     public static void roundRectOutline(float x, float y, float w, float h, float radius, float thickness, int argb) {
         roundRectInternal(x, y, w, h, radius, thickness, argb);

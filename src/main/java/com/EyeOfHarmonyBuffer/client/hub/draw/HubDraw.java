@@ -138,6 +138,19 @@ public final class HubDraw {
         solidQuad(x0, y0, x1, y1, x2, y2, x3, y3, argb);
     }
 
+    /** 圆角描边环 + 左右渐变（左端 leftColor → 右端 rightColor）。 */
+    public static void roundRectRingGradient(float x, float y, float w, float h, float radius, float thickness,
+        int leftColor, int rightColor) {
+        if (w <= 0f || h <= 0f || thickness <= 0f) {
+            return;
+        }
+        if (HubGlBatch.active()) {
+            HubGlBatch.roundRectRingGradient(x, y, w, h, radius, thickness, leftColor, rightColor);
+            return;
+        }
+        roundRectRing(x, y, w, h, radius, thickness, leftColor);
+    }
+
     /**
      * 任意四点四边形 + <b>材质网格</b>（局部坐标以 {@code origin} 为原点）。
      *
