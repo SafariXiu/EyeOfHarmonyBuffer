@@ -77,16 +77,17 @@ public final class HubLayout {
 
     // ==================== 右侧列（5 行 x 2 格） ====================
 
-    public static final float RIGHT_Y = 132f;
+    /** 右列首行的上沿。300 上移一个格高（112）→ 188。 */
+    public static final float RIGHT_Y = 188f;
+    /** 右列<b>蒙版</b>（可见区）的下边界：对齐最后一行的"维度传送"文字。 */
+    public static final float RIGHT_MASK_BOTTOM = 940f;
     /** 右侧是正方形格子。 */
-    public static final float SLOT_W = 168f;
-    public static final float SLOT_H = 168f;
+    public static final float SLOT_W = 130f;
+    public static final float SLOT_H = 130f;
     /** 右列与圆盘的留白。 */
     public static final float SLOT_RING_GAP = 58f;
-    public static final float SLOT_GAP_X = 14f;
-    public static final float SLOT_GAP_Y = 16f;
-    /** 可见行数（参考图视口固定 5 行）。 */
-    public static final int RIGHT_ROWS_VISIBLE = 5;
+    public static final float SLOT_GAP_X = 16f;
+    public static final float SLOT_GAP_Y = 20f;
 
     // ==================== 顶部 / 底部 ====================
 
@@ -98,9 +99,17 @@ public final class HubLayout {
     public static final float POWER_W = 58f;
     public static final float POWER_H = 58f;
 
-    /** 关闭按钮（右上角 X）中心，右锚定。 */
+    // ---- 右上角新闻卡（顶栏用它定位，关闭键也相对它定位）----
+    /** 新闻卡右边缘距画布右边的距离。 */
+    public static final float NEWS_RIGHT = 753f;
+    /** 新闻卡上边缘距画布顶的距离。 */
+    public static final float NEWS_TOP = 16f;      // 上移半个卡高（54）
+    public static final float NEWS_W = 380f;
+    public static final float NEWS_H = 108f;
+
+    /** 关闭按钮（右上角 X）中心：新闻卡右侧 50、比新闻卡上沿低 20。 */
     public static float CLOSE_CX = 1856f;
-    public static final float CLOSE_CY = 44f;
+    public static final float CLOSE_CY = NEWS_TOP + 20f;
     public static final float CLOSE_R = 18f;
 
     // ==================== 自适应 ====================
@@ -119,8 +128,8 @@ public final class HubLayout {
         RING_CX = 883f + SHIFT_X;
         LEFT_X = 50f + SHIFT_X;
         POWER_X = 36f + SHIFT_X;
-        // 这两个是真正的"贴右边缘"，不参与平移
-        CLOSE_CX = w - 64f;
+        // 关闭键跟着新闻卡走（不参与平移）：卡片右边缘 = w − NEWS_RIGHT + NEWS_W
+        CLOSE_CX = w - NEWS_RIGHT + NEWS_W + 50f;
     }
 
     // ==================== 便捷计算 ====================

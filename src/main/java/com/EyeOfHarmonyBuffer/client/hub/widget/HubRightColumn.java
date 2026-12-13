@@ -31,6 +31,11 @@ public final class HubRightColumn {
 
     private final List<HubCard> cards;
 
+    /** 越界后最多能被拉出多远（设计像素）。 */
+    private static final float OVERSCROLL_MAX = 288f;
+    /** 回弹速度：每 tick 把剩余越界量收掉的比例（0.40 ≈ 0.5 秒内归位）。 */
+    private static final float SPRING = 0.40f;
+
     private float scroll;
     private float scrollVel;
     private float scrollAtPrevTick;
@@ -40,6 +45,9 @@ public final class HubRightColumn {
     private int pendingSlot = -1;
     private int dragAnchorY;
     private float dragAnchorScroll;
+
+    /** 调试用：把右列蒙版画成红框（调好之后改 false 即可）。 */
+    private static final boolean DEBUG_MASK = false;
 
     public HubRightColumn(List<HubCard> cards) {
         this.cards = cards;
@@ -51,11 +59,10 @@ public final class HubRightColumn {
 
     // ==================== 度量 ====================
 
+    /** 视口高度：由蒙版下边界反推（蒙版高度 = 视口高度 + 16）。 */
     public float viewportHeight() {
-        float full = HubLayout.RIGHT_ROWS_VISIBLE * (HubLayout.SLOT_H + HubLayout.SLOT_GAP_Y)
-            - HubLayout.SLOT_GAP_Y;
-        float available = HubLayout.BOTTOM_BAR_Y - 34f - HubLayout.RIGHT_Y;
-        return Math.min(full, Math.max(200f, available));
+        float available = HubLayout.RIGHT_MASK_BOTTOM - (HubLayout.RIGHT_Y - 8f) - 16f;
+        return Math.min(available, Math.max(200f, contentHeight()));
     }
 
     private float contentHeight() {
@@ -67,16 +74,33 @@ public final class HubRightColumn {
         return Math.max(0f, contentHeight() - viewportHeight());
     }
 
+    /** 蒙版左侧留白：容下卡片外侧那圈悬空描边（空隙 7 + 线宽 4 = 11）还有富余。 */
+    private static final float MASK_PAD_LEFT = 72f;
+    /** 蒙版右侧留白：卡片最外侧描边之外再留一点，别正好切在描边上。 */
+    private static final float MASK_PAD_RIGHT = 8f;
+    /** 卡片外侧描边比面板多探出的距离（CardSpec.ringGap + ringThickness = 11）。 */
+    private static final float RING_OUTSET = 11f;
+
     private float viewX() {
-        return HubLayout.slotRowX(HubLayout.RIGHT_Y + HubLayout.SLOT_H * 0.5f) - 12f;
+        // 以首行（贴弧上 x 最小的那一行）为基准，左边多留 72，让卡片左缘的描边不被切
+        return HubLayout.slotRowX(HubLayout.RIGHT_Y + HubLayout.SLOT_H * 0.5f) - MASK_PAD_LEFT;
     }
 
     private float viewY() {
         return HubLayout.RIGHT_Y - 8f;
     }
 
+    /**
+     * 视口宽度。<b>右边界必须按"贴弧后最靠右的那一行"算</b>，不能写死"首行 + 固定宽"。
+     *
+     * <p>右列是贴弧排布的：行越靠近赤道（{@code y = RING_CY}），整行越往右推（最多 71px）。
+     * 原来那 140 的余量只够首行 —— 跨赤道那行的第二列会顶出蒙版：
+     * 卡片右沿被切 2~3px、外侧那圈悬空描边整条消失。
+     */
     private float viewW() {
-        return 2f * HubLayout.SLOT_W + HubLayout.SLOT_GAP_X + 140f;
+        float widestRight = HubLayout.slotRowX(HubLayout.RING_CY)
+            + 2f * HubLayout.SLOT_W + HubLayout.SLOT_GAP_X + RING_OUTSET;
+        return widestRight - viewX() + MASK_PAD_RIGHT;
     }
 
     private float viewH() {
@@ -138,8 +162,7 @@ public final class HubRightColumn {
         if (HubConfig.scrollInertia) {
             scrollVel += dir * 30f;
         } else {
-            scroll += dir * 64f;
-            clampScroll();
+            scroll = rubber(scroll + dir * 64f);
         }
     }
 
@@ -157,8 +180,7 @@ public final class HubRightColumn {
                 if (Math.abs(mouseGuiY - dragAnchorY) > DRAG_THRESHOLD) {
                     dragged = true;
                 }
-                scroll = dragAnchorScroll + (dragAnchorY - mouseGuiY) / Math.max(1.0e-4f, designPerGui);
-                clampScroll();
+                scroll = rubber(dragAnchorScroll + (dragAnchorY - mouseGuiY) / Math.max(1.0e-4f, designPerGui));
             } else {
                 dragArmed = false;
                 if (!dragged && pendingSlot >= 0 && pendingSlot < cards.size()) {
@@ -175,26 +197,49 @@ public final class HubRightColumn {
         }
 
         if (!dragArmed && scrollVel != 0f) {
-            scroll += scrollVel;
+            scroll = rubber(scroll + scrollVel);
             scrollVel *= 0.80f;
-            clampScroll();
             if (Math.abs(scrollVel) < 0.05f) {
                 scrollVel = 0f;
+            }
+        }
+
+        // 越界回弹：拖出边界后自己弹回去
+        if (!dragArmed) {
+            float max = maxScroll();
+            float target = scroll < 0f ? 0f : (scroll > max ? max : scroll);
+            if (target != scroll) {
+                scroll += (target - scroll) * SPRING;
+                if (Math.abs(target - scroll) < 0.3f) {
+                    scroll = target;
+                }
             }
         }
         scrollAtPrevTick = scroll;
         return clicked;
     }
 
-    private void clampScroll() {
+    /**
+     * 橡皮筋限制：界内原样返回；越界部分在 {@link #OVERSCROLL_MAX} 以内是<b>1:1</b>（拉起来很轻），
+     * 超过之后才逐渐变硬并趋近上限，松手后由 {@link #SPRING} 弹回。
+     */
+    private float rubber(float v) {
         float max = maxScroll();
-        if (scroll < 0f) {
-            scroll = 0f;
-            scrollVel = 0f;
-        } else if (scroll > max) {
-            scroll = max;
-            scrollVel = 0f;
+        if (v < 0f) {
+            return -softBound(-v);
         }
+        if (v > max) {
+            return max + softBound(v - max);
+        }
+        return v;
+    }
+
+    private static float softBound(float over) {
+        if (over <= OVERSCROLL_MAX) {
+            return over;
+        }
+        float extra = over - OVERSCROLL_MAX;
+        return OVERSCROLL_MAX + extra / (1f + extra / OVERSCROLL_MAX);
     }
 
     // ==================== 绘制 ====================
@@ -242,22 +287,125 @@ public final class HubRightColumn {
         HubText.clearClip();
         HubDraw.clearMask();
 
-        drawScrollBar();
+        // 调试：把蒙版边界画成红框，方便目测调整
+        if (DEBUG_MASK) {
+            HubDraw.rectOutline(vx, vy, vw, vh, 0xFFFF2222, 2f);
+        }
+
+        // 蒙版上下边界外侧各 RULE_GAP 的装饰横线
+        drawFadingRule(vy - RULE_GAP, 0f, true);
+        drawFadingRule(vy + vh + RULE_GAP, RULE_BOTTOM_SHIFT_X, false);
     }
 
-    private void drawScrollBar() {
-        float max = maxScroll();
-        if (max <= 0f) {
+    /** 装饰横线离蒙版边界的外扩距离。 */
+    private static final float RULE_GAP = 20f;
+    /** 底部横线单独的横向偏移（负数 = 左移），不影响顶部那条。 */
+    private static final float RULE_BOTTOM_SHIFT_X = -50f;
+
+    // ---- 横线中点上的"双人字"图标 ----
+    /** 实心三角的宽、高（底边落在横线中线上）。 */
+    private static final float ARROW_SOLID_W = 20f;
+    private static final float ARROW_SOLID_H = 13f;
+    /** 空心人字（无底边三角）的宽、高、笔画粗。 */
+    private static final float ARROW_OPEN_W = 22f;
+    private static final float ARROW_OPEN_H = 13f;
+    private static final float ARROW_OPEN_STROKE = 4f;
+    /** 实心三角与空心人字之间的间隙。 */
+    private static final float ARROW_GAP = 5f;
+    /** 横线最大总粗细。 */
+    private static final float RULE_THICKNESS = 4f;
+    /** 两端的不透明度（0~1）。 */
+    private static final float RULE_END_ALPHA = 10f / 255f;
+    /** 两端「渐入/渐出」占全长的比例：左 0~30%，右 80%~100%。 */
+    private static final float RULE_IN = 0.30f;
+    private static final float RULE_OUT = 0.80f;
+
+    /**
+     * 一条装饰横线：长度 = 蒙版宽的 90%、与蒙版居中；
+     * 两端是<b>点</b>（粗细 0、不透明度 10/255），到 30%（左）/ 80%（右）恢复正常粗细与不透明度。
+     */
+    private void drawFadingRule(float cy, float shiftX, boolean up) {
+        float vx = viewX();
+        float vw = viewW();
+        float len = vw * 0.9f;
+        float x0 = vx + (vw - len) * 0.5f + shiftX;
+        int baseColor = HubTheme.CARD_FRONT;
+        int baseAlpha = (baseColor >>> 24) & 255;
+        float hw = RULE_THICKNESS * 0.5f;
+        int seg = 64;
+        for (int i = 0; i < seg; i++) {
+            float t0 = i / (float) seg;
+            float t1 = (i + 1) / (float) seg;
+            float a0 = ruleAlpha(t0);
+            float a1 = ruleAlpha(t1);
+            float xa = x0 + len * t0;
+            float xb = x0 + len * t1;
+            int ca = Math.round(baseAlpha * a0) << 24 | (baseColor & 0x00FFFFFF);
+            int cb = Math.round(baseAlpha * a1) << 24 | (baseColor & 0x00FFFFFF);
+            if ((ca >>> 24) == 0 && (cb >>> 24) == 0) {
+                continue;
+            }
+            // 粗细和不透明度用同一条曲线：两端收成点，中段满粗
+            float ha = hw * a0;
+            float hb = hw * a1;
+            HubDraw.quad(xa, cy - ha, xb, cy - hb, xb, cy + hb, xa, cy + ha, (ca >>> 24) >= (cb >>> 24) ? ca : cb);
+        }
+
+        // 中点上的双人字图标
+        int iconColor = baseAlpha << 24 | (baseColor & 0x00FFFFFF);
+        drawChevron(x0 + len * 0.5f, cy, up, iconColor);
+    }
+
+    /**
+     * 横线中点的标记：一个<b>实心三角</b>（底边落在横线中线上，朝外指）+ 一个<b>空心人字</b>
+     * （无底边三角）叠在更外侧。
+     *
+     * @param up true = 朝上（顶部那条线用），false = 朝下
+     */
+    private static void drawChevron(float cx, float cy, boolean up, int argb) {
+        float dir = up ? -1f : 1f;                 // 朝上 = y 变小
+        float sw = ARROW_SOLID_W * 0.5f;
+        float ow = ARROW_OPEN_W * 0.5f;
+        // 实心三角：底边在横线中线上，顶点朝外
+        float baseY = cy;
+        float apexY = cy + dir * ARROW_SOLID_H;
+        if (up) {
+            HubDraw.triangle(cx - sw, baseY, cx + sw, baseY, cx, apexY, argb);
+        } else {
+            HubDraw.triangle(cx - sw, baseY, cx, apexY, cx + sw, baseY, argb);
+        }
+
+        // 空心人字：顶点在实心三角外侧再隔一个间隙
+        float oApexY = apexY + dir * ARROW_GAP;
+        float oBaseY = oApexY - dir * ARROW_OPEN_H;
+        stroke(cx, oApexY, cx - ow, oBaseY, ARROW_OPEN_STROKE, argb);
+        stroke(cx, oApexY, cx + ow, oBaseY, ARROW_OPEN_STROKE, argb);
+    }
+
+    /** 一条粗线段（用四边形画，端点平头）。 */
+    private static void stroke(float x0, float y0, float x1, float y1, float width, int argb) {
+        float dx = x1 - x0;
+        float dy = y1 - y0;
+        float len = (float) Math.hypot(dx, dy);
+        if (len < 1.0e-4f) {
             return;
         }
-        // 用"最靠右的那一行"（圆盘垂直中心处）定位，否则会压在下面的卡片上
-        float trackX = HubLayout.slotRowX(HubLayout.RING_CY) + 2f * HubLayout.SLOT_W + HubLayout.SLOT_GAP_X + 30f;
-        float trackY = HubLayout.RIGHT_Y;
-        float trackH = viewportHeight();
-        HubDraw.rect(trackX, trackY, 2f, trackH, HubTheme.LINE_SOFT);
-        float thumbH = Math.max(24f, trackH * (viewportHeight() / contentHeight()));
-        float thumbY = trackY + (trackH - thumbH) * (scroll / max);
-        HubDraw.rect(trackX, thumbY, 2f, thumbH, HubTheme.ACCENT);
+        float nx = -dy / len * width * 0.5f;
+        float ny = dx / len * width * 0.5f;
+        HubDraw.quad(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, argb);
+    }
+
+    /** 0 = 左端，1 = 右端。返回该处的强度（既当不透明度系数，也当粗细系数）。 */
+    private static float ruleAlpha(float t) {
+        float k;
+        if (t < RULE_IN) {
+            k = t / RULE_IN;
+        } else if (t > RULE_OUT) {
+            k = (1f - t) / (1f - RULE_OUT);
+        } else {
+            k = 1f;
+        }
+        return RULE_END_ALPHA + (1f - RULE_END_ALPHA) * Math.max(0f, Math.min(1f, k));
     }
 
 }

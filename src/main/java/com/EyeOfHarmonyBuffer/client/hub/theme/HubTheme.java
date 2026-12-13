@@ -46,6 +46,8 @@ public final class HubTheme {
 
     /** 左列卡片 → 弧带连接排线的颜色：灰板与正面之间的亮灰。 */
     public static final int CARD_LINK = 0xFFADADA5;
+    /** 白弧 → 新闻卡排线的颜色：参考图实测的金琥珀（比 DANGER 更黄、更暖）。 */
+    public static final int LINK_AMBER = 0xFFD4941D;
 
     /** 卡片贴边细边的颜色。 */
     public static final int CARD_BORDER = 0x99FFFFFF;
@@ -80,6 +82,13 @@ public final class HubTheme {
     public static final float Z_SLOT_FRONT = 5f;
     public static final float Z_BOTTOM_BTN = 6f;
     public static final float Z_PANEL = 10f;
+    /**
+     * 新闻卡所在的层深（比顶栏其余元素低）。
+     *
+     * <p>白弧 → 新闻卡的那束排线从弧带层（{@link #Z_SLOT_FRONT}）爬到这一层收尾，
+     * 末端必须落在卡片的平面上才接得上；数值 6 只是"够低"，与 {@link #Z_BOTTOM_BTN} 同值纯属巧合。
+     */
+    public static final float Z_NEWS = 6f;
     /** 左列卡片的<b>背板（灰板）</b>：比正面低一层，形成厚度。 */
     public static final float Z_LEFT_BACK = 8f;
     /** 左列卡片的<b>正面</b>：和顶栏/底栏同级。 */

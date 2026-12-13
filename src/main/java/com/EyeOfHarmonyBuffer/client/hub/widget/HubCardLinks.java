@@ -7,35 +7,37 @@ import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 /**
  * 左列卡片 → 左侧白色弧带的<b>连接排线</b>。
  *
- * <h3>每束 4 根，各走各的路</h3>
- * 不能"先算一条中线再沿法向偏移" —— 那样四根线的拐点是同一个，弧带前那一折会把内侧的线
- * 挤成一团甚至打结。这里每根线都有自己的完整路径：
- * <ul>
- *   <li>出发：沿<b>灰板右边缘的法向</b>垂直离开（灰板边缘是贴弧的斜线，所以不是水平）；</li>
- *   <li>到达：落到<b>自己的角度</b>上（{@code Δθ = 垂直偏移 / 半径}），沿该点径向垂直插入。</li>
- * </ul>
+ * <h3>一条中心线 + 四根平行偏移</h3>
+ * 先算一条<b>束中线</b>，再沿每点法向等距偏移出 {@link #STRANDS} 根（线宽 {@link #STRAND_WIDTH}、
+ * 间距 {@link #STRAND_GAP}）。折点处用"相邻两段法向的平均"当法向并按 miter 拉伸，
+ * 拉伸上限 {@link #MITER_LIMIT} —— 转角再尖，内侧的线也不会自交。
  *
- * <h3>单根线的五段式</h3>
+ * <h3>中心线的五段</h3>
  * <ol>
  *   <li>板外渐显：从灰板外 {@link #PLATE_CLEARANCE} 起，{@link #FADE_IN} 距离内由全透明转实心
- *       —— 于是排线<b>永远不接触</b>灰板，看起来是垂直悬停在板外；</li>
- *   <li>下降：边走边把深度从灰板层降到弧带层；</li>
- *   <li>径向直插：沿径向走 {@link #GAP} 像素；</li>
- *   <li>穿过弧带外沿；</li>
+ *       —— 于是排线<b>永远不接触</b>灰板，看起来是悬停在板外；</li>
+ *   <li>水平段：走到肘部（{@link #RUN}），四根线<b>共用同一个 x</b>，整束一起拐弯；</li>
+ *   <li>斜段：一边接近弧带一边把深度从灰板层降到弧带层；</li>
+ *   <li>径向直插：在离弧带 {@link #GAP} 处拐向径向，穿过弧带外沿；</li>
  *   <li>带内渐隐：向<b>圆心方向</b>再走 {@link #INSIDE}（到弧带中线为止）。</li>
  * </ol>
  *
- * <p>渲染：整条折线按 miter 生成左右两列偏移点，再逐段铺四边形 —— 这样拐弯处是连续的，
- * 不会出现"每小段各画一个矩形"造成的那种断缝。
+ * <h3>绘制</h3>
+ * <ul>
+ *   <li><b>不透明段</b>：整段一个四边形，两端都用折点的 miter 边 —— 相邻两段共用同一条边，
+ *       接缝既不会缺口也不会重叠；</li>
+ *   <li><b>渐隐段</b>（一定落在直线上）：按 {@link #STEP} 细分，逐段插值透明度；</li>
+ *   <li>生长动画：沿中心线长度方向推进，进度由入场时间换算。</li>
+ * </ul>
  */
 public final class HubCardLinks {
 
     private HubCardLinks() {}
 
     private static final int STRANDS = 4;
-    private static final float STRAND_WIDTH = 6f;
-    /** 相邻两根线中心间距（= 线宽 + 空隙 4px）。 */
-    private static final float STRAND_GAP = STRAND_WIDTH + 4f;
+    private static final float STRAND_WIDTH = 2.5f;
+    /** 相邻两根线中心间距（= 线宽 + 空隙 2px）。 */
+    private static final float STRAND_GAP = STRAND_WIDTH + 2f;
     /** 渐隐段的长度：从全透明到实心（比之前更长，过渡更柔）。 */
     private static final float FADE_IN = 24f;
     /** 从灰板外沿到<b>拐点</b>（开始下降处）的总长度：渐隐段 + 实心段。 */
@@ -60,16 +62,21 @@ public final class HubCardLinks {
             if (progress <= 0f) {
                 continue;
             }
-            drawBundle(i, dx, dy, Math.min(1f, progress));
+            drawCardBundle(i, dx, dy, Math.min(1f, progress));
         }
     }
 
-    private static void drawBundle(int card, float dx, float dy, float progress) {
+    /**
+     * 画第 {@code card} 张卡的整束（自己算落点角度）。
+     *
+     * <p>可与别处复用的通用入口是 {@link #drawBundle(float[][], float, int)}。
+     */
+    private static void drawCardBundle(int card, float dx, float dy, float progress) {
         float yTop = HubLayout.leftCardY(card);
         float yMid = yTop + HubLayout.CARD_H * 0.5f;
         float xR = HubLayout.cardRightX(yMid, HubLayout.CARD_RING_GAP) + dx;
         float yC = yMid + dy;
-        float theta = targetAngle(card, yC);
+        float theta = targetAngle(yC);
 
         // 起点方向：<b>水平</b>离开灰板（灰板右边缘是竖边，它的垂线就是水平线）。
         float ux = 1f;
@@ -89,62 +96,41 @@ public final class HubCardLinks {
         float py = HubLayout.RING_CY + ry * radius;
         float xStart = xStartBase;
 
-        // 中心线的关键点：起点 → (拐点) → 离弧带 GAP 处 → 弧带外沿 → 带内
-        float cornerX = Float.NaN;
-        if (Math.abs(ry) > 0.02f) {
-            float t = (yC - HubLayout.RING_CY) / ry;
-            if (t > 0f && t <= radius - GAP) {
-                cornerX = HubLayout.RING_CX + rx * t;
-            }
-        }
-        if (!Float.isNaN(cornerX)) {
-            cornerX = Math.max(cornerX, xStart + FADE_IN);
-        }
-
+        // 中心线的关键点：起点 → 肘部 → 离弧带 GAP 处 → 弧带外沿 → 带内
+        //
+        // 这里<b>不做</b> L 形（水平 + 径向）：落点在卡片上方/下方时，水平线与径向线的交点
+        // 会落在圆盘内部（弧带另一侧），路径就变成"冲过弧带再折回来"。一律走斜线，
+        // 折角保持尖角（靠 miter 上限收住），不做倒圆。
         float cxs = px + rx * GAP;
         float cys = py + ry * GAP;
-        float[][] center = buildCenterline(xStart, yC, cornerX, cxs, cys, px, py, rx, ry, zPlate, zBand);
+        float[][] center = buildCenterline(xStart, yC, cxs, cys, px, py, rx, ry, zPlate, zBand);
 
         // ===== 四根线 = 中心线的平行偏移 =====
         for (int s = 0; s < STRANDS; s++) {
             float off = (s - (STRANDS - 1) * 0.5f) * STRAND_GAP;
-            drawStrand(offsetCurve(center, off), progress);
+            drawStrand(offsetCurve(center, off), progress, HubTheme.CARD_LINK);
         }
     }
 
     /**
-     * 中心线：起点 → 拐点（可选）→ 离弧带 GAP 处 → 弧带外沿 → 带内渐隐点。
+     * 中心线：起点 → 肘部 → 离弧带 {@link #GAP} 处 → 弧带外沿 → 带内渐隐点。
      *
-     * <p>拐点被替换成一小段二次贝塞尔（半径约 {@link #FILLET}），这样后面做平行偏移时
-     * 内侧的线不会在尖角处挤在一起。
+     * <p>这里<b>保持尖角</b>：转角那一下"折"是设计的一部分，靠 {@link #MITER_LIMIT} 限制偏移，
+     * 不做倒圆。
      */
-    private static float[][] buildCenterline(float xStart, float yC, float cornerX, float cxs, float cys, float px,
-        float py, float rx, float ry, float zPlate, float zBand) {
+    private static float[][] buildCenterline(float xStart, float yC, float cxs, float cys, float px, float py, float rx,
+        float ry, float zPlate, float zBand) {
         java.util.List<float[]> pts = new java.util.ArrayList<>();
         pts.add(new float[] { xStart, yC, zPlate, 0f });
         pts.add(new float[] { xStart + FADE_IN * 0.5f, yC, zPlate, 0f });
         pts.add(new float[] { xStart + FADE_IN, yC, zPlate, 1f });
-
-        if (!Float.isNaN(cornerX)) {
-            // 水平段 → 拐点 → 径向段，中间垫一段贝塞尔
-            float tIn = Math.min(FILLET, Math.max(1f, (cornerX - xStart - FADE_IN) * 0.5f));
-            float tOut = Math.min(FILLET, Math.max(GAP * 0.5f, (float) Math.hypot(cxs - cornerX, cys - yC) * 0.5f));
-            float ax = cornerX - tIn;
-            float bx = cornerX + rx * tOut;
-            float by = yC + ry * tOut;
-            int seg = 8;
-            for (int i = 1; i <= seg; i++) {
-                float u = i / (float) seg;
-                float m = 1f - u;
-                float x = m * m * ax + 2f * m * u * cornerX + u * u * bx;
-                float y = m * m * yC + 2f * m * u * yC + u * u * by;
-                float z = zPlate + (zBand - zPlate) * u;
-                pts.add(new float[] { x, y, z, 1f });
-            }
-        }
+        // 肘部：四根线共用同一个 x（水平段长度 RUN），之后才拐向各自的落点。
+        // 这样整束线看起来是"一起拐弯"，而不是每根各斜一个角度。
+        pts.add(new float[] { xStart + RUN, yC, zPlate, 1f });
         pts.add(new float[] { cxs, cys, zBand, 1f });
         pts.add(new float[] { px, py, zBand, 1f });
         pts.add(new float[] { px - rx * INSIDE, py - ry * INSIDE, zBand, 0f });
+        // 保持尖角（转角的"折"是设计的一部分），偏移曲线靠 miter 限制避免自交
         return pts.toArray(new float[0][]);
     }
 
@@ -181,24 +167,29 @@ public final class HubCardLinks {
         return out;
     }
 
-    /** 拐点处贝塞尔的切点长度。 */
-    private static final float FILLET = 26f;
-
-    /** 第 i 张卡对应左侧弧带的哪个位置（0° 基准的绝对角度）。 */
-    private static float targetAngle(int card, float cardCenterY) {
-        float[] lower = HubMapArcs.leftSegment(0);
-        float[] middle = HubMapArcs.leftSegment(1);
-        float[] upper = HubMapArcs.leftSegment(2);
-        switch (card) {
-            case 0:
-                return (upper[0] + upper[1]) * 0.5f;
-            case 2:
-                return clamp(angleForY(cardCenterY) + 10f, middle[0], middle[1]);
-            case 3:
-                return (lower[0] + lower[1]) * 0.5f;
-            default:
-                return clamp(angleForY(cardCenterY), middle[0], middle[1]);
+    /**
+     * 第 i 张卡的落点角度：<b>一律取"弧带上与卡片中心同高的那个点"</b>。
+     *
+     * <p>之前是"连各自弧段的中点"，而弧段中点的 y 与卡片高度无关 —— 于是有的排带往上、
+     * 有的往下，四条束的方向各不相同，看起来就散。改成同高落点之后四条束都是<b>水平</b>的，
+     * 只有末端那一小段径向折角，正是原版那种"小幅弯折"的整齐观感。
+     *
+     * <p>落点若正好落在弧段的空隙里，就吸附到最近的弧段内。
+     */
+    private static float targetAngle(float cardCenterY) {
+        float a = angleForY(cardCenterY);
+        float best = a;
+        float bestGap = Float.MAX_VALUE;
+        for (int i = 0; i < 3; i++) {
+            float[] seg = HubMapArcs.leftSegment(i);
+            float snapped = clamp(a, seg[0], seg[1]);
+            float gap = Math.abs(snapped - a);
+            if (gap < bestGap) {
+                bestGap = gap;
+                best = snapped;
+            }
         }
+        return best;
     }
 
     private static float angleForY(float y) {
@@ -213,11 +204,22 @@ public final class HubCardLinks {
     }
 
     /**
-     * 画一根：整条折线先生成左右两列 miter 偏移点，再逐段铺四边形。
+     * 对外复用：给一条中心线，画成一束平行排线（和左列同样的粗细/间距/miter 规则）。
      *
-     * <p>用"每小段各画一个矩形"会在拐弯处留缝；左右两列共用折点就不会。
+     * @param center 中心线点，每点 {x, y, z, alpha}
+     * @param color  线条颜色（alpha 会再乘上各点的 alpha）
      */
-    private static void drawStrand(float[][] pts, float progress) {
+    public static void drawBundle(float[][] center, float progress, int color) {
+        if (progress <= 0f) {
+            return;
+        }
+        for (int s = 0; s < STRANDS; s++) {
+            float off = (s - (STRANDS - 1) * 0.5f) * STRAND_GAP;
+            drawStrand(offsetCurve(center, off), Math.min(1f, progress), color);
+        }
+    }
+
+    private static void drawStrand(float[][] pts, float progress, int color) {
         int n = pts.length;
         float total = 0f;
         for (int i = 0; i < n - 1; i++) {
@@ -259,32 +261,51 @@ public final class HubCardLinks {
                 continue;
             }
             float visible = Math.min(1f, (limit - walked) / len);
-            int steps = Math.max(1, Math.round(len / STEP));
-            for (int k = 0; k < steps; k++) {
-                float t0 = k / (float) steps;
-                if (t0 >= visible) {
-                    break;
+            boolean fading = Math.abs(a[3] - b[3]) > 0.001f;
+
+            if (!fading) {
+                // 不透明段：<b>整段一个四边形</b>，两端都用折点的 miter 边 ——
+                // 相邻两段共用同一条边，接缝不会有缺口或重叠（这就是之前"折叠"的来源）。
+                float az = a[2];
+                float bz = b[2];
+                float ex = a[0] + (b[0] - a[0]) * visible;
+                float ey = a[1] + (b[1] - a[1]) * visible;
+                float ez = a[2] + (b[2] - a[2]) * visible;
+                float n0x = nx[seg];
+                float n0y = ny[seg];
+                float n1x = visible >= 1f ? nx[seg + 1] : nx[seg];
+                float n1y = visible >= 1f ? ny[seg + 1] : ny[seg];
+                int c1 = withAlpha(color, a[3]);
+                if ((c1 >>> 24) != 0) {
+                    HubDraw.quadZ(a[0] + n0x * hw, a[1] + n0y * hw, az, ex + n1x * hw, ey + n1y * hw, ez,
+                        ex - n1x * hw, ey - n1y * hw, ez, a[0] - n0x * hw, a[1] - n0y * hw, az, c1);
                 }
-                float t1 = Math.min((k + 1) / (float) steps, visible);
-                // 两端都用折点处的 miter 偏移点，段与段之间自然接上
-                float ax0 = a[0] + (b[0] - a[0]) * t0;
-                float ay0 = a[1] + (b[1] - a[1]) * t0;
-                float ax1 = a[0] + (b[0] - a[0]) * t1;
-                float ay1 = a[1] + (b[1] - a[1]) * t1;
-                float nx0 = nx[seg] + (nx[seg + 1] - nx[seg]) * t0;
-                float ny0 = ny[seg] + (ny[seg + 1] - ny[seg]) * t0;
-                float nx1 = nx[seg] + (nx[seg + 1] - nx[seg]) * t1;
-                float ny1 = ny[seg] + (ny[seg + 1] - ny[seg]) * t1;
-                float az = a[2] + (b[2] - a[2]) * t0;
-                float bz = a[2] + (b[2] - a[2]) * t1;
-                float aa = a[3] + (b[3] - a[3]) * t0;
-                float ba = a[3] + (b[3] - a[3]) * t1;
-                int color = withAlpha(HubTheme.CARD_LINK, (aa + ba) * 0.5f);
-                if ((color >>> 24) == 0) {
-                    continue;
+            } else {
+                // 渐隐段（一定在直线上的那几段）：细分出平滑的透明度梯度
+                int steps = Math.max(1, Math.round(len / STEP));
+                for (int k = 0; k < steps; k++) {
+                    float t0 = k / (float) steps;
+                    if (t0 >= visible) {
+                        break;
+                    }
+                    float t1 = Math.min((k + 1) / (float) steps, visible);
+                    float ax0 = a[0] + (b[0] - a[0]) * t0;
+                    float ay0 = a[1] + (b[1] - a[1]) * t0;
+                    float ax1 = a[0] + (b[0] - a[0]) * t1;
+                    float ay1 = a[1] + (b[1] - a[1]) * t1;
+                    float az = a[2] + (b[2] - a[2]) * t0;
+                    float bz = a[2] + (b[2] - a[2]) * t1;
+                    float aa = a[3] + (b[3] - a[3]) * t0;
+                    float ba = a[3] + (b[3] - a[3]) * t1;
+                    int c2 = withAlpha(color, (aa + ba) * 0.5f);
+                    if ((c2 >>> 24) == 0) {
+                        continue;
+                    }
+                    float mx = nx[seg];
+                    float my = ny[seg];
+                    HubDraw.quadZ(ax0 + mx * hw, ay0 + my * hw, az, ax1 + mx * hw, ay1 + my * hw, bz,
+                        ax1 - mx * hw, ay1 - my * hw, bz, ax0 - mx * hw, ay0 - my * hw, az, c2);
                 }
-                HubDraw.quadZ(ax0 + nx0 * hw, ay0 + ny0 * hw, az, ax1 + nx1 * hw, ay1 + ny1 * hw, bz,
-                    ax1 - nx1 * hw, ay1 - ny1 * hw, bz, ax0 - nx0 * hw, ay0 - ny0 * hw, az, color);
             }
             walked += len;
         }

@@ -61,7 +61,7 @@ public final class HubCard {
         float cx = x + w * 0.5f;
         HubIcons.draw(entry.iconId, cx, y + h * spec.iconYRatio, w * spec.iconRatio, HubTheme.CARD_INK);
         if (withText) {
-            HubText.textCentered(entry.label(), cx, y + h * spec.labelYRatio, HubTheme.FONT_BODY, HubTheme.CARD_INK);
+            HubText.textCentered(entry.label(), cx, y + h * spec.labelYRatio, spec.labelSize, HubTheme.CARD_INK);
         }
     }
 
@@ -82,7 +82,7 @@ public final class HubCard {
         float cx = (xLTop + xLBot + xRTop + xRBot) * 0.25f;
         float h = yBot - yTop;
         HubIcons.draw(entry.iconId, cx, yTop + h * spec.iconYRatio, spec.huggedIconSize, HubTheme.CARD_INK);
-        HubText.textCentered(entry.label(), cx, yTop + h * spec.labelYRatio, HubTheme.FONT_TITLE, HubTheme.CARD_INK);
+        HubText.textCentered(entry.label(), cx, yTop + h * spec.labelYRatio, spec.labelSize, HubTheme.CARD_INK);
     }
 
     // ==================== 统一的构造 ====================

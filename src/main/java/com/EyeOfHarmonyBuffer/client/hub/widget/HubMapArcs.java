@@ -22,7 +22,7 @@ import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
  * <h3>几何</h3>
  * <ul>
  *   <li>弧带外径 = {@code RING_R + 10}，内径 = 弧带外径 − 10 —— 即<b>贴着地图外缘再外扩一圈</b>；</li>
- *   <li>两段弧的圆心角都是 70°，左弧 145°→215°（左下经西到左上），右弧 325°→35°（右上经东到右下）。</li>
+ *   <li>两段弧的圆心角都是 90°，左弧 125°→215°（左下经西到左上），右弧 305°→35°（右上经东到右下）。</li>
  * </ul>
  *
  * <h3>分段</h3>
@@ -44,11 +44,19 @@ public final class HubMapArcs {
     private static final float OUTER_RADIUS = HubLayout.RING_R + THICKNESS;
 
     /** 单侧弧的圆心角。 */
-    private static final float SPAN = 70f;
-    /** 左弧起始角（左下 145°）。 */
-    private static final float LEFT_START = 145f;
-    /** 右弧起始角（右上 325°，跨过 0° 到 35°）。 */
-    private static final float RIGHT_START = 325f;
+    private static final float SPAN = 90f;
+    /**
+     * 左弧起始角：125° → 215°。
+     *
+     * <p>实际中心是 170°：比"严格以 180° 居中"（起点 135°）偏 10°。改这里之前先对图。
+     */
+    private static final float LEFT_START = 125f;
+    /**
+     * 右弧起始角：305° → 395°（= 35°）。
+     *
+     * <p>实际中心是 350°：比"严格以 0° 居中"（起点 315°）偏 10°。
+     */
+    private static final float RIGHT_START = 305f;
 
     /** 左弧段数。 */
     private static final int LEFT_SEGMENTS = 3;

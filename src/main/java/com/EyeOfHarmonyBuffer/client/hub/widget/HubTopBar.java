@@ -66,7 +66,7 @@ public final class HubTopBar {
         this.spec = spec;
     }
 
-    public void draw(float mx, float my) {
+    public void draw(float mx, float my, float introT) {
         HubDraw.setZ(HubTheme.Z_PANEL);
         HubDraw.rect(0f, 0f, HubLayout.DESIGN_W, 2f, HubTheme.LINE_SOFT);
 
@@ -79,6 +79,8 @@ public final class HubTopBar {
         currencyPill(spec.curX0 + sx, spec.curY, HubTheme.ACCENT, "----", mx, my);
         currencyPill(spec.curX1 + sx, spec.curY, HubTheme.DANGER, "----", mx, my);
         staminaPill(spec.staX + sx, spec.staY, spec.staW, spec.staRatio);
+        // 白弧 → 新闻卡的排线：画在卡片之前，卡片会把它伸进去的线头压掉
+        HubNewsLink.draw(introT);
         drawNewsCard(HubLayout.DESIGN_W - spec.newsRight);
         drawCloseButton(mx, my);
     }
@@ -122,6 +124,8 @@ public final class HubTopBar {
     }
 
     private void drawNewsCard(float x) {
+        // 降到 Z_NEWS：顶栏其余元素仍在 Z_PANEL，白弧排线的末端要落在卡片这个平面上才接得上
+        HubDraw.setZ(HubTheme.Z_NEWS);
         float y = spec.newsY;
         HubDraw.roundRect(x, y, spec.newsW, spec.newsH, HubTheme.PANEL_RADIUS, HubTheme.PANEL_DARK);
         HubDraw.roundRectRing(x, y, spec.newsW, spec.newsH, HubTheme.PANEL_RADIUS, HubTheme.PANEL_RING_W,
@@ -139,6 +143,7 @@ public final class HubTopBar {
         HubDraw.rect(x + NEWS_ART_X, y + NEWS_ART_Y, NEWS_ART_W, NEWS_ART_H, HubTheme.WHITE_13);
         HubDraw.rectOutline(x + NEWS_ART_X, y + NEWS_ART_Y, NEWS_ART_W, NEWS_ART_H, HubTheme.LINE_SOFT, 1f);
         HubIcons.draw("hex", x + NEWS_ART_ICON_X, y + NEWS_ART_ICON_Y, NEWS_ART_ICON_SIZE, HubTheme.LINE_SOFT);
+        HubDraw.setZ(HubTheme.Z_PANEL);
     }
 
     private void drawCloseButton(float mx, float my) {

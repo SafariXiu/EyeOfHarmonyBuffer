@@ -52,6 +52,10 @@ public final class HubEntry {
 
     /** 已本地化的显示名；语言文件缺失时回退到 id，避免界面出现裸键名。 */
     public String label() {
+        // 占位按钮：没有标签就别把 id 显示出来
+        if (labelKey == null || labelKey.isEmpty()) {
+            return "";
+        }
         String s = StatCollector.translateToLocal(labelKey);
         return s == null || s.isEmpty() || s.equals(labelKey) ? id : s;
     }

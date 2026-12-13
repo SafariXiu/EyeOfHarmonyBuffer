@@ -59,7 +59,10 @@ public final class TopBarSpec {
     }
 
     public static TopBarSpec defaults() {
+        // 新闻卡：x 距右边缘、y、宽、高。
+        // 位置按"左移 2/3 宽、下移 1/2 高"调过：500 + 380*2/3 ≈ 753，16 + 108/2 = 70
         return new TopBarSpec(300f, 88f, 46f, 30f, 28f, 25f, 26f, 790f, 1002f, 26f, 196f, 40f, 752f, 84f, 250f, 0.52f,
-            500f, 16f, 380f, 108f);
+            com.EyeOfHarmonyBuffer.client.hub.HubLayout.NEWS_RIGHT, com.EyeOfHarmonyBuffer.client.hub.HubLayout.NEWS_TOP,
+            com.EyeOfHarmonyBuffer.client.hub.HubLayout.NEWS_W, com.EyeOfHarmonyBuffer.client.hub.HubLayout.NEWS_H);
     }
 }

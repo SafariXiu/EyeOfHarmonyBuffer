@@ -138,8 +138,9 @@ public class HubScreen extends GuiScreen {
         for (HubEntry e : HubEntries.left()) {
             leftCards.add(new HubCard(e, cardSpec));
         }
+        CardSpec rightSpec = CardSpec.rightColumn();
         for (HubEntry e : HubEntries.right()) {
-            rightCards.add(new HubCard(e, cardSpec));
+            rightCards.add(new HubCard(e, rightSpec));
         }
         rightColumn = new HubRightColumn(rightCards);
         leftColumn = new HubLeftColumn(leftCards);
@@ -170,7 +171,7 @@ public class HubScreen extends GuiScreen {
         layers.add(layerAt("buttons", HubTheme.Z_BOTTOM_BTN, HubLayout.BOTTOM_BAR_Y - 140f,
             HubParts.of((ctx, mx, my) -> buttons.draw(mx, my))));
 
-        layers.add(layerAt("top", HubTheme.Z_PANEL, 0f, HubParts.of((ctx, mx, my) -> topBar.draw(mx, my),
+        layers.add(layerAt("top", HubTheme.Z_PANEL, 0f, HubParts.of((ctx, mx, my) -> topBar.draw(mx, my, ctx.introT),
             (ctx, mx, my) -> {
                 if (!topBar.hitClose(mx, my)) {
                     return false;
@@ -220,7 +221,7 @@ public class HubScreen extends GuiScreen {
     public void initGui() {
         layout();
         // 整块界面右移半个右列格宽（视觉配平用；投影里统一处理，所有元素自动跟随）
-        HubGlBatch.UI_SHIFT_X = HubLayout.SLOT_W * 0.5f;
+        HubGlBatch.UI_SHIFT_X = 84f;      // 固定半个"原"右列格宽，不随格子尺寸变化
         HubState.markOpen();
         // 预热固定文案的字形：首帧不掉帧，也给玩家名/群系名留出图集空间
         com.EyeOfHarmonyBuffer.client.hub.text.HubFont.prewarm();

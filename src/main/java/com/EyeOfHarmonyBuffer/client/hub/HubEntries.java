@@ -70,6 +70,11 @@ public final class HubEntries {
         RIGHT.add(new HubEntry("config", "EOHB_Hub_Config", "wrench", Action.NONE, "", null));
         RIGHT.add(new HubEntry("warp", "EOHB_Hub_Warp", "portal", Action.NONE, "", null));
         RIGHT.add(new HubEntry("credits", "EOHB_Hub_Credits", "star", Action.NONE, "", null));
+
+        // ---- 8 个空位：占位，P5 接到真实系统前先留出格子 ----
+        for (int i = 1; i <= 8; i++) {
+            RIGHT.add(new HubEntry("empty" + i, "", "", Action.NONE, "", null));
+        }
     }
 
     private static net.minecraft.stats.StatFileWriter statWriter() {
