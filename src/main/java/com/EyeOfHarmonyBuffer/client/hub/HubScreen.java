@@ -219,7 +219,11 @@ public class HubScreen extends GuiScreen {
     @Override
     public void initGui() {
         layout();
+        // 整块界面右移半个右列格宽（视觉配平用；投影里统一处理，所有元素自动跟随）
+        HubGlBatch.UI_SHIFT_X = HubLayout.SLOT_W * 0.5f;
         HubState.markOpen();
+        // 预热固定文案的字形：首帧不掉帧，也给玩家名/群系名留出图集空间
+        com.EyeOfHarmonyBuffer.client.hub.text.HubFont.prewarm();
         refreshStatus();
         // 首帧就把地图烘出来，避免打开瞬间是一个空圆
         mapView.update(this.mc);

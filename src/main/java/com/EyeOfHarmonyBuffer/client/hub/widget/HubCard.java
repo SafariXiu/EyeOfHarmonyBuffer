@@ -67,11 +67,19 @@ public final class HubCard {
 
     // ==================== 左侧：贴弧四边形 ====================
 
-    public void drawHugged(float xL, float yTop, float yBot, float xRTop, float xRBot) {
-        HubShape face = new QuadShape(xL, yTop, yBot, xRTop, xRBot);
+    /**
+     * 贴合圆弧的四边形卡片：<b>左右两条边都随 y 变化</b>，所以看起来像平行四边形。
+     *
+     * @param xLTop 左上角 x（贴内圈弧）
+     * @param xLBot 左下角 x
+     * @param xRTop 右上角 x（贴圆盘弧）
+     * @param xRBot 右下角 x
+     */
+    public void drawHugged(float xLTop, float xLBot, float yTop, float yBot, float xRTop, float xRBot) {
+        HubShape face = new QuadShape(xLTop, xLBot, yTop, yBot, xRTop, xRBot);
         paint(face, 1f, HubTheme.Z_PANEL, HubTheme.Z_LEFT_FRONT);
 
-        float cx = (xL + (xRTop + xRBot) * 0.5f) * 0.5f;
+        float cx = (xLTop + xLBot + xRTop + xRBot) * 0.25f;
         float h = yBot - yTop;
         HubIcons.draw(entry.iconId, cx, yTop + h * spec.iconYRatio, spec.huggedIconSize, HubTheme.CARD_INK);
         HubText.textCentered(entry.label(), cx, yTop + h * spec.labelYRatio, HubTheme.FONT_TITLE, HubTheme.CARD_INK);

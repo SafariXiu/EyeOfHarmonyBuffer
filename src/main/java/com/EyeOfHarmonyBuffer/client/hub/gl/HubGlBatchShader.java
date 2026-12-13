@@ -59,8 +59,10 @@ public final class HubGlBatchShader {
         "uniform float uFocal;",
         "uniform float uDepthGain;",
         "uniform float uViewScale;",
+        "uniform float uShiftX;",
         "vec2 hubProject(vec2 designXY, float z, out float kOut) {",
-        "    vec3 p = vec3(designXY - uPivot, z * uDepthGain);",
+        // 全局横向偏移：整块界面在透视之前平移，透视中心仍在屏幕中央
+        "    vec3 p = vec3(designXY + vec2(uShiftX, 0.0) - uPivot, z * uDepthGain);",
         // 1) 偏航：绕 Y 轴，左右跟随鼠标
         "    float cyaw = cos(uYaw), syaw = sin(uYaw);",
         "    p = vec3(p.x * cyaw + p.z * syaw, p.y, -p.x * syaw + p.z * cyaw);",

@@ -20,6 +20,18 @@ public final class QuadShape implements HubShape {
         this(new float[] { xL, xRTop, xRBot, xL }, new float[] { yTop, yTop, yBot, yBot });
     }
 
+    /**
+     * 左右两条边都带斜度的四边形（左卡现在两边都贴圆弧）。
+     *
+     * @param xLTop 左上角 x
+     * @param xLBot 左下角 x
+     * @param xRTop 右上角 x
+     * @param xRBot 右下角 x
+     */
+    public QuadShape(float xLTop, float xLBot, float yTop, float yBot, float xRTop, float xRBot) {
+        this(new float[] { xLTop, xRTop, xRBot, xLBot }, new float[] { yTop, yTop, yBot, yBot });
+    }
+
     private QuadShape(float[] xs, float[] ys) {
         this.xs = xs;
         this.ys = ys;

@@ -64,7 +64,14 @@ public final class HubLayout {
     public static float LEFT_X = 50f;
     public static final float LEFT_Y = 150f;
     public static final float CARD_H = 138f;
-    public static final float CARD_GAP = 22f;
+    /**
+     * 相邻卡的<b>布局</b>间距。
+     *
+     * <p>不等于视觉间距：上一层卡片的侧面往下探 {@code sideDy + sideExpand = 12}，
+     * 下一层卡片的描边又往上探 {@code ringGap + ringThickness = 11}，
+     * 所以视觉间距 = {@code CARD_GAP - 23}。取 43 正好让肉眼看到 20px。
+     */
+    public static final float CARD_GAP = 43f;
     /** 左卡右边缘与圆盘外缘之间的留白。 */
     public static final float CARD_RING_GAP = 46f;
 
@@ -131,6 +138,32 @@ public final class HubLayout {
             return RING_CX - radius - gap;
         }
         return RING_CX - (float) Math.sqrt(radius * radius - dy * dy) - gap;
+    }
+
+    // ==================== 左列整体偏移 ====================
+
+    /** 左列整体下移量：半个卡高。 */
+    public static final float LEFT_COLUMN_DY = CARD_H * 0.5f;
+
+    /**
+     * 左列整体左移量：<b>半个"选项"卡的宽度</b>（左列第 3 张，索引 2）。
+     *
+     * <p>宽度随高度变化（右边缘贴圆盘弧），所以取那张卡**垂直中点**处的宽度作基准。
+     * 注意它依赖 {@link #RING_CX}，自适应宽高比之后会变，所以每次现算，不缓存。
+     */
+    /**
+     * 左列卡片的<b>统一宽度</b>：取圆盘赤道处（y = {@code RING_CY}）的名义宽度。
+     *
+     * <p>右边缘贴弧、左边缘 = 右边缘 − 这个宽度，所以四张卡是<b>完全一致的等宽平行四边形</b>。
+     * 若改成"每张取自己中点处的宽度"，上下两张会明显更宽、往外凸，视觉上不成阵列。
+     */
+    public static float leftCardWidth() {
+        return cardRightX(RING_CY, CARD_RING_GAP) - LEFT_X;
+    }
+
+    /** 左列整体左移量：四分之一统一卡宽。 */
+    public static float leftColumnDx() {
+        return -leftCardWidth() * 0.25f;
     }
 
     /**

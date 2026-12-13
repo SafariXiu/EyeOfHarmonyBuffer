@@ -321,9 +321,13 @@ public final class HubMapArcs {
         float half = TRI_SIDE * 0.5f;
         for (int i = 0; i < TRI_COUNT; i++) {
             double rad = Math.toRadians(TRI_START + i * TRI_STEP + offset);
-            float ax = cx + (float) Math.cos(rad) * TRI_RADIUS;
-            float ay = cy + (float) Math.sin(rad) * TRI_RADIUS;
-            drawStandingTriangle(ax, ay, half);
+            float cos = (float) Math.cos(rad);
+            float sin = (float) Math.sin(rad);
+            float ax = cx + cos * TRI_RADIUS;
+            float ay = cy + sin * TRI_RADIUS;
+            // 底边沿圆周切线 → 三角形的正面（法线）指着圆心；
+            // 随着摆动角变化，切向也跟着转，所以它会一直"扭头"对着中心
+            drawStandingTriangle(ax, ay, -sin, cos, half);
         }
     }
 
@@ -337,11 +341,11 @@ public final class HubMapArcs {
      * 绝不能把像素直接当 z 用 —— z 会再乘 {@code depthGain × sin(tilt)} = 9，
      * 5px 的厚度会被放大成 45px（之前那个"糊成一坨"就是这个原因）。
      */
-    private static void drawStandingTriangle(float ax, float ay, float half) {
-        // (u, v) = (x, z 的屏幕像素当量)：这样两轴同尺度，几何才是屏幕上看到的样子
-        float[] l = {ax - half, TRI_RAISE_Z * PX_PER_Z};
-        float[] r = {ax + half, TRI_RAISE_Z * PX_PER_Z};
-        float[] t = {ax, 0f};
+    private static void drawStandingTriangle(float ax, float ay, float bx, float by, float half) {
+        // (u, v) = (沿底边方向的偏移, z 的屏幕像素当量)：两轴同尺度，几何才是屏幕上看到的样子
+        float[] l = {-half, TRI_RAISE_Z * PX_PER_Z};
+        float[] r = {half, TRI_RAISE_Z * PX_PER_Z};
+        float[] t = {0f, 0f};
         float cu = (l[0] + r[0] + t[0]) / 3f;
         float cv = (l[1] + r[1] + t[1]) / 3f;
         // 等边三角形：顶点到重心 = 2 × 内切圆半径；向内侵蚀 d 时，
@@ -352,9 +356,9 @@ public final class HubMapArcs {
         float[] li = inset(l, cu, cv, inside);
         float[] ri = inset(r, cu, cv, inside);
         float[] ti = inset(t, cu, cv, inside);
-        triQuad(l, r, ri, li, ay);
-        triQuad(r, t, ti, ri, ay);
-        triQuad(t, l, li, ti, ay);
+        triQuad(l, r, ri, li, ax, ay, bx, by);
+        triQuad(r, t, ti, ri, ax, ay, bx, by);
+        triQuad(t, l, li, ti, ax, ay, bx, by);
     }
 
     /** 把点 p 沿 (cu,cv) 方向移动 dist（屏幕像素当量）。 */
@@ -370,9 +374,13 @@ public final class HubMapArcs {
     }
 
     /** 外点 a→b 与对应内点 b'→a' 围成的四边形：(u,v) 换算回 (x, z) 后提交。 */
-    private static void triQuad(float[] a, float[] b, float[] bIn, float[] aIn, float y) {
-        HubDraw.quadZ(a[0], y, a[1] / PX_PER_Z, b[0], y, b[1] / PX_PER_Z, bIn[0], y, bIn[1] / PX_PER_Z, aIn[0], y,
-            aIn[1] / PX_PER_Z, TRI_COLOR);
+    private static void triQuad(float[] a, float[] b, float[] bIn, float[] aIn, float ox, float oy, float bx, float by) {
+        HubDraw.quadZ(
+            ox + bx * a[0], oy + by * a[0], a[1] / PX_PER_Z,
+            ox + bx * b[0], oy + by * b[0], b[1] / PX_PER_Z,
+            ox + bx * bIn[0], oy + by * bIn[0], bIn[1] / PX_PER_Z,
+            ox + bx * aIn[0], oy + by * aIn[0], aIn[1] / PX_PER_Z,
+            TRI_COLOR);
     }
 
     /** 左弧：3 段等长 + 等分空隙。 */

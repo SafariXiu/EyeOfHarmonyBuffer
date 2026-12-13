@@ -50,6 +50,7 @@ public final class HubGlBatch {
     private static int uTilt = -1;
     private static int uYaw = -1;
     private static int uViewScale = -1;
+    private static int uShiftX = -1;
     private static int uCamDist = -1;
     private static int uFocal = -1;
     private static int uDepthGain = -1;
@@ -88,6 +89,11 @@ public final class HubGlBatch {
         CAM_DIST = Math.max(200f, com.EyeOfHarmonyBuffer.Config.HubConfig.uiCamDist);
         DEPTH_GAIN = com.EyeOfHarmonyBuffer.Config.HubConfig.uiDepthGain;
         GL20.glUseProgram(program);
+        LAST_OFF_X = offX;
+        LAST_OFF_Y = offY;
+        LAST_SCALE = scale;
+        LAST_FRAME_W = frameW;
+        LAST_FRAME_H = frameH;
         GL20.glUniform2f(uOffset, offX, offY);
         GL20.glUniform1f(uScale, scale);
         GL20.glUniform2f(uFrame, frameW, frameH);
@@ -96,6 +102,7 @@ public final class HubGlBatch {
         GL20.glUniform1f(uTilt, TILT + VIEW_PITCH + INTRO_PITCH);
         GL20.glUniform1f(uYaw, VIEW_YAW);
         GL20.glUniform1f(uViewScale, VIEW_SCALE);
+        GL20.glUniform1f(uShiftX, UI_SHIFT_X);
         GL20.glUniform1f(uCamDist, CAM_DIST);
         GL20.glUniform1f(uFocal, FOCAL);
         GL20.glUniform1f(uDepthGain, DEPTH_GAIN);
@@ -205,7 +212,7 @@ public final class HubGlBatch {
             float qz = py * sy2 + az * cy;
             k = FOCAL / Math.max(50f, CAM_DIST - qz);
         }
-        out[0] = px + 960f;
+        out[0] = px + 960f - UI_SHIFT_X;   // 去掉全局横向偏移，回到布局坐标
         out[1] = py + 540f;
     }
 
@@ -253,6 +260,17 @@ public final class HubGlBatch {
      * <p>同样是管线最后一环：所有图元和文字一起缩放，新增元素不用处理。
      */
     public static float VIEW_SCALE = 1f;
+
+    /**
+     * 整块界面在<b>设计空间</b>的横向偏移（正 = 往右）。
+     *
+     * <p>在透视之前平移，所以透视中心仍在屏幕中央（不是"移动相机"）。
+     * 和视角跟随/缩放一样属于管线最后一环，所有元素与命中检测自动跟随。
+     */
+    public static float UI_SHIFT_X = 0f;
+
+    /** 当帧的 设计空间→GUI 变换（{@code begin()} 里记下，文字渲染器要用同一份）。 */
+    public static float LAST_OFF_X, LAST_OFF_Y, LAST_SCALE, LAST_FRAME_W, LAST_FRAME_H;
 
     public static void end() {
         if (!started) {
@@ -410,7 +428,7 @@ public final class HubGlBatch {
      * @param out 输出 {屏幕x, 屏幕y, 透视缩放系数}
      */
     public static void project(float x, float y, float z, float[] out) {
-        float px = x - 960f;
+        float px = x + UI_SHIFT_X - 960f;
         float py = y - 540f;
         float pz = z * DEPTH_GAIN;
         // 1) 偏航（必须和 hubProject 同序）
@@ -557,6 +575,7 @@ public final class HubGlBatch {
             uTilt = GL20.glGetUniformLocation(program, "uTilt");
             uYaw = GL20.glGetUniformLocation(program, "uYaw");
             uViewScale = GL20.glGetUniformLocation(program, "uViewScale");
+            uShiftX = GL20.glGetUniformLocation(program, "uShiftX");
             uCamDist = GL20.glGetUniformLocation(program, "uCamDist");
             uFocal = GL20.glGetUniformLocation(program, "uFocal");
             uDepthGain = GL20.glGetUniformLocation(program, "uDepthGain");
