@@ -2,6 +2,7 @@ package com.EyeOfHarmonyBuffer.client.hub.widget;
 
 import com.EyeOfHarmonyBuffer.client.hub.HubLayout;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
+import com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 
 /**
@@ -77,6 +78,15 @@ public final class HubMapArcs {
 
     /** 弧带所在的层深（实际值是对着游戏调出来的，别按理论改）。 */
     private static final float ARC_Z = HubTheme.Z_SLOT_FRONT;
+    /**
+     * 白弧的投影下移量（设计像素）。
+     *
+     * <p>刻意只用 XY 平移、<b>不动层深</b>：Δz=1 就等于 7.5px，对 10px 宽的弧太远，
+     * 而且会随 tilt/depthGain 配置变化；用像素平移则距离恒定。
+     */
+    private static final float ARC_SHADOW_DY = 3f;
+    /** 投影颜色：半透明黑。调 alpha 就是调浓淡。 */
+    private static final int ARC_SHADOW_COLOR = 0x55000000;
 
     // ==================== 最外层整圈细圆 ====================
 
@@ -147,7 +157,7 @@ public final class HubMapArcs {
     /** 一个完整来回（上端 → 下端 → 回到上端）的周期。 */
     private static final long SWEEP_PERIOD_MS = 20_000L;
 
-    // ==================== 立起来的倒三角 ×4 ====================
+    // ==================== 立起来的倒三角 ×6 ====================
 
     /** 三角形边长（设计像素）。 */
     private static final float TRI_SIDE = 40f;
@@ -165,10 +175,10 @@ public final class HubMapArcs {
     private static final float TRI_RAISE_Z = 3.85f;
     /** 第一个三角形的角度：左扫掠弧的上端（165°+30°=195°）。 */
     private static final float TRI_START = 195f;
-    /** 相邻三角形的角度间隔。 */
-    private static final float TRI_STEP = 45f;
+    /** 相邻三角形的角度间隔：6 个正好 60° 一个。 */
+    private static final float TRI_STEP = 60f;
     /** 数量。 */
-    private static final int TRI_COUNT = 4;
+    private static final int TRI_COUNT = 6;
     /** 颜色：亮黄，不透明。 */
     private static final int TRI_COLOR = 0xFFFFEF00;
 
@@ -190,6 +200,23 @@ public final class HubMapArcs {
      * 调弧带的透明度时基准环会跟着变，两者始终保持同一个不透明度。
      */
     private static final int BASE_RING_COLOR = (HubTheme.DANGER & 0x00FFFFFF) | (ARC_COLOR & 0xFF000000);
+
+    // ==================== 准星装饰 ×4（立着的"+"） ====================
+
+    /** 中间留空的边长（屏幕像素）。 */
+    private static final float SIGHT_GAP = 6f;
+    /** 每条臂的长度（屏幕像素）。 */
+    private static final float SIGHT_ARM = 10f;
+    /** 臂的粗细（设计像素）。 */
+    private static final float SIGHT_WIDTH = 4f;
+    /** 准星中心所在半径：比地图外缘小 20。 */
+    private static final float SIGHT_RADIUS = HubLayout.RING_R - 20f;
+    /** 四个位置（度）：15 / 165 / 195 / 345 —— 两两成 30° 对称。 */
+    private static final float[] SIGHT_ANGLES = { 15f, 165f, 195f, 345f };
+    /** 层深：和扫掠弧同级。 */
+    private static final float SIGHT_Z = 1f;
+    /** 颜色：中性灰 + 较低不透明度 —— 比白弧暗一档，退到装饰层里。 */
+    private static final int SIGHT_COLOR = 0xA6C0C0C0;
 
     /** 每 360° 的细分段数，决定弧的平滑度。 */
     private static final int TESS = 240;
@@ -245,6 +272,9 @@ public final class HubMapArcs {
         drawSweeps(cx, cy, swing);
         drawTriangles(cx, cy, swing);
 
+        // 0.6) 立着的准星（静止，不随摆动/角度旋转）
+        drawSights();
+
         // 1) 整圈细基准环：半径就是地图半径，压在地图边缘上
         HubDraw.setZ(BASE_RING_Z);
         HubDraw.ring(cx, cy, HubLayout.RING_R, HubLayout.RING_R - BASE_RING_THICKNESS, BASE_RING_COLOR, TESS);
@@ -253,8 +283,12 @@ public final class HubMapArcs {
         HubDraw.setZ(ARC_Z);
         float rOut = OUTER_RADIUS;
         float rIn = OUTER_RADIUS - THICKNESS;
-        drawLeft(cx, cy, rOut, rIn);
-        drawRight(cx, cy, rOut, rIn);
+        // 2.0) 投影：整段弧的圆心下移 ARC_SHADOW_DY（纯平移，形状不变形）
+        drawLeft(cx, cy + ARC_SHADOW_DY, rOut, rIn, ARC_SHADOW_COLOR);
+        drawRight(cx, cy + ARC_SHADOW_DY, rOut, rIn, ARC_SHADOW_COLOR);
+        // 2.1) 本体
+        drawLeft(cx, cy, rOut, rIn, ARC_COLOR);
+        drawRight(cx, cy, rOut, rIn, ARC_COLOR);
     }
 
     /**
@@ -345,7 +379,7 @@ public final class HubMapArcs {
     }
 
     /**
-     * 4 个"立起来"的倒三角，挂在 {@code TRI_RADIUS} 上，随扫掠弧同步摆动。
+     * 6 个"立起来"的倒三角（60° 一个），挂在 {@code TRI_RADIUS} 上，随扫掠弧同步摆动。
      *
      * <p>几何：底边两个角抬到 {@code z = TRI_RAISE_Z}，下方尖角压在 {@code z = 0}，
      * 所以它垂直于界面平面立着，屏幕上是"上面两个角、下面一个尖"的倒三角。
@@ -417,23 +451,65 @@ public final class HubMapArcs {
             TRI_COLOR);
     }
 
-    /** 左弧：3 段等长 + 等分空隙。 */
-    private static void drawLeft(float cx, float cy, float rOut, float rIn) {
+    /**
+     * 四个立着的"+"准星：中间留空 {@link #SIGHT_GAP}，四条臂各 {@link #SIGHT_ARM} 长、{@link #SIGHT_WIDTH} 粗。
+     *
+     * <p><b>为什么是"立着"的</b>：整块牌子躺在 <b>x-z 平面</b>里（法线朝 ±y），也就是<b>正面朝南</b>、
+     * 垂直于界面平面。左右臂的长度沿 x、粗细沿 z；上下臂的长度沿 z、粗细沿 x ——
+     * z 投影到屏幕就是竖直方向，所以看起来是一个正方的"+"，而且四个都一样（不随角度旋转）。
+     *
+     * <p>臂长按<b>屏幕像素</b>给：z 与像素的换算取自当前的倾角/层深（{@link #pxPerZ()}），
+     * 所以改配置里的 tilt / depthGain 时，准星仍然是方的。
+     */
+    private static void drawSights() {
+        HubDraw.setZ(SIGHT_Z);
+        float ppz = pxPerZ();
+        float half = SIGHT_WIDTH * 0.5f;
+        float in = SIGHT_GAP * 0.5f;
+        float out = in + SIGHT_ARM;
+        for (float deg : SIGHT_ANGLES) {
+            double rad = Math.toRadians(deg);
+            float px = HubLayout.RING_CX + (float) Math.cos(rad) * SIGHT_RADIUS;
+            float py = HubLayout.RING_CY + (float) Math.sin(rad) * SIGHT_RADIUS;
+            // 左右臂：长度沿 x，粗细沿 z —— 和上下臂处在同一个 x-z 平面里（正面对着南）
+            float halfZ = half / ppz;
+            HubDraw.quadZ(px + in, py, SIGHT_Z - halfZ, px + out, py, SIGHT_Z - halfZ,
+                px + out, py, SIGHT_Z + halfZ, px + in, py, SIGHT_Z + halfZ, SIGHT_COLOR);
+            HubDraw.quadZ(px - out, py, SIGHT_Z - halfZ, px - in, py, SIGHT_Z - halfZ,
+                px - in, py, SIGHT_Z + halfZ, px - out, py, SIGHT_Z + halfZ, SIGHT_COLOR);
+            // 上下臂：长度沿 z（投影后即屏幕竖直），粗细沿 x
+            float zIn = in / ppz;
+            float zOut = out / ppz;
+            HubDraw.quadZ(px - half, py, SIGHT_Z + zIn, px + half, py, SIGHT_Z + zIn,
+                px + half, py, SIGHT_Z + zOut, px - half, py, SIGHT_Z + zOut, SIGHT_COLOR);
+            HubDraw.quadZ(px - half, py, SIGHT_Z - zOut, px + half, py, SIGHT_Z - zOut,
+                px + half, py, SIGHT_Z - zIn, px - half, py, SIGHT_Z - zIn, SIGHT_COLOR);
+        }
+    }
+
+    /** 1 单位 z 在屏幕上竖直移动多少像素。按当前 tilt / depthGain 现算（{@link #PX_PER_Z} 是旧值）。 */
+    private static float pxPerZ() {
+        float k = HubGlBatch.DEPTH_GAIN * (float) Math.sin(HubGlBatch.TILT);
+        return k < 0.5f ? 0.5f : k;
+    }
+
+    /** 左弧：3 段等长 + 等分空隙。{@code color} 让本体和投影共用这一段绘制代码。 */
+    private static void drawLeft(float cx, float cy, float rOut, float rIn, int color) {
         float gapTotal = SPAN * LEFT_GAP_TOTAL;
         float seg = (SPAN - gapTotal) / LEFT_SEGMENTS;
         float gap = gapTotal / (LEFT_SEGMENTS - 1);
         float a = LEFT_START;
         for (int i = 0; i < LEFT_SEGMENTS; i++) {
-            HubDraw.arc(cx, cy, rOut, rIn, a, a + seg, ARC_COLOR, TESS);
+            HubDraw.arc(cx, cy, rOut, rIn, a, a + seg, color, TESS);
             a += seg + (i < LEFT_SEGMENTS - 1 ? gap : 0f);
         }
     }
 
     /** 右弧：上段 43% / 空隙 5% / 下段 52%。 */
-    private static void drawRight(float cx, float cy, float rOut, float rIn) {
+    private static void drawRight(float cx, float cy, float rOut, float rIn, int color) {
         float top = SPAN * RIGHT_TOP_RATIO;
         float gap = SPAN * RIGHT_GAP_RATIO;
-        HubDraw.arc(cx, cy, rOut, rIn, RIGHT_START, RIGHT_START + top, ARC_COLOR, TESS);
-        HubDraw.arc(cx, cy, rOut, rIn, RIGHT_START + top + gap, RIGHT_START + SPAN, ARC_COLOR, TESS);
+        HubDraw.arc(cx, cy, rOut, rIn, RIGHT_START, RIGHT_START + top, color, TESS);
+        HubDraw.arc(cx, cy, rOut, rIn, RIGHT_START + top + gap, RIGHT_START + SPAN, color, TESS);
     }
 }

@@ -9,6 +9,7 @@ import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 import com.EyeOfHarmonyBuffer.client.hub.draw.RoundedQuadShape;
 import com.EyeOfHarmonyBuffer.client.hub.draw.RoundRectShape;
 import com.EyeOfHarmonyBuffer.client.hub.spec.CardSpec;
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubMaterial;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 
 /**
@@ -102,11 +103,11 @@ public final class HubCard {
         // 下层：同样的构造，更深一层、整体平移
         HubDraw.setZ(zSide);
         shell(face.grow(spec.sideExpand)
-            .translate(spec.sideDx, spec.sideDy), side, ring, alphaMul);
+            .translate(spec.sideDx, spec.sideDy), side, ring, alphaMul, HubMaterial.NONE);
 
-        // 上层
+        // 上层（正面）：材质只加在这一层
         HubDraw.setZ(zFace);
-        shell(face, front, ring, alphaMul);
+        shell(face, front, ring, alphaMul, spec.material);
     }
 
     /**
@@ -114,9 +115,9 @@ public final class HubCard {
      *
      * <p>描边中线在形状外扩 {@code ringGap + 厚度/2} 处，所以它与形状之间正好空出 ringGap。
      */
-    private void shell(HubShape shape, int fillColor, int ringColor, float alphaMul) {
+    private void shell(HubShape shape, int fillColor, int ringColor, float alphaMul, HubMaterial material) {
         shape.ring(spec.ringGap + spec.ringThickness * 0.5f, spec.ringThickness, ringColor);
-        shape.fill(fillColor);
+        shape.fill(fillColor, material);
         shape.ring(spec.borderWidth * 0.5f, spec.borderWidth, withAlpha(HubTheme.CARD_BORDER, alphaMul));
     }
 

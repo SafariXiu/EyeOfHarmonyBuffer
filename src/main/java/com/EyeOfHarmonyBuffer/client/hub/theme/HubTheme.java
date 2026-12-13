@@ -51,6 +51,49 @@ public final class HubTheme {
 
     /** 卡片贴边细边的颜色。 */
     public static final int CARD_BORDER = 0x99FFFFFF;
+    /**
+     * 卡片正面的<b>材质细网格</b>（片元着色器程序化生成，见 {@code HubGlBatchShader}）。
+     *
+     * <p>参考图实测：格距约 4px、明暗差只有 0.6% 量级，所以强度给得很小。
+     * 把 {@link #CARD_GRID_STRENGTH} 设成 0 就等于关掉这层材质。
+     */
+    public static final float CARD_GRID_CELL = 4f;
+    /** 网格线宽（设计像素）。 */
+    public static final float CARD_GRID_LINE = 1f;
+    /** 网格混色强度（0~1）：0 = 关闭。 */
+    public static final float CARD_GRID_STRENGTH = 0.05f;
+    /** 网格线颜色（只用 RGB，alpha 由强度控制）。 */
+    public static final int CARD_GRID_COLOR = 0x0015180F;
+    /**
+     * 等高线材质（左列大卡、环形主按钮的实心段）。
+     *
+     * <p>模型是 {@code h = y + 噪声扰动} 的等值线：<b>线彼此平行、永不交叉</b>（扰动梯度远小于 1，
+     * 等值线还是单值的），间距恒定、整体横向流动 —— 参考图里就是这种"被扰动的平行线"，
+     * 不是真正的地形等高线（那种会留下大片空白和闭合环）。
+     */
+    /** 相邻两条线的间距（设计像素）。 */
+    public static final float CARD_CONTOUR_PITCH = 12f;
+    /** 扰动的幅度（设计像素）：越大线条弯得越厉害。 */
+    public static final float CARD_CONTOUR_WARP = 30f;
+    /** 扰动的横向尺度（设计像素）：越大起伏越舒展。 */
+    public static final float CARD_CONTOUR_CELL = 110f;
+    /** 线宽（设计像素）。 */
+    public static final float CARD_CONTOUR_LINE = 1f;
+    /** 混色强度（0~1）：0 = 关闭。 */
+    public static final float CARD_CONTOUR_STRENGTH = 0.09f;
+    /**
+     * 线条浓淡：大部分线只有 {@link #CARD_CONTOUR_FAINT} 倍，
+     * 约 20% 的线（按线编号哈希选中）乘 {@link #CARD_CONTOUR_ACCENT} 倍，形成"个别加重"。
+     */
+    public static final float CARD_CONTOUR_FAINT = 0.25f;
+    public static final float CARD_CONTOUR_ACCENT = 1.5f;
+    /** 左列大卡之间的方向抖动（±度）：0 = 全部水平。 */
+    public static final float CARD_CONTOUR_TILT = 10f;
+    /** 环形主按钮的平行线方向（度）：左边竖直、右边右上斜。 */
+    public static final float BTN_CONTOUR_DEG_LEFT = 90f;
+    public static final float BTN_CONTOUR_DEG_RIGHT = -30f;
+    /** 等高线颜色（只用 RGB）。 */
+    public static final int CARD_CONTOUR_COLOR = 0x0015180F;
     /** 底层：不透明灰板（无图标）。 */
     public static final int CARD_PLATE = 0xC06A6A62;
     public static final int CARD_PLATE_HOVER = 0xD0808076;

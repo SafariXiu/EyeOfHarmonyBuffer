@@ -1,5 +1,8 @@
 package com.EyeOfHarmonyBuffer.client.hub.draw;
 
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubMaterial;
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
+
 /**
  * 带圆角的任意四边形（左列卡片：左右两条边都贴弧的平行四边形）。
  *
@@ -55,6 +58,42 @@ public final class RoundedQuadShape implements HubShape {
         for (int i = 0; i < xs.length; i++) {
             int j = (i + 1) % xs.length;
             HubDraw.triangle(cx, cy, xs[i], ys[i], xs[j], ys[j], argb);
+        }
+    }
+
+    /**
+     * 带程序化材质的填充（等高线）。
+     *
+     * <p>还是从质心拉扇形，只是每个三角形带上"局部坐标"：原点取包围盒左上角，
+     * 所有三角形共用它，扇形之间不会有错缝。
+     */
+    @Override
+    public void fill(int argb, HubMaterial material) {
+        if (material != HubMaterial.CONTOUR) {
+            fill(argb);
+            return;
+        }
+        float cx = 0f;
+        float cy = 0f;
+        for (int i = 0; i < xs.length; i++) {
+            cx += xs[i];
+            cy += ys[i];
+        }
+        cx /= xs.length;
+        cy /= ys.length;
+        float ox = xs[0];
+        float oy = ys[0];
+        for (int i = 1; i < xs.length; i++) {
+            ox = Math.min(ox, xs[i]);
+            oy = Math.min(oy, ys[i]);
+        }
+        // 每张大卡给一个自己的方向：由包围盒位置推出（稳定、各不相同，±CARD_CONTOUR_TILT）
+        float h = ox * 0.0137f + oy * 0.0211f;
+        h -= (float) Math.floor(h);
+        float deg = (h * 2f - 1f) * HubTheme.CARD_CONTOUR_TILT;
+        for (int i = 0; i < xs.length; i++) {
+            int j = (i + 1) % xs.length;
+            HubDraw.quadContour(cx, cy, xs[i], ys[i], xs[j], ys[j], xs[j], ys[j], ox, oy, deg, argb);
         }
     }
 

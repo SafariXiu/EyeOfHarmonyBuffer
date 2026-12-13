@@ -1,5 +1,7 @@
 package com.EyeOfHarmonyBuffer.client.hub.spec;
 
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubMaterial;
+
 /**
  * 卡片的构造规格。<b>不再逐层描述几何</b>，只描述"从面板派生出去的几层"：
  *
@@ -33,9 +35,12 @@ public final class CardSpec {
     public final float huggedIconSize;
     /** 文字字号（随卡片尺寸缩放，不再写死主题字号）。 */
     public final float labelSize;
+    /** 正面的程序化材质（右列细网格 / 左列等高线）。 */
+    public final HubMaterial material;
 
     public CardSpec(float radius, float ringGap, float ringThickness, float borderWidth, float sideExpand, float sideDx,
-        float sideDy, float iconRatio, float iconYRatio, float labelYRatio, float huggedIconSize, float labelSize) {
+        float sideDy, float iconRatio, float iconYRatio, float labelYRatio, float huggedIconSize, float labelSize,
+        HubMaterial material) {
         this.radius = radius;
         this.ringGap = ringGap;
         this.ringThickness = ringThickness;
@@ -48,11 +53,18 @@ public final class CardSpec {
         this.labelYRatio = labelYRatio;
         this.huggedIconSize = huggedIconSize;
         this.labelSize = labelSize;
+        this.material = material;
+    }
+
+    /** 派生一份只换材质的规格（其余参数不变）。 */
+    public CardSpec withMaterial(HubMaterial m) {
+        return new CardSpec(radius, ringGap, ringThickness, borderWidth, sideExpand, sideDx, sideDy, iconRatio,
+            iconYRatio, labelYRatio, huggedIconSize, labelSize, m);
     }
 
     /** 左列（大卡片）。 */
     public static CardSpec defaults() {
-        return new CardSpec(12f, 7f, 4f, 1.5f, 2f, 0f, 10f, 0.30f, 0.33f, 0.62f, 46f, 24f);
+        return new CardSpec(12f, 7f, 4f, 1.5f, 2f, 0f, 10f, 0.30f, 0.33f, 0.62f, 46f, 24f, HubMaterial.CONTOUR);
     }
 
     /**
@@ -67,6 +79,6 @@ public final class CardSpec {
      * 比 168 时的 50.4 小一号。若要恢复原尺寸，iconRatio 应取 50.4 / 130 ≈ 0.388。
      */
     public static CardSpec rightColumn() {
-        return new CardSpec(10f, 7f, 4f, 1.5f, 2f, 0f, 10f, 0.30f, 0.426f, 0.62f, 46f, 19f);
+        return new CardSpec(10f, 7f, 4f, 1.5f, 2f, 0f, 10f, 0.30f, 0.426f, 0.62f, 46f, 19f, HubMaterial.GRID);
     }
 }

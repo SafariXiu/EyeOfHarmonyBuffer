@@ -292,13 +292,19 @@ public final class HubRightColumn {
             HubDraw.rectOutline(vx, vy, vw, vh, 0xFFFF2222, 2f);
         }
 
-        // 蒙版上下边界外侧各 RULE_GAP 的装饰横线
-        drawFadingRule(vy - RULE_GAP, 0f, true);
-        drawFadingRule(vy + vh + RULE_GAP, RULE_BOTTOM_SHIFT_X, false);
+        // 蒙版上下边界外侧各 RULE_GAP 的装饰横线：先画投影（下移 RULE_SHADOW_DY），再画本体
+        drawFadingRule(vy - RULE_GAP + RULE_SHADOW_DY, 0f, true, RULE_SHADOW_COLOR);
+        drawFadingRule(vy + vh + RULE_GAP + RULE_SHADOW_DY, RULE_BOTTOM_SHIFT_X, false, RULE_SHADOW_COLOR);
+        drawFadingRule(vy - RULE_GAP, 0f, true, HubTheme.CARD_FRONT);
+        drawFadingRule(vy + vh + RULE_GAP, RULE_BOTTOM_SHIFT_X, false, HubTheme.CARD_FRONT);
     }
 
     /** 装饰横线离蒙版边界的外扩距离。 */
     private static final float RULE_GAP = 20f;
+    /** 横线投影的下移量（设计像素）：比白弧的 ARC_SHADOW_DY 再远 3 个单位。 */
+    private static final float RULE_SHADOW_DY = 6f;
+    /** 横线投影颜色：半透明黑，和线的渐隐叠加（两端会更淡）。 */
+    private static final int RULE_SHADOW_COLOR = 0x55000000;
     /** 底部横线单独的横向偏移（负数 = 左移），不影响顶部那条。 */
     private static final float RULE_BOTTOM_SHIFT_X = -50f;
 
@@ -324,12 +330,11 @@ public final class HubRightColumn {
      * 一条装饰横线：长度 = 蒙版宽的 90%、与蒙版居中；
      * 两端是<b>点</b>（粗细 0、不透明度 10/255），到 30%（左）/ 80%（右）恢复正常粗细与不透明度。
      */
-    private void drawFadingRule(float cy, float shiftX, boolean up) {
+    private void drawFadingRule(float cy, float shiftX, boolean up, int baseColor) {
         float vx = viewX();
         float vw = viewW();
         float len = vw * 0.9f;
         float x0 = vx + (vw - len) * 0.5f + shiftX;
-        int baseColor = HubTheme.CARD_FRONT;
         int baseAlpha = (baseColor >>> 24) & 255;
         float hw = RULE_THICKNESS * 0.5f;
         int seg = 64;

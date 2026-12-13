@@ -107,9 +107,12 @@ public final class HubLayout {
     public static final float NEWS_W = 380f;
     public static final float NEWS_H = 108f;
 
-    /** 关闭按钮（右上角 X）中心：新闻卡右侧 50、比新闻卡上沿低 20。 */
+    /**
+     * 关闭按钮（右上角 X）中心：新闻卡右侧 50；纵向 = 卡片上沿 + 20，再往下<b>半个卡宽</b>
+     * （{@code NEWS_H / 2}——横长竖宽，所以"半个宽度"是 54）→ y = 90。
+     */
     public static float CLOSE_CX = 1856f;
-    public static final float CLOSE_CY = NEWS_TOP + 20f;
+    public static final float CLOSE_CY = NEWS_TOP + 20f + NEWS_H * 0.5f;
     public static final float CLOSE_R = 18f;
 
     // ==================== 自适应 ====================

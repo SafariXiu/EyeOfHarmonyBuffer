@@ -1,6 +1,7 @@
 package com.EyeOfHarmonyBuffer.client.hub.gl;
 
 import com.EyeOfHarmonyBuffer.EyeOfHarmonyBuffer;
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
@@ -58,6 +59,18 @@ public final class HubGlBatch {
     private static int uMaskOn = -1;
     private static int uLine = -1;
     private static int uLineOn = -1;
+    private static int uGridCell = -1;
+    private static int uGridLine = -1;
+    private static int uGridStrength = -1;
+    private static int uGridColor = -1;
+    private static int uContourPitch = -1;
+    private static int uContourWarp = -1;
+    private static int uContourCell = -1;
+    private static int uContourLine = -1;
+    private static int uContourStrength = -1;
+    private static int uContourFaint = -1;
+    private static int uContourAccent = -1;
+    private static int uContourColor = -1;
     private static boolean maskOn;
     private static boolean lineOn;
     /** 当前绘制的图层深度（由调用方设定，写进每个顶点）。 */
@@ -111,6 +124,26 @@ public final class HubGlBatch {
         GL20.glUniform1f(uMaskOn, 0f);
         GL20.glUniform4f(uMask, 0f, 0f, 0f, 0f);
         GL20.glUniform1f(uLineOn, 0f);
+        // 卡片材质网格：一帧一次，逐图元靠 SdfStroke < -1.5 启用
+        GL20.glUniform1f(uGridCell, HubTheme.CARD_GRID_CELL);
+        GL20.glUniform1f(uGridLine, HubTheme.CARD_GRID_LINE);
+        GL20.glUniform1f(uGridStrength, HubTheme.CARD_GRID_STRENGTH);
+        GL20.glUniform3f(uGridColor,
+            (HubTheme.CARD_GRID_COLOR >> 16 & 255) / 255f,
+            (HubTheme.CARD_GRID_COLOR >> 8 & 255) / 255f,
+            (HubTheme.CARD_GRID_COLOR & 255) / 255f);
+        // 等高线材质：同样一帧一次，逐图元靠 SdfStroke == -3 启用
+        GL20.glUniform1f(uContourPitch, HubTheme.CARD_CONTOUR_PITCH);
+        GL20.glUniform1f(uContourWarp, HubTheme.CARD_CONTOUR_WARP);
+        GL20.glUniform1f(uContourCell, HubTheme.CARD_CONTOUR_CELL);
+        GL20.glUniform1f(uContourLine, HubTheme.CARD_CONTOUR_LINE);
+        GL20.glUniform1f(uContourStrength, HubTheme.CARD_CONTOUR_STRENGTH);
+        GL20.glUniform1f(uContourFaint, HubTheme.CARD_CONTOUR_FAINT);
+        GL20.glUniform1f(uContourAccent, HubTheme.CARD_CONTOUR_ACCENT);
+        GL20.glUniform3f(uContourColor,
+            (HubTheme.CARD_CONTOUR_COLOR >> 16 & 255) / 255f,
+            (HubTheme.CARD_CONTOUR_COLOR >> 8 & 255) / 255f,
+            (HubTheme.CARD_CONTOUR_COLOR & 255) / 255f);
     }
 
     /**
@@ -323,6 +356,66 @@ public final class HubGlBatch {
     }
 
     /**
+     * 带<b>细网格</b>材质的多边形四边形（不走 SDF，例如环形主按钮）。
+     *
+     * <p>材质要有"局部坐标"才能锚在形状上：这里额外收一个原点，
+     * 每个顶点的局部坐标 = 顶点 − 原点，写进 SdfLocal（SdfHalf 置 0），
+     * 材质码写进 SdfStroke，着色器据此把材质叠上去。
+     */
+    public static void quadGrid(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3,
+        float originX, float originY, int argb) {
+        quadMaterial(x0, y0, x1, y1, x2, y2, x3, y3, originX, originY, 0f, GRID_FILL_STROKE, argb);
+    }
+
+    /**
+     * 带<b>等高线</b>材质的多边形四边形（左列大卡、环形主按钮的实心段）。
+     *
+     * @param angleDeg 平行线的方向（度，0 = 水平）。这里在<b>顶点侧</b>把局部坐标转过去，
+     *                 着色器永远只按 {@code p.y} 取等值线 —— 于是方向是逐形状的数据，不用加 uniform。
+     */
+    public static void quadContour(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3,
+        float originX, float originY, float angleDeg, int argb) {
+        quadMaterial(x0, y0, x1, y1, x2, y2, x3, y3, originX, originY, angleDeg, CONTOUR_FILL_STROKE, argb);
+    }
+
+    /** 多边形四边形 + 材质码：局部坐标写进 SdfLocal（已按 angleDeg 旋转），SdfHalf 置 0。 */
+    private static void quadMaterial(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3,
+        float originX, float originY, float angleDeg, float stroke, int argb) {
+        if (!active()) {
+            return;
+        }
+        if (used + 6 * FLOATS_PER_VERT > DATA.length) {
+            flush();
+        }
+        float a = (argb >>> 24 & 255) / 255f;
+        if (a <= 0f) {
+            return;
+        }
+        float r = (argb >> 16 & 255) / 255f;
+        float g = (argb >> 8 & 255) / 255f;
+        float b = (argb & 255) / 255f;
+        float rad = (float) Math.toRadians(angleDeg);
+        float ca = (float) Math.cos(rad);
+        float sa = (float) Math.sin(rad);
+        materialVertex(x0, y0, originX, originY, ca, sa, r, g, b, a, stroke);
+        materialVertex(x1, y1, originX, originY, ca, sa, r, g, b, a, stroke);
+        materialVertex(x2, y2, originX, originY, ca, sa, r, g, b, a, stroke);
+        materialVertex(x0, y0, originX, originY, ca, sa, r, g, b, a, stroke);
+        materialVertex(x2, y2, originX, originY, ca, sa, r, g, b, a, stroke);
+        materialVertex(x3, y3, originX, originY, ca, sa, r, g, b, a, stroke);
+    }
+
+    /** 材质顶点：局部坐标先绕原点旋转 -angle，再写进 SdfLocal（着色器只按 p.y 取等值线）。 */
+    private static void materialVertex(float x, float y, float originX, float originY, float ca, float sa,
+        float r, float g, float b, float a, float stroke) {
+        float dx = x - originX;
+        float dy = y - originY;
+        float lx = dx * ca + dy * sa;
+        float ly = -dx * sa + dy * ca;
+        putVertex(x, y, r, g, b, a, lx, ly, 0f, 0f, -1f, stroke);
+    }
+
+    /**
      * 三角形，<b>每个顶点带自己的层深</b>。
      *
      * <p>常规图元都平铺在界面平面上（同一 {@link #setZ 层深}），
@@ -458,6 +551,22 @@ public final class HubGlBatch {
         roundRectInternal(x, y, w, h, radius, -1f, argb);
     }
 
+    /**
+     * 圆角矩形填充 + 材质细网格。
+     *
+     * <p>网格由片元着色器程序化生成（{@code HubGlBatchShader.FS}），<b>不占顶点、不依赖纹理</b>。
+     * 靠 {@code SdfStroke} 的语义区分：{@code -1} = 普通填充，{@code < -1.5} = 带网格的填充，
+     * 这样不必给顶点格式加属性。
+     */
+    public static void roundRectGrid(float x, float y, float w, float h, float radius, int argb) {
+        roundRectInternal(x, y, w, h, radius, GRID_FILL_STROKE, argb);
+    }
+
+    /** 材质码：细网格（见 {@link #roundRectGrid} / {@link #quadGrid}）。 */
+    private static final float GRID_FILL_STROKE = -2f;
+    /** 材质码：等高线（见 {@link #quadContour}）。 */
+    private static final float CONTOUR_FILL_STROKE = -3f;
+
     /** 圆角描边环：只画距离场边界 ±thickness/2 的一圈。 */
     public static void roundRectOutline(float x, float y, float w, float h, float radius, float thickness, int argb) {
         roundRectInternal(x, y, w, h, radius, thickness, argb);
@@ -583,6 +692,18 @@ public final class HubGlBatch {
             uMaskOn = GL20.glGetUniformLocation(program, "uMaskOn");
             uLine = GL20.glGetUniformLocation(program, "uLine");
             uLineOn = GL20.glGetUniformLocation(program, "uLineOn");
+            uGridCell = GL20.glGetUniformLocation(program, "uGridCell");
+            uGridLine = GL20.glGetUniformLocation(program, "uGridLine");
+            uGridStrength = GL20.glGetUniformLocation(program, "uGridStrength");
+            uGridColor = GL20.glGetUniformLocation(program, "uGridColor");
+            uContourPitch = GL20.glGetUniformLocation(program, "uContourPitch");
+            uContourWarp = GL20.glGetUniformLocation(program, "uContourWarp");
+            uContourCell = GL20.glGetUniformLocation(program, "uContourCell");
+            uContourLine = GL20.glGetUniformLocation(program, "uContourLine");
+            uContourStrength = GL20.glGetUniformLocation(program, "uContourStrength");
+            uContourFaint = GL20.glGetUniformLocation(program, "uContourFaint");
+            uContourAccent = GL20.glGetUniformLocation(program, "uContourAccent");
+            uContourColor = GL20.glGetUniformLocation(program, "uContourColor");
             vbo = GL15.glGenBuffers();
             upload = BufferUtils.createFloatBuffer(MAX_VERTS * FLOATS_PER_VERT);
             EyeOfHarmonyBuffer.LOGGER.info("[EOHB][hub] solid batch ready (program={})", program);

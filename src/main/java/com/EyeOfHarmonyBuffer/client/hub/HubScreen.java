@@ -14,6 +14,7 @@ import com.EyeOfHarmonyBuffer.client.hub.spec.ArcButtonSpec;
 import com.EyeOfHarmonyBuffer.client.hub.spec.BottomBarSpec;
 import com.EyeOfHarmonyBuffer.client.hub.spec.CardSpec;
 import com.EyeOfHarmonyBuffer.client.hub.spec.TopBarSpec;
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubMaterial;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import com.EyeOfHarmonyBuffer.client.hub.widget.HubArcButtons;
 import com.EyeOfHarmonyBuffer.client.hub.widget.HubBottomBar;
@@ -133,10 +134,12 @@ public class HubScreen extends GuiScreen {
 
     public HubScreen() {
         this.openedAtNanos = System.nanoTime();
-        CardSpec cardSpec = CardSpec
-            .defaults();
+        CardSpec cardSpec = CardSpec.defaults();
+        // 左列只有上面两张（进度 / 统计）带等高线材质；选项与联机是纯色卡
+        CardSpec bareSpec = cardSpec.withMaterial(HubMaterial.NONE);
         for (HubEntry e : HubEntries.left()) {
-            leftCards.add(new HubCard(e, cardSpec));
+            boolean textured = !"options".equals(e.id) && !"lan".equals(e.id);
+            leftCards.add(new HubCard(e, textured ? cardSpec : bareSpec));
         }
         CardSpec rightSpec = CardSpec.rightColumn();
         for (HubEntry e : HubEntries.right()) {

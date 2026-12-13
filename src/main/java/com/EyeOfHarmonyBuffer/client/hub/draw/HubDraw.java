@@ -92,6 +92,22 @@ public final class HubDraw {
         rect(x, y, w, h, argb);
     }
 
+    /**
+     * 圆角矩形 + <b>材质细网格</b>（网格参数见 {@code HubTheme.CARD_GRID_*}）。
+     *
+     * <p>网格在片元着色器里程序化生成，不占顶点、不用纹理；回落模式下就是普通圆角矩形。
+     */
+    public static void roundRectGrid(float x, float y, float w, float h, float radius, int argb) {
+        if (w <= 0f || h <= 0f || (argb >>> 24) == 0) {
+            return;
+        }
+        if (HubGlBatch.active()) {
+            HubGlBatch.roundRectGrid(x, y, w, h, radius, argb);
+            return;
+        }
+        rect(x, y, w, h, argb);
+    }
+
     /** 圆角描边环（真描边：批处理下由片元着色器按距离场裁出 ±thickness/2 的一圈）。 */
     public static void roundRectRing(float x, float y, float w, float h, float radius, float thickness, int argb) {
         if (w <= 0f || h <= 0f || thickness <= 0f || (argb >>> 24) == 0) {
@@ -119,6 +135,40 @@ public final class HubDraw {
 
     /** 任意四点四边形。 */
     public static void quad(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, int argb) {
+        solidQuad(x0, y0, x1, y1, x2, y2, x3, y3, argb);
+    }
+
+    /**
+     * 任意四点四边形 + <b>材质网格</b>（局部坐标以 {@code origin} 为原点）。
+     *
+     * <p>给不走 SDF 的图元用（例如环形主按钮的实心部分）；回落模式下退化成普通四边形。
+     */
+    public static void quadGrid(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3,
+        float originX, float originY, int argb) {
+        if ((argb >>> 24) == 0) {
+            return;
+        }
+        if (HubGlBatch.active()) {
+            HubGlBatch.quadGrid(x0, y0, x1, y1, x2, y2, x3, y3, originX, originY, argb);
+            return;
+        }
+        solidQuad(x0, y0, x1, y1, x2, y2, x3, y3, argb);
+    }
+
+    /**
+     * 任意四点四边形 + <b>等高线</b>材质（局部坐标以 {@code origin} 为原点）。
+     *
+     * <p>给不走 SDF 的图元用（左列大卡、环形主按钮的实心段）；回落模式下退化成普通四边形。
+     */
+    public static void quadContour(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3,
+        float originX, float originY, float angleDeg, int argb) {
+        if ((argb >>> 24) == 0) {
+            return;
+        }
+        if (HubGlBatch.active()) {
+            HubGlBatch.quadContour(x0, y0, x1, y1, x2, y2, x3, y3, originX, originY, angleDeg, argb);
+            return;
+        }
         solidQuad(x0, y0, x1, y1, x2, y2, x3, y3, argb);
     }
 

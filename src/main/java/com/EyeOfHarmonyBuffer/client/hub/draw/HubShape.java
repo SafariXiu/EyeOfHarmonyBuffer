@@ -1,5 +1,7 @@
 package com.EyeOfHarmonyBuffer.client.hub.draw;
 
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubMaterial;
+
 /**
  * 一个<b>可派生</b>的形状。
  *
@@ -20,6 +22,17 @@ public interface HubShape {
 
     /** 填充本形状。 */
     void fill(int argb);
+
+    /**
+     * 带<b>程序化材质</b>的填充。
+     *
+     * <p>默认退化成普通填充：材质是片元着色器按"局部坐标"生成的，形状得能提供这个坐标。
+     * 已实现：{@link RoundRectShape}（细网格）、{@link ArcButtonShape}（细网格 / 等高线）、
+     * {@link RoundedQuadShape}（等高线）。
+     */
+    default void fill(int argb, HubMaterial material) {
+        fill(argb);
+    }
 
     /** 向外扩张 d（负值向内），返回新形状。 */
     HubShape grow(float d);

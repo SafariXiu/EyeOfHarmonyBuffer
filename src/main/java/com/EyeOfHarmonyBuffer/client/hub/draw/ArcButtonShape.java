@@ -1,6 +1,8 @@
 package com.EyeOfHarmonyBuffer.client.hub.draw;
 
 import com.EyeOfHarmonyBuffer.client.hub.HubLayout;
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubMaterial;
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 
 /**
  * 环形主按钮的形状：<b>圆环被水平弦切掉上半部分，再在正中竖切一刀</b>。
@@ -145,6 +147,39 @@ public final class ArcButtonShape implements HubShape {
         for (int i = 0; i < SEG; i++) {
             HubDraw.quad(screenX(p[0][i]), p[1][i] + dy, screenX(p[0][i]), p[2][i] + dy, screenX(p[0][i + 1]),
                 p[2][i + 1] + dy, screenX(p[0][i + 1]), p[1][i + 1] + dy, argb);
+        }
+    }
+
+    /**
+     * 带程序化材质的填充（环形主按钮）。
+     *
+     * <p>材质的局部原点取按钮带子的左上端：左右两颗各有各的原点，互不影响；
+     * 逐段四边形都传同一个原点，所以段与段之间不会有接缝。
+     */
+    @Override
+    public void fill(int argb, HubMaterial material) {
+        if (material != HubMaterial.GRID && material != HubMaterial.CONTOUR) {
+            fill(argb);
+            return;
+        }
+        float[][] p = strip();
+        float ox = screenX(tipX());
+        float oy = chordY() + dy;
+        boolean contour = material == HubMaterial.CONTOUR;
+        // 左右两颗的平行线方向不同（参考图：左边竖着、右边右上斜）
+        float deg = left ? HubTheme.BTN_CONTOUR_DEG_LEFT : HubTheme.BTN_CONTOUR_DEG_RIGHT;
+        for (int i = 0; i < SEG; i++) {
+            float ax = screenX(p[0][i]);
+            float bx = screenX(p[0][i + 1]);
+            float at = p[1][i] + dy;
+            float ab = p[2][i] + dy;
+            float bt = p[1][i + 1] + dy;
+            float bb = p[2][i + 1] + dy;
+            if (contour) {
+                HubDraw.quadContour(ax, at, ax, ab, bx, bb, bx, bt, ox, oy, deg, argb);
+            } else {
+                HubDraw.quadGrid(ax, at, ax, ab, bx, bb, bx, bt, ox, oy, argb);
+            }
         }
     }
 

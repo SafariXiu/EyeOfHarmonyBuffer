@@ -1,5 +1,7 @@
 package com.EyeOfHarmonyBuffer.client.hub.draw;
 
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubMaterial;
+
 /**
  * 圆角矩形形状。
  *
@@ -25,6 +27,15 @@ public final class RoundRectShape implements HubShape {
     @Override
     public void fill(int argb) {
         HubDraw.roundRect(x, y, w, h, r, argb);
+    }
+
+    @Override
+    public void fill(int argb, HubMaterial material) {
+        if (material == HubMaterial.GRID) {
+            HubDraw.roundRectGrid(x, y, w, h, r, argb);
+            return;
+        }
+        fill(argb);
     }
 
     @Override

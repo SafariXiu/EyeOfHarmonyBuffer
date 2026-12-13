@@ -6,6 +6,7 @@ import com.EyeOfHarmonyBuffer.client.hub.draw.HubIcons;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubShape;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 import com.EyeOfHarmonyBuffer.client.hub.spec.ArcButtonSpec;
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubMaterial;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import net.minecraft.util.StatCollector;
 
@@ -51,15 +52,16 @@ public final class HubArcButtons {
         shell(face.grow(spec.sideExpand).translate(0f, spec.sideDy), HubTheme.CARD_PLATE, HubTheme.ACCENT,
             spec.sideOutlineGap);
 
-        // 2) 本体：先半透明铺满，再把下沿实心覆盖上去
+        // 2) 本体：先半透明铺满（带材质网格），再把下沿实心覆盖上去（纯净，不加材质）。
         HubDraw.setZ(HubTheme.Z_BOTTOM_BTN);
-        face.fill(hovered ? HubTheme.BTN_SOFT_HOVER : HubTheme.BTN_SOFT);
+        face.fill(hovered ? HubTheme.BTN_SOFT_HOVER : HubTheme.BTN_SOFT, HubMaterial.GRID);
 
         float top = face.topAtSplit();
         float bot = face.botAtSplit();
         float cutY = bot - (bot - top) * spec.solidRatio - spec.solidOffset;
+        // 实心部分：等高线材质（和左列大卡同一种），盖在半透明段之上
         HubDraw.setLineMask(0f, 1f, 0f, cutY);
-        face.fill(hovered ? HubTheme.BTN_SOLID_HOVER : HubTheme.BTN_SOLID);
+        face.fill(hovered ? HubTheme.BTN_SOLID_HOVER : HubTheme.BTN_SOLID, HubMaterial.CONTOUR);
         HubDraw.clearLineMask();
 
         face.ring(spec.outlineGap + spec.outlineWidth * 0.5f, spec.outlineWidth, accent);
