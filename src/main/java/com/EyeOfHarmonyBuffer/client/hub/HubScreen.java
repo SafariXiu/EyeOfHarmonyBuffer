@@ -130,7 +130,6 @@ public class HubScreen extends GuiScreen {
 
     private String statusBiome = "";
     private String statusHeight = "";
-    private String statusHumidity = "";
 
     public HubScreen() {
         this.openedAtNanos = System.nanoTime();
@@ -184,7 +183,7 @@ public class HubScreen extends GuiScreen {
             })));
 
         layers.add(layerAt("bottom", HubTheme.Z_PANEL, HubLayout.BOTTOM_BAR_Y,
-            HubParts.of((ctx, mx, my) -> bottomBar.draw(ctx.mc, mx, my, statusBiome, statusHeight, statusHumidity),
+            HubParts.of((ctx, mx, my) -> bottomBar.draw(ctx.mc, mx, my, statusBiome, statusHeight),
                 (ctx, mx, my) -> {
                     if (!bottomBar.hitPower(mx, my)) {
                         return false;
@@ -391,10 +390,10 @@ public class HubScreen extends GuiScreen {
         if (biome != null) {
             String localized = StatCollector.translateToLocal("biome." + biome.biomeName);
             statusBiome = localized == null || localized.startsWith("biome.") ? biome.biomeName : localized;
-            statusHumidity = Math.round(biome.rainfall * 100f) + "%";
         }
-        int h = this.mc.theWorld.getHeightValue(bx, bz);
-        statusHeight = h + "m";
+        // 用玩家自己的 Y：没有争议（getHeightValue 会跳过 lightOpacity == 0 的方块，
+        // 在史莱姆岛那类地形上会报成树冠高度）
+        statusHeight = (int) Math.floor(this.mc.thePlayer.posY) + "m";
     }
 
     // ==================== 绘制 ====================

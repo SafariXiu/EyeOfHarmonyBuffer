@@ -42,6 +42,6 @@ public final class BottomBarSpec {
     }
 
     public static BottomBarSpec defaults() {
-        return new BottomBarSpec(120f, 8f, 470f, 118f, 92f, 364f, 854f, 560f, 40f, 1042f, 26f, 10f);
+        return new BottomBarSpec(120f, 8f, 470f, 118f, 92f, 364f, 854f, 500f, 50f, 1042f, 26f, 10f);
     }
 }

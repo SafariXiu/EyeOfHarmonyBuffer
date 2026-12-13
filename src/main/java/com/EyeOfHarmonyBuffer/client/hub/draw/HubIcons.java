@@ -78,6 +78,9 @@ public final class HubIcons {
             case "bolt":
                 bolt(cx, cy, h, argb);
                 break;
+            case "tree":
+                tree(cx, cy, h, argb);
+                break;
             default:
                 HubDraw.circle(cx, cy, h * 0.45f, argb, 4);
                 break;
@@ -117,6 +120,15 @@ public final class HubIcons {
             HubDraw.line(cx + c * ringOuter, cy + s * ringOuter, cx + c * h, cy + s * h, argb, 5f);
         }
         HubDraw.ring(cx, cy, ringOuter * 0.42f, ringOuter * 0.42f - 3f, argb, 20);
+    }
+
+    /** 小树：实心三角树冠 + 树干，和左侧竖黄条同一种"纯实心象形"风格。 */
+    private static void tree(float cx, float cy, float h, int argb) {
+        float halfW = h * 0.80f;
+        float top = cy - h;
+        float base = cy + h * 0.15f;
+        HubDraw.triangle(cx, top, cx - halfW, base, cx + halfW, base, argb);
+        HubDraw.rect(cx - h * 0.14f, base - 1f, h * 0.28f, cy + h - base + 1f, argb);
     }
 
     private static void mail(float cx, float cy, float h, int argb) {

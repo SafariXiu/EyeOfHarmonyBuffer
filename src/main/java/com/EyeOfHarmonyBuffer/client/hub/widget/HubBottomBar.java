@@ -3,6 +3,7 @@ package com.EyeOfHarmonyBuffer.client.hub.widget;
 import com.EyeOfHarmonyBuffer.client.hub.HubLayout;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubIcons;
+import com.EyeOfHarmonyBuffer.client.hub.draw.HubIcons;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 import com.EyeOfHarmonyBuffer.client.hub.spec.BottomBarSpec;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
@@ -40,9 +41,35 @@ public final class HubBottomBar {
     private static final float POWER_BAR_H = 12f;
     private static final float POWER_BAR_DY = -15f;
 
-    // 状态行
-    private static final float STATUS_PAD = 16f;
-    private static final float STATUS_PAD_Y = 8f;
+    // 状态行（胶囊）
+    //
+    //  内部尺寸全部按 <b>胶囊高度</b> 的比例给：改 spec.statusH，字号/竖条/斜纹/按钮一起缩放，
+    //  而且竖条高度 = 25% 高度、居中放置，永远不会顶出胶囊。
+    /** 左侧竖条：宽（固定像素）/ 长度占高度的比例 / 距左边缘占高度的比例。 */
+    private static final float STATUS_BAR_W = 6f;
+    private static final float STATUS_BAR_H_RATIO = 0.5f;
+    private static final float STATUS_BAR_INSET_RATIO = 0.20f;
+    /** 群系/湿度字号、高度数值字号（都占高度的比例）。 */
+    private static final float STATUS_FONT_RATIO = 0.28f;
+    /** 群系左边的小树图标：边长相对字号的倍数（比字大一点）。 */
+    private static final float STATUS_ICON_RATIO = 1.25f;
+    private static final float STATUS_NUM_FONT_RATIO = 0.50f;
+    /** 斜纹：间距占高度比例、线宽、颜色。 */
+    private static final float STATUS_HATCH_PITCH_RATIO = 0.16f;
+    /** 斜纹区高度占胶囊高度的比例（0.5 = 一半高，更纤瘦）。 */
+    private static final float STATUS_HATCH_H_RATIO = 0.5f;
+    private static final float STATUS_HATCH_W = 1.5f;
+    private static final int STATUS_HATCH_COLOR = 0x30FFFFFF;
+    /**
+     * 右侧占位按钮：和胶囊右端的圆<b>同心</b>，半径内缩这个比例（占高度）。
+     * 0.08 × 50 = 4px → 外面正好露出一圈胶囊本体。
+     */
+    private static final float STATUS_BTN_GAP_RATIO = 0.08f;
+    /**
+     * 斜纹区长度：占"框中线 → 按钮左侧"这段可用宽度的比例。
+     * 0.5 = 一半；想更长/更短只改这一个数。
+     */
+    private static final float STATUS_HATCH_LEN_RATIO = 0.4f;
 
     private final BottomBarSpec spec;
 
@@ -50,10 +77,10 @@ public final class HubBottomBar {
         this.spec = spec;
     }
 
-    public void draw(Minecraft mc, float mx, float my, String biome, String height, String humidity) {
+    public void draw(Minecraft mc, float mx, float my, String biome, String height) {
         drawPlayerCard(mc);
         drawPowerButton(mx, my);
-        drawStatusLine(biome, height, humidity);
+        drawStatusLine(biome, height);
         drawLogo();
     }
 
@@ -141,13 +168,76 @@ public final class HubBottomBar {
         }
     }
 
-    private void drawStatusLine(String biome, String height, String humidity) {
+    /**
+     * 状态条：胶囊形深色底，从左到右 ——
+     * 竖黄条 → 群系 + 湿度 → 斜纹条（延伸到框中线）→ 高度大字 → 占位信息按钮。
+     */
+    private void drawStatusLine(String biome, String height) {
         HubDraw.setZ(HubTheme.Z_PANEL);
         float x = spec.statusX + HubLayout.SHIFT_X;
-        HubDraw.rect(x, spec.statusY, spec.statusW, spec.statusH, HubTheme.PANEL_DARK);
-        String line = biome + "   " + height + "   " + StatCollector.translateToLocal("EOHB_Hub_Humidity") + " "
-            + humidity;
-        HubText.text(line, x + STATUS_PAD, spec.statusY + STATUS_PAD_Y, HubTheme.FONT_BODY, HubTheme.TEXT);
+        float y = spec.statusY;
+        float w = spec.statusW;
+        float h = spec.statusH;
+        float radius = h * 0.5f;
+
+        float barInset = h * STATUS_BAR_INSET_RATIO;
+        float barH = h * STATUS_BAR_H_RATIO;
+        float font = h * STATUS_FONT_RATIO;
+        float numFont = h * STATUS_NUM_FONT_RATIO;
+        // 右侧按钮与胶囊右端圆同心：半径 = 胶囊半高 − 一圈内缩
+        float capR = h * 0.5f;
+        float br = capR - h * STATUS_BTN_GAP_RATIO;
+        float bx = x + w - capR;
+        float by = y + h * 0.5f;
+
+        // 胶囊底
+        HubDraw.roundRect(x, y, w, h, radius, HubTheme.PANEL_DARK);
+        // 左侧竖条（居中，长度随高度缩放，永远在胶囊内）
+        HubDraw.rect(x + barInset, y + (h - barH) * 0.5f, STATUS_BAR_W, barH, HubTheme.ACCENT);
+
+        // 内容区：从竖条右侧一直到按钮左侧，这一段按 STATUS_HATCH_LEN_RATIO 切给斜纹，
+        // 剩下的宽度（1 − ratio）自动就是左侧文字区。
+        float contentX = x + barInset + STATUS_BAR_W + h * 0.14f;
+        // 小树图标（实心，比字体大一圈）
+        float iconSize = font * STATUS_ICON_RATIO;
+        HubIcons.draw("tree", contentX + iconSize * 0.5f, y + h * 0.5f, iconSize, HubTheme.TEXT);
+        float textX = contentX + iconSize + h * 0.10f;
+        float textY = y + (h - font) * 0.5f;
+        float hatchR = bx - br - h * 0.12f;
+        float span = Math.max(0f, hatchR - textX);
+        float hatchLen = span * STATUS_HATCH_LEN_RATIO;
+        float hatchX = hatchR - hatchLen;
+
+        // 群系名：右边界跟着斜纹左沿走，斜纹一改，文字区自动变
+        HubText.setClip(textX, y, hatchX - h * 0.08f, y + h);
+        HubText.text(biome, textX, textY, font, HubTheme.TEXT);
+        HubText.clearClip();
+
+        // 斜纹条：高度占 STATUS_HATCH_H_RATIO，垂直居中
+        float hatchH = h * STATUS_HATCH_H_RATIO;
+        drawHatch(hatchX, y + (h - hatchH) * 0.5f, hatchLen, hatchH);
+
+        // 高度大字：贴在斜纹区右端、按钮左边
+        float numW = HubText.textWidth(height, numFont);
+        HubText.text(height, hatchR - numW - h * 0.12f, y + (h - numFont) * 0.5f, numFont, HubTheme.WHITE);
+
+        // 占位信息按钮（同心圆 + 一个 "i"）
+        HubDraw.circle(bx, by, br, 0xFFDDDDDD, 20);
+        HubDraw.rect(bx - br * 0.07f, by - br * 0.45f, br * 0.14f, br * 0.55f, 0xFF1A1A1A);
+        HubDraw.rect(bx - br * 0.07f, by + br * 0.30f, br * 0.14f, br * 0.14f, 0xFF1A1A1A);
+    }
+
+    /** 45° 斜纹：在给定矩形里铺等距细斜线（超出部分由蒙版裁掉）。 */
+    private static void drawHatch(float x, float y, float w, float h) {
+        if (w <= 0f || h <= 0f) {
+            return;
+        }
+        HubDraw.setMask(x, y, x + w, y + h);
+        float pitch = Math.max(2f, h * STATUS_HATCH_PITCH_RATIO);
+        for (float sx = x - h; sx < x + w; sx += pitch) {
+            HubDraw.line(sx, y + h, sx + h, y, STATUS_HATCH_COLOR, STATUS_HATCH_W);
+        }
+        HubDraw.clearMask();
     }
 
     /** MOD 名：整个地图底部的正中、两个黄按钮下方。 */
