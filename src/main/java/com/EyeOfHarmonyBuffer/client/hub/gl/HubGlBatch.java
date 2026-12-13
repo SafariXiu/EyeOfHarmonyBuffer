@@ -104,6 +104,8 @@ public final class HubGlBatch {
         // 帧首层深归零：以前 currentDepth 是跨帧残留的静态量，于是"第一个 setDepth 之前画的图元"
         // （背景网格）会沿用上一帧最后一层的层深（= Z_PANEL），被多抬了约 75 像素。
         currentDepth = 0f;
+        frameVertices = 0;
+        frameFlushes = 0;
         HubDrawOrderCheck.frameStart(currentDepth);
         // 每帧同步一次配置：改 hub.cfg 后 /eoh_reloadconfig 即可生效，不用重编译
         TILT = (float) Math.toRadians(com.EyeOfHarmonyBuffer.Config.HubConfig.uiTiltDeg);
@@ -269,6 +271,15 @@ public final class HubGlBatch {
     public static float depth() {
         return currentDepth;
     }
+
+    // ==================== 每帧仪表 ====================
+    // 只想回答两个问题：这一帧塞了多少顶点、切换了几次 draw call。
+    // 它们决定 CPU 侧的规模（顶点生成 + 状态提交），也是 JFR 里对不上的时候的参照物。
+
+    /** 本帧累计写入的顶点数（各次 flush 之和）。 */
+    public static int frameVertices;
+    /** 本帧 flush（= draw call）次数。 */
+    public static int frameFlushes;
 
     /** 调试期顺序检查的暂停/恢复，见 {@code HubDraw.pauseOrderCheck()}。发布版是空操作。 */
     public static void pauseOrderCheck() {
@@ -713,6 +724,8 @@ public final class HubGlBatch {
             return;
         }
         int verts = used / FLOATS_PER_VERT;
+        frameVertices += verts;
+        frameFlushes++;
         upload.clear();
         upload.put(DATA, 0, used);
         upload.flip();

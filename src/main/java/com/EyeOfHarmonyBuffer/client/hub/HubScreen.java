@@ -129,6 +129,24 @@ public class HubScreen extends GuiScreen {
     /** 自身绘制耗时统计：用来判断卡顿到底是不是这个界面造成的。 */
     private long frameAccumNanos;
     private int frameCount;
+    /** 仪表累计：顶点 / draw call / 字形，随上面那个 120 帧窗口一起结算。 */
+    private long statVertices;
+    private long statFlushes;
+    private long statGlyphs;
+    /**
+     * 最近 120 帧的自绘耗时（纳秒）。
+     *
+     * <p>只看平均值会被"偶发卡顿"带偏：如果 p50 是 80 µs、max 是 20 ms，那"平均 560 µs"
+     * 就不是"每帧都在算"，而是"偶尔被别的东西卡住"（GC、CPU 抢占、驱动等待）。
+     */
+    private final long[] frameSamples = new long[120];
+    private int frameSampleIdx;
+    /** 整个界面生命周期（本次打开）的累计，关闭时一次性打一行 INFO。 */
+    private long sessionNanos;
+    private long sessionFrames;
+    private long sessionVertices;
+    private long sessionFlushes;
+    private long sessionGlyphs;
 
     private String statusBiome = "";
     private String statusHeight = "";
@@ -260,6 +278,14 @@ public class HubScreen extends GuiScreen {
 
     @Override
     public void onGuiClosed() {
+        // 本次打开期间的汇总：一行 INFO，配合 JFR 录制对时间轴用
+        if (sessionFrames > 0) {
+            com.EyeOfHarmonyBuffer.EyeOfHarmonyBuffer.LOGGER.info(
+                "[EOHB][hub] session: {} frames, {} us/frame, {} verts/frame, {} flushes/frame, {} glyphs/frame, {} calls/s",
+                sessionFrames, sessionNanos / sessionFrames / 1000L, sessionVertices / sessionFrames,
+                sessionFlushes / sessionFrames, sessionGlyphs / sessionFrames,
+                sessionFrames * 1000L * Math.max(1L, sessionNanos / 1_000_000_000L));
+        }
         HubState.markClosed();
         mapView.close();
     }
@@ -513,12 +539,37 @@ public class HubScreen extends GuiScreen {
         super.drawScreen(mouseX, mouseY, partialTicks);
 
         // 自身耗时统计：每 120 帧打一次平均，用于判断卡顿归属
-        frameAccumNanos += System.nanoTime() - startedAt;
+        long frameNanos = System.nanoTime() - startedAt;
+        frameSamples[frameSampleIdx] = frameNanos;
+        if (++frameSampleIdx >= frameSamples.length) {
+            frameSampleIdx = 0;
+        }
+        frameAccumNanos += frameNanos;
+        sessionNanos += frameNanos;
+        sessionFrames++;
+        sessionVertices += HubGlBatch.frameVertices;
+        sessionFlushes += HubGlBatch.frameFlushes;
+        sessionGlyphs += com.EyeOfHarmonyBuffer.client.hub.text.HubTextRenderer.glyphsThisFrame();
+        statVertices += HubGlBatch.frameVertices;
+        statFlushes += HubGlBatch.frameFlushes;
+        statGlyphs += com.EyeOfHarmonyBuffer.client.hub.text.HubTextRenderer.glyphsThisFrame();
         if (++frameCount >= 120) {
-            com.EyeOfHarmonyBuffer.EyeOfHarmonyBuffer.LOGGER
-                .debug("[EOHB][hub] ui draw avg {} us/frame", frameAccumNanos / frameCount / 1000L);
+            // 这四个数就是"这一帧干了多少活"的完整画像：
+            //   时间 —— 本界面自绘耗时；顶点 —— CPU 侧规模；flush —— draw call 数；字形 —— 文字规模
+            long[] sorted = frameSamples.clone();
+            java.util.Arrays.sort(sorted);
+            long p50 = sorted[sorted.length / 2] / 1000L;
+            long p90 = sorted[(int) (sorted.length * 0.9)] / 1000L;
+            long max = sorted[sorted.length - 1] / 1000L;
+            com.EyeOfHarmonyBuffer.EyeOfHarmonyBuffer.LOGGER.debug(
+                "[EOHB][hub] ui draw avg {} us/frame (p50 {} / p90 {} / max {}), {} verts, {} flushes, {} glyphs",
+                frameAccumNanos / frameCount / 1000L, p50, p90, max, statVertices / frameCount,
+                statFlushes / frameCount, statGlyphs / frameCount);
             frameAccumNanos = 0L;
             frameCount = 0;
+            statVertices = 0L;
+            statFlushes = 0L;
+            statGlyphs = 0L;
         }
     }
     // ==================== 输入 ====================

@@ -62,7 +62,15 @@ public final class HubFont {
     private static int rowHeight;
     private static int version;
 
-    private static final Map<Character, Glyph> CACHE = new HashMap<>();
+    /**
+     * 字形缓存：按 char 的高字节分桶（256 × 256 槽），<b>桶按需分配</b>。
+     *
+     * <p>原来是 {@code HashMap<Character, Glyph>}：每次 {@code get(char)} 都会把 char
+     * <b>自动装箱</b>成 Character。Character 只缓存 0..127，而界面里大量中文，
+     * 于是"每个字每帧一次分配"（实测约 1.7 KB/帧，全是垃圾）。
+     * 换成数组后是两次下标访问，零分配。
+     */
+    private static final Glyph[][] CACHE = new Glyph[256][];
     private static final Map<String, Float> WIDTH_CACHE = new HashMap<>();
     /** 字偶距缓存：键 = (左字 << 16 | 右字)。 */
     private static final Map<Long, Float> KERN = new HashMap<>();
@@ -154,13 +162,20 @@ public final class HubFont {
         if (!ready()) {
             return null;
         }
-        Glyph g = CACHE.get(c);
-        if (g != null) {
-            return g;
+        Glyph[] bucket = CACHE[c >>> 8];
+        if (bucket != null) {
+            Glyph hit = bucket[c & 0xFF];
+            if (hit != null) {
+                return hit;
+            }
         }
-        g = rasterizeSdf(c);
+        Glyph g = rasterizeSdf(c);
         if (g != null) {
-            CACHE.put(c, g);
+            if (bucket == null) {
+                bucket = new Glyph[256];
+                CACHE[c >>> 8] = bucket;
+            }
+            bucket[c & 0xFF] = g;
         }
         return g;
     }

@@ -28,7 +28,14 @@ public final class HubText {
 
     private HubText() {}
 
+    /**
+     * 文字命令池：对象<b>复用</b>，只把 {@link #queued} 前面那段当有效。
+     *
+     * <p>原来是每帧 {@code QUEUE.add(new Cmd(...))} —— 界面每帧几十条文字，就是几十个短命对象。
+     */
     private static final List<Cmd> QUEUE = new ArrayList<>();
+    /** QUEUE 里当前有效的条数。 */
+    private static int queued;
     private static final float[] PROJ = new float[3];
 
     /** 当前裁剪矩形（无效时 x0 > x1）。部件画东西前 setClip，画完 clearClip。 */
@@ -39,19 +46,19 @@ public final class HubText {
 
     private static final class Cmd {
 
-        final String s;
-        final float x;
-        final float y;
-        final float size;
-        final float depth;
-        final int color;
+        String s;
+        float x;
+        float y;
+        float size;
+        float depth;
+        int color;
         /** 入队时的裁剪矩形（随文字一起保存，帧末按它逐像素裁剪）。 */
-        final float cx0;
-        final float cy0;
-        final float cx1;
-        final float cy1;
+        float cx0;
+        float cy0;
+        float cx1;
+        float cy1;
 
-        Cmd(String s, float x, float y, float size, float depth, int color, float cx0, float cy0, float cx1,
+        void set(String s, float x, float y, float size, float depth, int color, float cx0, float cy0, float cx1,
             float cy1) {
             this.s = s;
             this.x = x;
@@ -68,41 +75,44 @@ public final class HubText {
 
     /** 输出并清空队列。应在几何绘制全部结束之后调用。 */
     public static void flushText() {
-        if (QUEUE.isEmpty()) {
+        if (queued == 0) {
             return;
         }
         boolean gpu = HubFont.ready() && HubTextRenderer.ready();
         if (gpu) {
             HubTextRenderer.begin();
         }
-        for (Cmd c : QUEUE) {
-            // 任何字进不了图集（图集满 / 生僻字）→ 整串回退原版字体，绝不丢字
-            if (gpu && canEmit(c)) {
+        for (int i = 0; i < queued; i++) {
+            Cmd c = QUEUE.get(i);
+            boolean emitted = false;
+            if (gpu) {
+                // 记下写入位置：整串要么全进批、要么整体回退 ——
+                // 这样就不必先"预检一遍字形"再"发一遍"（那是每帧两倍的字形查找）。
+                int mark = HubTextRenderer.mark();
                 HubTextRenderer.setClip(c.cx0, c.cy0, c.cx1, c.cy1);
-                emitGlyphs(c);
-            } else {
+                emitted = emitGlyphs(c);
+                if (!emitted) {
+                    HubTextRenderer.rollback(mark);
+                }
+            }
+            if (!emitted) {
+                // 图集满 / 生僻字 / 着色器不可用 → 整串退回原版字体，绝不丢字
                 drawNow(c.s, c.x, c.y, c.size, c.depth, c.color);
             }
+            c.s = null;   // 断掉对字符串的引用，别把临时拼的文案留到下一帧
         }
         if (gpu) {
             HubTextRenderer.draw();
         }
-        QUEUE.clear();
+        queued = 0;
     }
 
-    /** 这一串是否**全部**字形都在图集里（顺带完成按需栅格化）。 */
-    private static boolean canEmit(Cmd c) {
-        for (int i = 0; i < c.s.length(); i++) {
-            char ch = c.s.charAt(i);
-            if (ch > 0xFFFF || HubFont.glyph(ch) == null) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /** 把一串文字拆成字形四边形，坐标是<b>设计空间</b>，投影交给着色器。 */
-    private static void emitGlyphs(Cmd c) {
+    /**
+     * 把一串文字拆成字形四边形，坐标是<b>设计空间</b>，投影交给着色器。
+     *
+     * @return false 表示有字形进不了图集 —— 调用方应回退整串（此时已发出的顶点必须回滚）
+     */
+    private static boolean emitGlyphs(Cmd c) {
         float advance = 0f;
         char prev = 0;
         int len = c.s.length();
@@ -110,15 +120,12 @@ public final class HubText {
             int cp = c.s.codePointAt(i);
             int next = i + Character.charCount(cp);
             HubFont.Glyph g = cp > 0xFFFF ? null : HubFont.glyph((char) cp);
-            // 字偶距：西文的 "AV"、"To" 之类要收紧一点，否则标题会显得松
-            if (i > 0 && cp <= 0xFFFF) {
-                advance += HubFont.kerningEm(prev, (char) cp) * c.size;
-            }
             if (g == null) {
-                // 理论上不会走到：canEmit 已经拦过一次。真到了这里就跳过这一格。
-                advance += c.size * 0.5f;
-                i = next;
-                continue;
+                return false;   // 进不了图集 → 让调用方回滚并整串回退
+            }
+            // 字偶距：西文的 "AV"、"To" 之类要收紧一点，否则标题会显得松
+            if (i > 0) {
+                advance += HubFont.kerningEm(prev, (char) cp) * c.size;
             }
             // 距离场与字号无关：矩形按 em 相对值 × 当前字号展开
             float x0 = c.x + advance + g.offXEm * c.size;
@@ -128,6 +135,7 @@ public final class HubText {
             prev = (char) cp;
             i = next;
         }
+        return true;
     }
 
     /**
@@ -156,7 +164,15 @@ public final class HubText {
             return;
         }
         if (HubGlBatch.active()) {
-            QUEUE.add(new Cmd(s, x, y, sizePx, HubGlBatch.depth(), argb, clipX0, clipY0, clipX1, clipY1));
+            Cmd c;
+            if (queued < QUEUE.size()) {
+                c = QUEUE.get(queued);
+            } else {
+                c = new Cmd();
+                QUEUE.add(c);
+            }
+            c.set(s, x, y, sizePx, HubGlBatch.depth(), argb, clipX0, clipY0, clipX1, clipY1);
+            queued++;
             return;
         }
         drawNow(s, x, y, sizePx, 0f, argb);

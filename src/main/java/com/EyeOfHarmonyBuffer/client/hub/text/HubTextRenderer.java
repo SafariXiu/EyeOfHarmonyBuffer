@@ -172,6 +172,25 @@ public final class HubTextRenderer {
         return id;
     }
 
+    /**
+     * 记下当前写入位置。配合 {@link #rollback(int)}：一串文字要么<b>整串</b>都进批，
+     * 要么整体回退 —— 这样就不需要先"预检一遍字形"再"再发一遍"。
+     */
+    public static int mark() {
+        return used;
+    }
+
+    /** 本帧提交的字形四边形数（仪表用）。 */
+    public static int glyphsThisFrame() {
+        return quads;
+    }
+
+    /** 回退到 {@link #mark()} 的位置（用于整串回退到原版字体）。 */
+    public static void rollback(int mark) {
+        used = mark;
+        quads = used / (VERTS_PER_QUAD * FLOATS_PER_VERT);
+    }
+
     /** 开始攒一帧的文字。 */
     public static void begin() {
         used = 0;
