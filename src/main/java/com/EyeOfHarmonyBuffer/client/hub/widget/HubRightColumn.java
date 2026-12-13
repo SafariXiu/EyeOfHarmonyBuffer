@@ -35,6 +35,23 @@ public final class HubRightColumn {
     private static final float OVERSCROLL_MAX = 288f;
     /** 回弹速度：每 tick 把剩余越界量收掉的比例（0.40 ≈ 0.5 秒内归位）。 */
     private static final float SPRING = 0.40f;
+    /** 惯性衰减：每 tick 速度乘多少（0.80）。 */
+    private static final float INERTIA_DECAY = 0.80f;
+    /** 松手时"甩出"速度的上限（设计像素 / tick）。 */
+    private static final float INERTIA_CAP = 80f;
+    /**
+     * 以上所有常量都是<b>每 tick（1/20 秒）</b>的语义。
+     *
+     * <p>连续量现在按真实帧间隔推进（见 {@link #advance}），换算方式：
+     * {@code ticks = dt × 20}，然后对"每 tick 乘一个系数"的量取该系数的 {@code ticks} 次方。
+     * 这样 20Hz 时代的手感一个字节都不用改。
+     */
+    private static final float TICKS_PER_SECOND = 20f;
+    /** 单帧最多按这么多秒推进：卡顿或暂停回来之后不要一口气跳一大段。 */
+    private static final float MAX_FRAME_SECONDS = 0.1f;
+
+    /** 上一帧的时间戳（纳秒）；0 表示还没开始。 */
+    private long lastAdvanceNanos;
 
     private float scroll;
     private float scrollVel;
@@ -168,61 +185,102 @@ public final class HubRightColumn {
     }
 
     /**
-     * 每 tick 推进拖动 / 惯性。
+     * 每 <b>tick</b>（20Hz）只处理<b>离散事件</b>：拖动结束、点击判定、甩出初速度。
      *
-     * @param designPerGui 设计单位 / GUI 单位（用于把鼠标位移换算成滚动量）
+     * <p>连续量（拖动位置、惯性衰减、越界回弹）已经移到 {@link #advance}，按真实帧间隔推进。
+     * 以前它们全在这里，于是 60fps 下滚动只有 20fps —— 拖动时内容一格一格地跳。
+     *
      * @return 本次松开时判定为点击的入口；没有则返回 null
      */
-    public HubEntry tick(int mouseGuiY, float designPerGui) {
+    public HubEntry tick(int mouseGuiY) {
         HubEntry clicked = null;
-
-        if (dragArmed) {
-            if (Mouse.isButtonDown(0)) {
-                if (Math.abs(mouseGuiY - dragAnchorY) > DRAG_THRESHOLD) {
-                    dragged = true;
-                }
-                float next = rubber(dragAnchorScroll + (dragAnchorY - mouseGuiY) / Math.max(1.0e-4f, designPerGui));
-                dragVel = (next - scroll) * 0.8f;
-                scroll = next;
-            } else {
-                dragArmed = false;
-                if (!dragged && pendingSlot >= 0 && pendingSlot < cards.size()) {
-                    clicked = cards.get(pendingSlot).entry();
-                }
-                pendingSlot = -1;
-                if (HubConfig.scrollInertia) {
-                    // 松手那一帧 scroll 还没被更新过，所以不能拿"本帧位移"当速度（那永远是 0）；
-                    // 用拖动过程中记下的最后一帧位移，并夹一下上限，避免猛甩。
-                    float v = dragVel;
-                    float cap = 80f;
-                    scrollVel = v > cap ? cap : (v < -cap ? -cap : v);
-                    if (Math.abs(scrollVel) < 0.5f) {
-                        scrollVel = 0f;
-                    }
-                }
+        if (!dragArmed || Mouse.isButtonDown(0)) {
+            return null;
+        }
+        // 松开：先确认"到底拖动过没有"，没拖动就当成点击
+        if (Math.abs(mouseGuiY - dragAnchorY) > DRAG_THRESHOLD) {
+            dragged = true;
+        }
+        dragArmed = false;
+        if (!dragged && pendingSlot >= 0 && pendingSlot < cards.size()) {
+            clicked = cards.get(pendingSlot).entry();
+        }
+        pendingSlot = -1;
+        if (HubConfig.scrollInertia) {
+            // 松手那一帧 scroll 已经被 advance() 更新到"鼠标所指的位置"，
+            // 所以甩出速度必须用拖动过程中记下的最后一帧位移（并夹一下上限，避免猛甩）。
+            float v = dragVel;
+            scrollVel = v > INERTIA_CAP ? INERTIA_CAP : (v < -INERTIA_CAP ? -INERTIA_CAP : v);
+            if (Math.abs(scrollVel) < 0.5f) {
+                scrollVel = 0f;
             }
         }
+        return clicked;
+    }
 
-        if (!dragArmed && scrollVel != 0f) {
-            scroll = rubber(scroll + scrollVel);
-            scrollVel *= 0.80f;
+    /**
+     * 每<b>帧</b>推进连续量：拖动位置、惯性、越界回弹。
+     *
+     * <p>为什么必须按帧：这些量直接决定"这一帧画在哪"。跑在 20Hz 的 tick 里时，
+     * 60fps 下每 3 帧才动一次，拖动/惯性就是 20fps 的。
+     *
+     * <p>换算方式：把帧间隔换成"多少个 tick"（{@code ticks = dt × 20}），
+     * 那么"每 tick 乘 k"的量在一帧里就是乘 {@code k^ticks}；
+     * 而"每 tick 加 v"的量在一帧里加 {@code v·(1 - k^ticks)/(1 - k)}。
+     * 所以 20Hz 时代的常量与手感<b>完全没有变</b>。
+     *
+     * @param mouseGuiY    鼠标在 GUI 坐标下的 y（与 {@link #beginDrag} 用的是同一套坐标）
+     * @param designPerGui 设计单位 / GUI 单位（把鼠标位移换算成滚动量）
+     */
+    public void advance(int mouseGuiY, float designPerGui) {
+        long now = System.nanoTime();
+        long prev = lastAdvanceNanos;
+        lastAdvanceNanos = now;
+        if (prev == 0L) {
+            return;
+        }
+        float dt = (now - prev) / 1.0e9f;
+        if (dt <= 0f) {
+            return;
+        }
+        if (dt > MAX_FRAME_SECONDS) {
+            dt = MAX_FRAME_SECONDS;
+        }
+        float ticks = dt * TICKS_PER_SECOND;
+
+        if (dragArmed) {
+            if (Math.abs(mouseGuiY - dragAnchorY) > DRAG_THRESHOLD) {
+                dragged = true;
+            }
+            // 拖动是"按锚点求绝对位置"，本身与帧率无关；这里只是把它挪到每帧算一次
+            float next = rubber(dragAnchorScroll + (dragAnchorY - mouseGuiY) / Math.max(1.0e-4f, designPerGui));
+            // 记成"每 tick 的位移"，松手时甩出的力度才和原来一样
+            dragVel = (next - scroll) / ticks * 0.8f;
+            scroll = next;
+            return;
+        }
+
+        if (scrollVel != 0f) {
+            // 原来每 tick：scroll += v; v *= 0.80
+            // 一帧 n 个 tick：位移 = v·(1 + 0.8 + … + 0.8^(n-1)) = v·(1 - 0.8^n) / 0.2
+            float q = (float) Math.pow(INERTIA_DECAY, ticks);
+            scroll = rubber(scroll + scrollVel * (1f - q) / (1f - INERTIA_DECAY));
+            scrollVel *= q;
             if (Math.abs(scrollVel) < 0.05f) {
                 scrollVel = 0f;
             }
         }
 
-        // 越界回弹：拖出边界后自己弹回去
-        if (!dragArmed) {
-            float max = maxScroll();
-            float target = scroll < 0f ? 0f : (scroll > max ? max : scroll);
-            if (target != scroll) {
-                scroll += (target - scroll) * SPRING;
-                if (Math.abs(target - scroll) < 0.3f) {
-                    scroll = target;
-                }
+        // 越界回弹：原来每 tick 把 gap 乘 0.60，一帧 n 个 tick 就是 gap × 0.6^n
+        float max = maxScroll();
+        float target = scroll < 0f ? 0f : (scroll > max ? max : scroll);
+        if (target != scroll) {
+            float q = (float) Math.pow(1f - SPRING, ticks);
+            scroll += (target - scroll) * (1f - q);
+            if (Math.abs(target - scroll) < 0.3f) {
+                scroll = target;
             }
         }
-        return clicked;
     }
 
     /**

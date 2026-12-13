@@ -390,8 +390,8 @@ public class HubScreen extends GuiScreen {
             return;
         }
 
-        // 右列自己推进拖动/惯性；松开时若判定为点击，把入口交回来激活
-        HubEntry clicked = rightColumn.tick(mouseGuiY(), scale);
+        // 右列每 tick 只处理"松开 / 点击判定 / 甩出初速度"；拖动与惯性走 drawScreen 的 advance()
+        HubEntry clicked = rightColumn.tick(mouseGuiY());
         if (clicked != null) {
             activate(clicked);
         }
@@ -461,6 +461,11 @@ public class HubScreen extends GuiScreen {
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
         long startedAt = System.nanoTime();
         layout();
+        // 右列的拖动/惯性/回弹必须按<b>真实帧间隔</b>推进：
+        // 以前它们跟 tick 一起跑，60fps 下滚动只有 20fps，拖动一格一格跳。
+        if (!closing) {
+            rightColumn.advance(mouseGuiY(), scale);
+        }
         // 视角跟随 / 整体缩放必须在 begin() 之前写入：uniform 是在 begin 里上传的
         applyViewFollow(mouseX, mouseY);
         float introT = introProgress();
