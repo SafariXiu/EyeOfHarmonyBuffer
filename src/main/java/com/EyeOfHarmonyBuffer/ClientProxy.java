@@ -4,8 +4,12 @@ import codechicken.nei.api.API;
 import com.EyeOfHarmonyBuffer.client.CommandOpenConfig;
 import com.EyeOfHarmonyBuffer.client.ExternalBlockTextures;
 import com.EyeOfHarmonyBuffer.client.OrundumConnectorHudHandler;
+import com.EyeOfHarmonyBuffer.client.hub.CommandHub;
+import com.EyeOfHarmonyBuffer.client.hub.HubClientEvents;
+import com.EyeOfHarmonyBuffer.client.hub.HubEntries;
 import com.EyeOfHarmonyBuffer.client.ReactorClientEventHandler;
 import com.EyeOfHarmonyBuffer.client.orbitalrailgun.RailgunClientEvents;
+import com.EyeOfHarmonyBuffer.client.renderer.block.RbmkChannelBatchRenderer;
 import com.EyeOfHarmonyBuffer.client.renderer.block.RbmkFuelChannelBlockRenderer;
 import com.EyeOfHarmonyBuffer.client.renderer.block.RenderOverdomainEndStyle;
 import com.EyeOfHarmonyBuffer.client.renderer.block.TileEntityForgeOfTheSkyCoreRenderer;
@@ -55,6 +59,8 @@ public class ClientProxy extends CommonProxy {
         // RBMK 燃料通道：8 格成型后由基座 TESR 绘制整根 FuelTube 模型，方块本体不变
         BlockRBMKRod.renderId = RenderingRegistry.getNextAvailableRenderId();
         RenderingRegistry.registerBlockHandler(BlockRBMKRod.renderId, RbmkFuelChannelBlockRenderer.INSTANCE);
+        // 确保批处理渲染器事件在首次渲染前注册（TESR 已空壳，不再负责触碰它）
+        RbmkChannelBatchRenderer.init();
         ClientRegistry.bindTileEntitySpecialRenderer(TileEntityRbmkFuelChannel.class, new TileEntityRbmkFuelChannelRenderer());
         // RBMK 通道 TE 的渲染包围盒随跳舞棒位动态变化，注册为 DYNAMIC（Angelica 每帧重算，不做缓存）
         try {
@@ -81,7 +87,7 @@ public class ClientProxy extends CommonProxy {
         hideDisallowedBottleFluids(GTCMItemList.LanTieFluidBottle.getItem());
         hideDisallowedBottleFluids(GTCMItemList.ZiJingZhiFluidBottle.getItem());
         hideDisallowedBottleFluids(GTCMItemList.GaoJingFluidBottle.getItem());
-        hideDisallowedBottleFluids(GTCMItemList.HeTongFluidBottle.getItem());
+        //hideDisallowedBottleFluids(GTCMItemList.HeTongFluidBottle.getItem()); // 未设计完成，暂不注册
         hideDisallowedBottleFluids(GTCMItemList.ChiTongGasTank.getItem());
 
         net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(new OrundumConnectorHudHandler());
@@ -101,6 +107,13 @@ public class ClientProxy extends CommonProxy {
             new com.EyeOfHarmonyBuffer.client.transition.TransitionRenderEvents();
         FMLCommonHandler.instance().bus().register(transitionEvents);
         MinecraftForge.EVENT_BUS.register(transitionEvents);
+
+        // Hub 主界面（ESC 拦截 + 入口表）：事件必须在 INPUT 阶段就位，所以放在 init
+        HubEntries.init();
+        HubClientEvents hubEvents = new HubClientEvents();
+        FMLCommonHandler.instance().bus().register(hubEvents);
+        MinecraftForge.EVENT_BUS.register(hubEvents);
+        ClientCommandHandler.instance.registerCommand(new CommandHub());
     }
 
     @SideOnly(Side.CLIENT)

@@ -5,7 +5,6 @@ import java.io.File;
 import com.EyeOfHarmonyBuffer.Config.Config;
 
 import com.EyeOfHarmonyBuffer.client.ExternalBlockTextures;
-import com.EyeOfHarmonyBuffer.common.item.ItemLoader;
 import cpw.mods.fml.common.event.FMLInitializationEvent;
 import cpw.mods.fml.common.event.FMLPostInitializationEvent;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
@@ -16,8 +15,6 @@ public class CommonProxy {
     // preInit "Run before anything else. Read your config, create blocks, items, etc, and register them with the
     // GameRegistry." (Remove if not needed)
     public void preInit(FMLPreInitializationEvent event) {
-
-        new ItemLoader(event);
 
         File configDir = new File(event.getModConfigurationDirectory(), "EyeOfHarmonyBuffer");
 
@@ -30,8 +27,15 @@ public class CommonProxy {
         File fluidsConfigFile = new File(configDir, "fluids.cfg");
         File MachineLoaderConfigFile = new File(configDir, "MachineLoaderConfig.cfg");
         File FieldManagerCacheConfig = new File(configDir, "FieldManagerConfigSpec.cfg");
+        File hubConfigFile = new File(configDir, "hub.cfg");
 
-        Config.init(mainConfigFile, itemsConfigFile, fluidsConfigFile, MachineLoaderConfigFile, FieldManagerCacheConfig);
+        Config.init(
+            mainConfigFile,
+            itemsConfigFile,
+            fluidsConfigFile,
+            MachineLoaderConfigFile,
+            FieldManagerCacheConfig,
+            hubConfigFile);
         System.out.println("Fuck You Config");
     }
 

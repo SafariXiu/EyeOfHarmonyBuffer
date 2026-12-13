@@ -166,3 +166,19 @@
 轨道炮（Orbital Railgun）相关代码与着色器移植自 [Mishkis/orbital-railgun](https://github.com/Mishkis/orbital-railgun)（MIT License），
 包括物品行为、打击状态机、客户端状态/事件处理、打击视觉渲染，以及 `gui.fsh` / `strike.fsh` / `chromatic_abjuration.fsh` 三个着色器。
 原许可证全文与移植清单见 `LICENSE-orbital-railgun.txt`。
+
+---
+
+## 🔤 内嵌字体
+
+Hub 界面（终末地风格主菜单）的文字使用 **HarmonyOS Sans SC** 渲染。
+
+- **版权**：Copyright 2021 Huawei Device Co., Ltd.
+- **许可证**：HarmonyOS Sans Fonts License Agreement
+- **使用方式**：字体文件**原样内嵌**于模组资源 `assets/eohb/font/HarmonyOS_Sans_SC.ttf`，
+  未做任何修改；运行时按需栅格化为字形距离场（SDF）图集供界面渲染
+- **许可证全文**：`LICENSE-harmonyos-sans.txt`（仓库根目录）；
+  随模组一同分发的副本位于 `assets/eohb/font/LICENSE-HarmonyOSSans.txt`
+
+> 依许可证要求声明：**本模组使用了 HarmonyOS Sans 字体。**
+> 该字体不单独分发，仅作为本模组的一部分随附提供。

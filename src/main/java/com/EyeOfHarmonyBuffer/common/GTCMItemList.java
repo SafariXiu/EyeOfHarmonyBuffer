@@ -159,6 +159,8 @@ public enum GTCMItemList {
     XiRangQiMainBlock,
     CleanGlass,
     CleanGlassGlow,
+    RBMKShield,
+    RBMKGraphite,
     XieYiYuanShiKuai,
     PureGlowBlock,
     PureGlowBlock_White,
@@ -344,7 +346,8 @@ public enum GTCMItemList {
     YeHuaMiXiJuTi,
     ZhuanZhiYanZu,
     ZhuanZhiYanJuKuai,
-    ForgeOfTheSkyCore;
+    ForgeOfTheSkyCore,
+    TrubineBlock;
 
 
     private boolean mHasNotBeenSet;
