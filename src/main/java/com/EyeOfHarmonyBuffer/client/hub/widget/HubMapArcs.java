@@ -186,6 +186,32 @@ public final class HubMapArcs {
     /** 每 360° 的细分段数，决定弧的平滑度。 */
     private static final int TESS = 240;
 
+    // ==================== 对外暴露的弧带几何（左列连接线要用） ====================
+
+    /** 弧带外半径。 */
+    public static float bandOuterRadius() {
+        return OUTER_RADIUS;
+    }
+
+    /** 弧带径向厚度。 */
+    public static float bandThickness() {
+        return THICKNESS;
+    }
+
+    /** 弧带所在的层深（连接线要降到这一层）。 */
+    public static float zBand() {
+        return ARC_Z;
+    }
+
+    /** 左侧弧带第 {@code i} 段（0 = 最下面）的起止角，返回 {start, end}。 */
+    public static float[] leftSegment(int i) {
+        float gapTotal = SPAN * LEFT_GAP_TOTAL;
+        float seg = (SPAN - gapTotal) / LEFT_SEGMENTS;
+        float gap = gapTotal / (LEFT_SEGMENTS - 1);
+        float start = LEFT_START + i * (seg + gap);
+        return new float[] { start, start + seg };
+    }
+
     public static void draw() {
         float cx = HubLayout.RING_CX;
         float cy = HubLayout.RING_CY;

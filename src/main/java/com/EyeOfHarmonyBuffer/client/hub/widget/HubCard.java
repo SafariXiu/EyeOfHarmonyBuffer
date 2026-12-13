@@ -77,7 +77,7 @@ public final class HubCard {
      */
     public void drawHugged(float xLTop, float xLBot, float yTop, float yBot, float xRTop, float xRBot) {
         HubShape face = new RoundedQuadShape(xLTop, xLBot, yTop, yBot, xRTop, xRBot, spec.radius);
-        paint(face, 1f, HubTheme.Z_PANEL, HubTheme.Z_LEFT_FRONT);
+        paint(face, 1f, HubTheme.Z_LEFT_BACK, HubTheme.Z_LEFT_FRONT);
 
         float cx = (xLTop + xLBot + xRTop + xRBot) * 0.25f;
         float h = yBot - yTop;

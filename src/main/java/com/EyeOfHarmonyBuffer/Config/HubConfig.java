@@ -60,7 +60,7 @@ public class HubConfig {
      * 界面俯角（度）。0 = 正对屏幕，越大越像"低头看一块表"。
      * 角度越大：顶部越收、底部越放、图层厚度感越强；过大会明显变形。
      */
-    public static int uiTiltDeg = 30;
+    public static int uiTiltDeg = 20;
 
     /**
      * 相机距离（设计空间）。越小透视越猛（近大远小越明显）。
@@ -72,7 +72,7 @@ public class HubConfig {
      * 层次增益：图层号 → 实际深度的放大倍数。
      * 越大，卡片浮得越高、层与层之间拉得越开。
      */
-    public static int uiDepthGain = 18;
+    public static int uiDepthGain = 22;
 
     /**
      * 地图样式：false = 按海拔分层着色（默认，能读出河谷/台地/山脊）；
@@ -143,7 +143,7 @@ public class HubConfig {
             .getBoolean(false);
 
         uiTiltDeg = config
-            .get("界面", "界面俯角", 30, "0 = 正对屏幕；越大越像低头看一块表（当前默认 30，可调范围 0~30）")
+            .get("界面", "界面俯角", 20, "0 = 正对屏幕；越大越像低头看一块表（当前默认 20，可调范围 0~30）")
             .setMinValue(0)
             .setMaxValue(30)
             .getInt();
@@ -155,7 +155,7 @@ public class HubConfig {
             .getInt();
 
         uiDepthGain = config
-            .get("界面", "层次增益", 18, "越大图层之间拉得越开、厚度感越强（建议 8~24）")
+            .get("界面", "层次增益", 22, "越大图层之间拉得越开、厚度感越强（建议 8~28）")
             .setMinValue(0)
             .setMaxValue(40)
             .getInt();

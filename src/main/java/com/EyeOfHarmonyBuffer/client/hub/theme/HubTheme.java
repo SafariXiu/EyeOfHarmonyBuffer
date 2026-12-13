@@ -44,6 +44,9 @@ public final class HubTheme {
     public static final float PANEL_RADIUS = 6f;
     public static final float PANEL_RING_W = 2f;
 
+    /** 左列卡片 → 弧带连接排线的颜色：灰板与正面之间的亮灰。 */
+    public static final int CARD_LINK = 0xFFADADA5;
+
     /** 卡片贴边细边的颜色。 */
     public static final int CARD_BORDER = 0x99FFFFFF;
     /** 底层：不透明灰板（无图标）。 */
@@ -77,7 +80,10 @@ public final class HubTheme {
     public static final float Z_SLOT_FRONT = 5f;
     public static final float Z_BOTTOM_BTN = 6f;
     public static final float Z_PANEL = 10f;
-    public static final float Z_LEFT_FRONT = 12f;
+    /** 左列卡片的<b>背板（灰板）</b>：比正面低一层，形成厚度。 */
+    public static final float Z_LEFT_BACK = 8f;
+    /** 左列卡片的<b>正面</b>：和顶栏/底栏同级。 */
+    public static final float Z_LEFT_FRONT = 10f;
     /** 卡片上的深色文字/图标。 */
     public static final int CARD_INK = 0xFF15180F;
 

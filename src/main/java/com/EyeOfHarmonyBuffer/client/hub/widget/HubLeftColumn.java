@@ -73,6 +73,9 @@ public final class HubLeftColumn {
             float xLBot = xRBot - width;
             card.drawHugged(xLTop, xLBot, yTop + dy, yBot + dy, xRTop, xRBot);
         }
+
+        // 卡片 → 左侧弧带的连接排线（画在卡片之后，板内的尾巴才能显出渐隐）
+        HubCardLinks.draw(dx, dy, introT);
     }
 
 }
