@@ -177,7 +177,7 @@ public final class HubGlQuad {
         float u0, float v0, float u1, float v1) {
         draw(x, y, x + w, y + h, textureId, tint, HubGlBatch.LAST_OFF_X, HubGlBatch.LAST_OFF_Y,
             HubGlBatch.LAST_SCALE, HubGlBatch.LAST_FRAME_W, HubGlBatch.LAST_FRAME_H, u0, v0, u1, v1, 0f,
-            HubGlBatch.z());
+            HubGlBatch.depth());
     }
 
     /** 共用实现：{@code round = 1} 圆盘、{@code 0} 方形。 */

@@ -276,10 +276,10 @@ public final class HubMapView {
         // 某个部件的层深被"抬"起来：p.z = z * DEPTH_GAIN，屏幕抬升 = p.z * sin(倾角) ——
         // 30° 倾角、层深 12 时就是 84 像素，表现为"箭头不在中心、严重偏北"。
         // 所以画标记前必须显式归零，画完再还原。
-        float prevZ = com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch.z();
-        HubDraw.setZ(0f);
+        float prevZ = com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch.depth();
+        HubDraw.setDepth(0f);
         drawPlayerMarker(mc, cx, cy);
-        HubDraw.setZ(prevZ);
+        HubDraw.setDepth(prevZ);
     }
 
     /**

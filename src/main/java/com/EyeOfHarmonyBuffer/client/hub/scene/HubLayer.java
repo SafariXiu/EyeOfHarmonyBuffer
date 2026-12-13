@@ -2,64 +2,97 @@ package com.EyeOfHarmonyBuffer.client.hub.scene;
 
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /**
- * 一个组：共享同一个<b>层深度</b>（命中平面）与默认绘制深度的若干部件。
+ * 一个图层：共享同一条<b>入场延迟</b>与命中平面的一组部件。
  *
- * <p>为什么要有"组"：
+ * <h3>两个字段，两个职责</h3>
  * <ul>
- *   <li><b>命中平面统一</b>：同一组的部件都在同一个深度上，鼠标反投影只算一次</li>
- *   <li><b>整体调优</b>：想整组上移/换层/加动效，只改这一个对象，不用追着各部件改</li>
- *   <li><b>顺序显式</b>：层的先后就是绘制顺序，不再隐含在 HubScreen 的调用次序里</li>
+ *   <li>{@link #order} —— 先后。场景按它升序提交，越小越先画（= 越靠后）。这是
+ *       <b>唯一</b>决定遮挡关系的东西（本界面没有深度缓冲）。</li>
+ *   <li>{@link #depth} —— 远近。只进投影；也是本层默认的命中反投影平面。</li>
  * </ul>
+ * 以前这两件事共用同一个 {@code z}，于是"调浮多高"会意外改掉遮挡关系。
+ *
+ * <h3>层内也可以分先后</h3>
+ * 一个层可以装多个 {@link Slot}，每个槽自带 {@code order} 与 {@code depth}，
+ * 构造时按 order 排好序。顶栏就是这样拆成 新闻卡(depth 6) → 面板(depth 10)
+ * → 浮空层(depth 14) 三段的 —— 先后由<b>数据</b>保证，不再依赖语句位置。
  */
 public final class HubLayer {
 
-    /** 调试用的名字。 */
-    public final String name;
-    /** 命中平面深度（与绘制时的 z 保持一致，否则点不准）。 */
-    public final float z;
-    private final List<HubPart> parts;
-    /** 开场延迟（秒）。0 表示跟根节点同步。 */
-    public final float introDelay;
+    /** 一个可绘制槽位：自己的先后与深度。 */
+    public static final class Slot {
 
-    public HubLayer(String name, float z, List<HubPart> parts) {
-        this(name, z, parts, 0f);
+        /** 层内先后，越小越先画。 */
+        public final int order;
+        /** 本槽的投影深度（覆盖层的默认深度）。 */
+        public final float depth;
+        public final HubPart part;
+
+        public Slot(int order, float depth, HubPart part) {
+            this.order = order;
+            this.depth = depth;
+            this.part = part;
+        }
     }
 
-    public HubLayer(String name, float z, List<HubPart> parts, float introDelay) {
+    /** 调试用的名字。 */
+    public final String name;
+    /** 图层先后（越小越先画）。 */
+    public final int order;
+    /** 本层默认深度：既进投影，也当命中反投影的平面。 */
+    public final float depth;
+    /** 开场延迟（0~1 归一化）。 */
+    public final float introDelay;
+
+    private final List<Slot> slots;
+
+    public HubLayer(String name, int order, float depth, float introDelay, Slot... slots) {
         this.name = name;
-        this.z = z;
-        this.parts = parts;
+        this.order = order;
+        this.depth = depth;
         this.introDelay = introDelay;
+        List<Slot> list = new ArrayList<>(slots.length);
+        for (Slot s : slots) {
+            list.add(s);
+        }
+        // 层内按 order 升序，保证"提交顺序 = 先后"
+        list.sort(Comparator.comparingInt(s -> s.order));
+        this.slots = list;
+    }
+
+    /** 便捷构造：单槽图层。 */
+    public static Slot slot(int order, float depth, HubPart part) {
+        return new Slot(order, depth, part);
     }
 
     public void draw(HubContext ctx) {
         if (ctx.introT < introDelay) {
             return;
         }
-        HubDraw.setZ(z);
-        // 先把坐标取成局部量：ctx.mouseFor(z) 返回的是<b>共享数组</b>，
-        // 某个部件若在 draw() 里问了别的深度平面（例如顶栏要按 Z_FLOAT 反投影），
-        // 这个数组会被就地覆盖，后面的部件就会拿到错的鼠标坐标。
-        float[] m = ctx.mouseFor(z);
+        float[] m = ctx.mouseFor(depth);
         float mx = m[0];
         float my = m[1];
-        for (HubPart p : parts) {
-            p.draw(ctx, mx, my);
+        for (Slot s : slots) {
+            // 每个槽自己设深度：层内也可以有深度差（顶栏就在用）
+            HubDraw.setDepth(s.depth);
+            s.part.draw(ctx, mx, my);
         }
     }
 
     /**
-     * 把按下事件分发给本层的部件（同层内后加的在上，先问）。
+     * 把按下事件分发给本层的部件（层内<b>后画</b>的在上面，先问）。
      *
      * @param x/y 已是本层平面上的布局坐标
      * @return true 表示已被消费
      */
     public boolean dispatchPress(HubContext ctx, float x, float y) {
-        for (int i = parts.size() - 1; i >= 0; i--) {
-            if (parts.get(i).onPress(ctx, x, y)) {
+        for (int i = slots.size() - 1; i >= 0; i--) {
+            if (slots.get(i).part.onPress(ctx, x, y)) {
                 return true;
             }
         }

@@ -3,6 +3,7 @@ package com.EyeOfHarmonyBuffer.client.hub.widget;
 import com.EyeOfHarmonyBuffer.client.hub.HubLayout;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
 import com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch;
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubDepth;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 
 /**
@@ -77,7 +78,7 @@ public final class HubMapArcs {
     private static final int ARC_COLOR = 0xCCFFFFFF;
 
     /** 弧带所在的层深（实际值是对着游戏调出来的，别按理论改）。 */
-    private static final float ARC_Z = HubTheme.Z_SLOT_FRONT;
+    private static final float ARC_Z = HubDepth.SLOT_FRONT;
     /**
      * 白弧的投影下移量（设计像素）。
      *
@@ -282,7 +283,7 @@ public final class HubMapArcs {
         float swing = sweepOffset();
 
         // 0) 最外层整圈细圆
-        HubDraw.setZ(OUTER_CIRCLE_Z);
+        HubDraw.setDepth(OUTER_CIRCLE_Z);
         HubDraw.ring(cx, cy, OUTER_CIRCLE_R, OUTER_CIRCLE_R - OUTER_CIRCLE_STROKE, OUTER_CIRCLE_COLOR, TESS);
 
         // 0.1) 两段大号空心弧
@@ -292,7 +293,7 @@ public final class HubMapArcs {
         drawDots(cx, cy, swing);
 
         // 0.2) 外围暗影大环
-        HubDraw.setZ(HALO_Z);
+        HubDraw.setDepth(HALO_Z);
         HubDraw.ring(cx, cy, HALO_OUTER, HALO_OUTER - HALO_THICKNESS, HALO_COLOR, TESS);
 
         // 0.5) 对向摆动的扫掠弧 + 跟随同步摆动的倒三角
@@ -306,11 +307,11 @@ public final class HubMapArcs {
         drawBeacon(cx, cy);
 
         // 1) 整圈细基准环：半径就是地图半径，压在地图边缘上
-        HubDraw.setZ(BASE_RING_Z);
+        HubDraw.setDepth(BASE_RING_Z);
         HubDraw.ring(cx, cy, HubLayout.RING_R, HubLayout.RING_R - BASE_RING_THICKNESS, BASE_RING_COLOR, TESS);
 
         // 2) 左右弧带（更高的层深，浮在基准环之上）
-        HubDraw.setZ(ARC_Z);
+        HubDraw.setDepth(ARC_Z);
         float rOut = OUTER_RADIUS;
         float rIn = OUTER_RADIUS - THICKNESS;
         // 2.0) 投影：整段弧的圆心下移 ARC_SHADOW_DY（纯平移，形状不变形）
@@ -328,7 +329,7 @@ public final class HubMapArcs {
      * <p>摆动量和扫掠弧共用（同步）。
      */
     private static void drawBigRing(float cx, float cy, float offset) {
-        HubDraw.setZ(BIG_Z);
+        HubDraw.setDepth(BIG_Z);
         float rOut = BIG_OUTER;
         float rIn = BIG_OUTER - BIG_THICKNESS;
         float half = BIG_SPAN * 0.5f;
@@ -344,7 +345,7 @@ public final class HubMapArcs {
      * 改任何一边的常量，小圆都会自动跟着走。
      */
     private static void drawDots(float cx, float cy, float offset) {
-        HubDraw.setZ(OUTER_CIRCLE_Z);
+        HubDraw.setDepth(OUTER_CIRCLE_Z);
         float rOut = DOT_DIAMETER * 0.5f;
         float rIn = rOut - DOT_STROKE;
         float fromEnd = BIG_SPAN * 0.5f - DOT_INSET;
@@ -381,14 +382,14 @@ public final class HubMapArcs {
         // 中段环：俯视是"缺两个口的圆"，平躺在这个高度上；
         // 摆动量直接取 sweepOffset()（和地图上那几段扫掠弧、倒三角、大环共用同一个相位/幅度），
         // 所以整张界面的动态是同步的 —— ±10°、余弦、20 秒一个来回。
-        HubDraw.setZ(BEACON_Z * BEACON_RING_AT);
+        HubDraw.setDepth(BEACON_Z * BEACON_RING_AT);
         float spin = sweepOffset();
         float half = BEACON_RING_GAP * 0.5f;
         HubDraw.arc(cx, cy, BEACON_RING_R, BEACON_RING_R - BEACON_RING_W, 90f + half + spin, 270f - half + spin,
             BEACON_RING_COLOR, 64);
         HubDraw.arc(cx, cy, BEACON_RING_R, BEACON_RING_R - BEACON_RING_W, 270f + half + spin, 450f - half + spin,
             BEACON_RING_COLOR, 64);
-        HubDraw.setZ(0f);
+        HubDraw.setDepth(0f);
     }
 
     /** 一段空心大弧：外沿 + 内沿两条 2px 弧，两端加径向封口，中间留空。 */
@@ -417,7 +418,7 @@ public final class HubMapArcs {
      * <p>相位用余弦：t=0 在<b>上端极值</b>，半周期到下端，一个周期回到上端。
      */
     private static void drawSweeps(float cx, float cy, float offset) {
-        HubDraw.setZ(SWEEP_Z);
+        HubDraw.setDepth(SWEEP_Z);
         float half = SWEEP_SPAN * 0.5f;
         float rOut = SWEEP_OUTER;
         float rIn = SWEEP_OUTER - SWEEP_THICKNESS;
@@ -443,7 +444,7 @@ public final class HubMapArcs {
      * 所以它垂直于界面平面立着，屏幕上是"上面两个角、下面一个尖"的倒三角。
      */
     private static void drawTriangles(float cx, float cy, float offset) {
-        HubDraw.setZ(SWEEP_Z);
+        HubDraw.setDepth(SWEEP_Z);
         float half = TRI_SIDE * 0.5f;
         for (int i = 0; i < TRI_COUNT; i++) {
             double rad = Math.toRadians(TRI_START + i * TRI_STEP + offset);
@@ -520,7 +521,7 @@ public final class HubMapArcs {
      * 所以改配置里的 tilt / depthGain 时，准星仍然是方的。
      */
     private static void drawSights() {
-        HubDraw.setZ(SIGHT_Z);
+        HubDraw.setDepth(SIGHT_Z);
         float ppz = pxPerZ();
         float half = SIGHT_WIDTH * 0.5f;
         float in = SIGHT_GAP * 0.5f;

@@ -6,6 +6,7 @@ import com.EyeOfHarmonyBuffer.client.hub.draw.HubIcons;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubShape;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 import com.EyeOfHarmonyBuffer.client.hub.spec.ArcButtonSpec;
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubDepth;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubMaterial;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import net.minecraft.util.StatCollector;
@@ -48,12 +49,12 @@ public final class HubArcButtons {
         int accent = hovered ? HubTheme.ACCENT_BRIGHT : HubTheme.ACCENT;
 
         // 1) 灰色侧面：更深一层、外扩 + 下移，同样是一颗完整按钮
-        HubDraw.setZ(HubTheme.Z_BOTTOM_BTN - 2f);
+        HubDraw.setDepth(HubDepth.BOTTOM_BTN - 2f);
         shell(face.grow(spec.sideExpand).translate(0f, spec.sideDy), HubTheme.CARD_PLATE, HubTheme.ACCENT,
             spec.sideOutlineGap);
 
         // 2) 本体：先半透明铺满（带材质网格），再把下沿实心覆盖上去（纯净，不加材质）。
-        HubDraw.setZ(HubTheme.Z_BOTTOM_BTN);
+        HubDraw.setDepth(HubDepth.BOTTOM_BTN);
         face.fill(hovered ? HubTheme.BTN_SOFT_HOVER : HubTheme.BTN_SOFT, HubMaterial.GRID);
 
         float top = face.topAtSplit();

@@ -7,6 +7,7 @@ import com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch;
 import com.EyeOfHarmonyBuffer.client.hub.gl.HubGlQuad;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 import com.EyeOfHarmonyBuffer.client.hub.spec.BottomBarSpec;
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubDepth;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.ITextureObject;
@@ -124,16 +125,16 @@ public final class HubBottomBar {
     }
 
     private void drawPlayerCard(Minecraft mc) {
-        HubDraw.setZ(HubTheme.Z_PANEL);
+        HubDraw.setDepth(HubDepth.PANEL);
         float x = spec.playerX + HubLayout.SHIFT_X;
         float top = HubLayout.BOTTOM_BAR_Y + spec.playerTopGap + bottomLeftDrop();
 
         // 灰板：同形外扩 2、向下 10、退一层 —— 与左列卡片同一套
-        HubDraw.setZ(HubTheme.Z_PANEL - PLAYER_PLATE_DZ);
+        HubDraw.setDepth(HubDepth.PANEL - PLAYER_PLATE_DZ);
         HubDraw.roundRect(x - PLAYER_PLATE_GROW, top - PLAYER_PLATE_GROW + PLAYER_PLATE_DY,
             spec.playerW + PLAYER_PLATE_GROW * 2f, spec.playerH + PLAYER_PLATE_GROW * 2f,
             PLAYER_RADIUS + PLAYER_PLATE_GROW, HubTheme.CARD_PLATE);
-        HubDraw.setZ(HubTheme.Z_PANEL);
+        HubDraw.setDepth(HubDepth.PANEL);
 
         // 面板缩进到描边内侧（和新闻卡同构）：描边成为卡片的最外轮廓，圆角也统一到 PLAYER_RADIUS
         HubDraw.roundRect(x + PLAYER_RING_W, top + PLAYER_RING_W, spec.playerW - PLAYER_RING_W * 2f,
@@ -252,7 +253,7 @@ public final class HubBottomBar {
     }
 
     private void drawPowerButton(float mx, float my) {
-        HubDraw.setZ(HubTheme.Z_PANEL);
+        HubDraw.setDepth(HubDepth.PANEL);
         float x = HubLayout.POWER_X;
         float y = HubLayout.POWER_Y + bottomLeftDrop();
         float w = HubLayout.POWER_W;
@@ -280,7 +281,7 @@ public final class HubBottomBar {
      * 竖黄条 → 群系 + 湿度 → 斜纹条（延伸到框中线）→ 高度大字 → 占位信息按钮。
      */
     private void drawStatusLine(String biome, String height) {
-        HubDraw.setZ(HubTheme.Z_PANEL);
+        HubDraw.setDepth(HubDepth.PANEL);
         float x = spec.statusX + HubLayout.SHIFT_X;
         float y = spec.statusY;
         float w = spec.statusW;
@@ -363,9 +364,9 @@ public final class HubBottomBar {
 
     /** MOD 名：整个地图底部的正中、两个黄按钮下方。 */
     private void drawLogo() {
-        HubDraw.setZ(HubTheme.Z_PANEL);
+        HubDraw.setDepth(HubDepth.PANEL);
         float cx = HubLayout.RING_CX;
         HubText.textCentered("EYE OF HARMONY", cx, spec.logoY, spec.logoSize, HubTheme.TEXT);
-        HubText.textCentered("BUFFER", cx, spec.logoY + 26f, spec.logoSubSize, HubTheme.TEXT_DIM);
+        HubText.textCentered("BUFFER", cx, spec.logoY + spec.logoSubDy, spec.logoSubSize, HubTheme.TEXT_DIM);
     }
 }

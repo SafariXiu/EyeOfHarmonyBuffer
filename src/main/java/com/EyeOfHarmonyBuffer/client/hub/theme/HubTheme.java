@@ -111,34 +111,10 @@ public final class HubTheme {
     public static final int BTN_SOLID = 0xF2D8C42A;
     public static final int BTN_SOLID_HOVER = 0xFFF0DC38;
 
-    // ==================== 图层深度（0 = 世界平面，越大越靠近观察者） ====================
-    /**
-     * 地图圆盘所在的平面。
-     *
-     * <p><b>任何必须"贴着地图"的装饰（主环、刻度、指北针）都必须用这个深度</b>。
-     * 原因：界面是斜视的，深度会被投影成<b>屏幕上的纵向位移</b> ——
-     * 30° 倾角、层次增益 18 时，z=2 就抬高 18 像素、z=4 抬高 37 像素，
-     * 半径还会被放大 2.4%。看起来就像"装饰偏移了"。
-     * 要厚度请用固定的 XY 偏移，别用深度差（见交接说明 §4.3）。
-     */
-    public static final float Z_MAP_PLANE = 0f;
-    public static final float Z_SLOT_PLATE = 3f;
-    public static final float Z_SLOT_FRONT = 5f;
-    public static final float Z_BOTTOM_BTN = 6f;
-    public static final float Z_PANEL = 10f;
-    /** 浮空层：货币 + 体力（原版里它们浮在所有元素之上）。 */
-    public static final float Z_FLOAT = 14f;
-    /**
-     * 新闻卡所在的层深（比顶栏其余元素低）。
-     *
-     * <p>白弧 → 新闻卡的那束排线从弧带层（{@link #Z_SLOT_FRONT}）爬到这一层收尾，
-     * 末端必须落在卡片的平面上才接得上；数值 6 只是"够低"，与 {@link #Z_BOTTOM_BTN} 同值纯属巧合。
-     */
-    public static final float Z_NEWS = 6f;
-    /** 左列卡片的<b>背板（灰板）</b>：比正面低一层，形成厚度。 */
-    public static final float Z_LEFT_BACK = 8f;
-    /** 左列卡片的<b>正面</b>：和顶栏/底栏同级。 */
-    public static final float Z_LEFT_FRONT = 10f;
+    // ==================== 图层深度 ====================
+    // 深度常量已独立到 {@link com.EyeOfHarmonyBuffer.client.hub.theme.HubDepth}：
+    // 它只管"看起来多远"，不管"谁先画"。顺序见 {@code HubOrder}。
+
     /** 卡片上的深色文字/图标。 */
     public static final int CARD_INK = 0xFF15180F;
 

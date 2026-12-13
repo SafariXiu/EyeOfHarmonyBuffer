@@ -8,6 +8,7 @@ import com.EyeOfHarmonyBuffer.client.hub.draw.HubIcons;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 import com.EyeOfHarmonyBuffer.client.hub.scene.HubContext;
 import com.EyeOfHarmonyBuffer.client.hub.spec.TopBarSpec;
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubDepth;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import net.minecraft.util.StatCollector;
 
@@ -92,30 +93,26 @@ public final class HubTopBar {
         this.spec = spec;
     }
 
-    public void draw(HubContext ctx) {
-        // 图标键与关闭键在 Z_PANEL 层：画在哪儿就在哪儿命中。
-        // 货币/体力被抬到了 Z_FLOAT，命中必须用同一深度平面反投影，否则悬停区域会偏出几十像素。
-        float[] panel = ctx.mouseFor(HubTheme.Z_PANEL);
-        final float mx = panel[0];
-        final float my = panel[1];
-        float[] floating = ctx.mouseFor(HubTheme.Z_FLOAT);
-        final float fmx = floating[0];
-        final float fmy = floating[1];
-        float introT = ctx.introT;
+    /**
+     * 顶栏第 1 段（深度 = {@link HubDepth#NEWS}）：新闻排线 + 新闻卡。
+     *
+     * <p>顶栏被拆成三段、各自带深度，由 {@code HubLayer} 按 order 排序后依次调用 ——
+     * "<b>新闻卡 → 面板 → 浮空层</b>"这个先后由<b>数据</b>保证，不再依赖语句位置。
+     * （以前这里混着 6/10/14 三种深度，顺序排错就会让远处的新闻卡盖住近处的货币。）
+     */
+    public void drawNewsLayer(HubContext ctx) {
+        // 轮播时钟每帧推一次；放在第一段里，保证整帧只推进一次
         news.update();
-
-        // ⚠ 不变量：层内也必须按层深【升序】提交。
-        //   这个界面没有深度缓冲，遮挡完全由"画的先后"决定；z 只影响投影位置与大小。
-        //   所以顺序 = 6 → 10 → 14，别按视觉直觉去改。调试期可用
-        //   -Deohb.hub.drawOrder=true 让 HubDrawOrderCheck 自动抓倒序。
-
-        // ---- z = Z_NEWS(6)：新闻卡，以及那条从弧带爬过来的排线（逐顶点自带 z，5 → 6）----
-        HubDraw.setZ(HubTheme.Z_NEWS);
-        HubNewsLink.draw(introT);
+        HubNewsLink.draw(ctx.introT);
         drawNewsCard(HubLayout.DESIGN_W - spec.newsRight);
+    }
 
-        // ---- z = Z_PANEL(10)：顶栏其余元素 ----
-        HubDraw.setZ(HubTheme.Z_PANEL);
+    /** 顶栏第 2 段（深度 = {@link HubDepth#PANEL}）：顶部分隔线、三个图标键、关闭键。 */
+    public void drawPanelLayer(HubContext ctx) {
+        // 这一段的元素都画在 PANEL 深度上，命中也在同一个平面反投影
+        float[] panel = ctx.mouseFor(HubDepth.PANEL);
+        float mx = panel[0];
+        float my = panel[1];
         HubDraw.rect(0f, 0f, HubLayout.DESIGN_W, 2f, HubTheme.LINE_SOFT);
         float sx = HubLayout.SHIFT_X;
         for (int i = 0; i < 3; i++) {
@@ -123,21 +120,26 @@ public final class HubTopBar {
             iconButton(spec.iconX0 + sx + i * spec.iconStep, spec.iconY, icon, mx, my);
         }
         drawCloseButton(mx, my);
+    }
 
-        // ---- z = Z_FLOAT(14)：浮空层（货币 / 体力），真的浮在更前面（更大的透视、更大的视差）----
-        HubDraw.setZ(HubTheme.Z_FLOAT);
-        // 只加一次常量锚点；此后这一层就按真实的 Z_FLOAT 参与透视与视差，不再跟随鼠标做任何补偿
+    /**
+     * 顶栏第 3 段（深度 = {@link HubDepth#FLOAT}）：货币 + 体力条。
+     *
+     * <p>它们真的浮在更前面（更大的透视、更大的视差），所以命中也要按这个平面反投影。
+     */
+    public void drawFloatLayer(HubContext ctx) {
+        float[] floating = ctx.mouseFor(HubDepth.FLOAT);
+        float fmx = floating[0];
+        float fmy = floating[1];
+        // 只加一次常量锚点；此后就按真实的 FLOAT 深度参与透视与视差，不跟随鼠标做补偿
         float anchorY = floatLayerAnchorY();
         drawCurrencies(spec.curY + anchorY, fmx, fmy);
         staminaPill(staminaX(), staminaY() + anchorY, spec.staW, spec.staRatio);
-
-        // 还原层深，别把状态漏给同层后续 / 下一帧
-        HubDraw.setZ(HubTheme.Z_PANEL);
     }
 
     /** 这一层（货币、体力条）相对地图平面<b>真的</b>抬了多高，单位是设计空间的"深度"。 */
     private static float floatLayerDepth() {
-        return (HubTheme.Z_FLOAT - HubTheme.Z_MAP_PLANE) * HubGlBatch.DEPTH_GAIN;
+        return (HubDepth.FLOAT - HubDepth.MAP_PLANE) * HubGlBatch.DEPTH_GAIN;
     }
 
     /**
@@ -196,10 +198,10 @@ public final class HubTopBar {
     private void iconButton(float cx, float cy, String iconId, float mx, float my) {
         boolean hovered = (mx - cx) * (mx - cx) + (my - cy) * (my - cy) <= spec.iconHit * spec.iconHit;
         // 灰板：同一形状、整体下移（距离 = 左列大按钮灰板的一半）、退一层
-        float z = HubGlBatch.z();
-        HubDraw.setZ(z - ICON_PLATE_DZ);
+        float z = HubGlBatch.depth();
+        HubDraw.setDepth(z - ICON_PLATE_DZ);
         HubIcons.draw(iconId, cx, cy + ICON_PLATE_DY, spec.iconGlyph, HubTheme.CARD_PLATE);
-        HubDraw.setZ(z);
+        HubDraw.setDepth(z);
         HubIcons.draw(iconId, cx, cy, spec.iconGlyph, hovered ? HubTheme.ACCENT : HubTheme.TEXT);
         // 图标正下方 8px 处一条等长的灰板条（颜色/透明度和灰板一致）
         float half = spec.iconGlyph * 0.5f;
@@ -280,8 +282,7 @@ public final class HubTopBar {
     }
 
     private void drawNewsCard(float x) {
-        // 降到 Z_NEWS：顶栏其余元素仍在 Z_PANEL，白弧排线的末端要落在卡片这个平面上才接得上
-        HubDraw.setZ(HubTheme.Z_NEWS);
+        // 深度由调用方的槽位提供（HubDepth.NEWS）：白弧排线的末端要落在卡片这个平面上才接得上
         float y = spec.newsY;
         float w = spec.newsW;
         float h = spec.newsH;
@@ -313,7 +314,6 @@ public final class HubTopBar {
         HubIcons.draw("hex", px + NEWS_ART_ICON_X, py + NEWS_ART_ICON_Y, NEWS_ART_ICON_SIZE, HubTheme.LINE_SOFT);
         // 轮播内容（滑动）+ 页面内的点阵扫描条 + 卡片外侧的指示条
         news.draw(px, py, pw, ph, px, y + h + 3f, pw);
-        HubDraw.setZ(HubTheme.Z_PANEL);
     }
 
     private void drawCloseButton(float mx, float my) {

@@ -2,6 +2,7 @@ package com.EyeOfHarmonyBuffer.client.hub.widget;
 
 import com.EyeOfHarmonyBuffer.client.hub.HubLayout;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubDepth;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 
 /**
@@ -136,7 +137,7 @@ public final class HubNewsLink {
             out[i][0] = raw[i][0];
             out[i][1] = raw[i][1];
             // 沿线的弧长线性爬升：白弧层 → 卡片层。这就是"它得爬上去"的那段。
-            out[i][2] = zBand + (HubTheme.Z_NEWS - zBand) * along;
+            out[i][2] = zBand + (HubDepth.NEWS - zBand) * along;
             out[i][3] = ramp(cum[i]);
         }
         return out;

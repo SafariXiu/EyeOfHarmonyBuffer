@@ -43,7 +43,7 @@ public final class HubText {
         final float x;
         final float y;
         final float size;
-        final float z;
+        final float depth;
         final int color;
         /** 入队时的裁剪矩形（随文字一起保存，帧末按它逐像素裁剪）。 */
         final float cx0;
@@ -51,12 +51,13 @@ public final class HubText {
         final float cx1;
         final float cy1;
 
-        Cmd(String s, float x, float y, float size, float z, int color, float cx0, float cy0, float cx1, float cy1) {
+        Cmd(String s, float x, float y, float size, float depth, int color, float cx0, float cy0, float cx1,
+            float cy1) {
             this.s = s;
             this.x = x;
             this.y = y;
             this.size = size;
-            this.z = z;
+            this.depth = depth;
             this.color = color;
             this.cx0 = cx0;
             this.cy0 = cy0;
@@ -80,7 +81,7 @@ public final class HubText {
                 HubTextRenderer.setClip(c.cx0, c.cy0, c.cx1, c.cy1);
                 emitGlyphs(c);
             } else {
-                drawNow(c.s, c.x, c.y, c.size, c.z, c.color);
+                drawNow(c.s, c.x, c.y, c.size, c.depth, c.color);
             }
         }
         if (gpu) {
@@ -122,7 +123,7 @@ public final class HubText {
             // 距离场与字号无关：矩形按 em 相对值 × 当前字号展开
             float x0 = c.x + advance + g.offXEm * c.size;
             float y0 = c.y + g.offYEm * c.size;
-            HubTextRenderer.glyph(x0, y0, x0 + g.quadWEm * c.size, y0 + g.quadHEm * c.size, c.z, g, c.color);
+            HubTextRenderer.glyph(x0, y0, x0 + g.quadWEm * c.size, y0 + g.quadHEm * c.size, c.depth, g, c.color);
             advance += g.advanceEm * c.size;
             prev = (char) cp;
             i = next;
@@ -155,7 +156,7 @@ public final class HubText {
             return;
         }
         if (HubGlBatch.active()) {
-            QUEUE.add(new Cmd(s, x, y, sizePx, HubGlBatch.z(), argb, clipX0, clipY0, clipX1, clipY1));
+            QUEUE.add(new Cmd(s, x, y, sizePx, HubGlBatch.depth(), argb, clipX0, clipY0, clipX1, clipY1));
             return;
         }
         drawNow(s, x, y, sizePx, 0f, argb);
@@ -175,7 +176,7 @@ public final class HubText {
      *
      * <p>只有在内嵌字体或字形着色器不可用时才会走到这里。
      */
-    private static void drawNow(String s, float x, float y, float sizePx, float z, int argb) {
+    private static void drawNow(String s, float x, float y, float sizePx, float depth, int argb) {
         if (!HubGlBatch.enabled()) {
             float scale = sizePx / 8f;
             GL11.glPushMatrix();
@@ -193,7 +194,7 @@ public final class HubText {
             String glyph = s.substring(i, next);
             float w = fallbackWidth(glyph, sizePx);
             if (w > 0.001f && !glyph.trim().isEmpty()) {
-                HubGlBatch.project(x + advance, y, z, PROJ);
+                HubGlBatch.project(x + advance, y, depth, PROJ);
                 float scale = sizePx * PROJ[2] / 8f;
                 GL11.glPushMatrix();
                 GL11.glTranslatef(PROJ[0], PROJ[1], 0f);

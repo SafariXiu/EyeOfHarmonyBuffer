@@ -2,6 +2,7 @@ package com.EyeOfHarmonyBuffer.client.hub.widget;
 
 import com.EyeOfHarmonyBuffer.client.hub.HubLayout;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubDepth;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 
 /**
@@ -82,7 +83,7 @@ public final class HubCardLinks {
         float ux = 1f;
         float uy = 0f;
 
-        float zPlate = HubTheme.Z_LEFT_BACK;
+        float zPlate = HubDepth.LEFT_BACK;
         float zBand = HubMapArcs.zBand();
         float radius = HubMapArcs.bandOuterRadius();
 

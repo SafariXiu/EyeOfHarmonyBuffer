@@ -8,12 +8,14 @@ import com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch;
 import com.EyeOfHarmonyBuffer.client.hub.map.HubMapView;
 import com.EyeOfHarmonyBuffer.client.hub.scene.HubContext;
 import com.EyeOfHarmonyBuffer.client.hub.scene.HubLayer;
+import com.EyeOfHarmonyBuffer.client.hub.scene.HubOrder;
 import com.EyeOfHarmonyBuffer.client.hub.scene.HubPart;
 import com.EyeOfHarmonyBuffer.client.hub.scene.HubParts;
 import com.EyeOfHarmonyBuffer.client.hub.spec.ArcButtonSpec;
 import com.EyeOfHarmonyBuffer.client.hub.spec.BottomBarSpec;
 import com.EyeOfHarmonyBuffer.client.hub.spec.CardSpec;
 import com.EyeOfHarmonyBuffer.client.hub.spec.TopBarSpec;
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubDepth;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubMaterial;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import com.EyeOfHarmonyBuffer.client.hub.widget.HubArcButtons;
@@ -147,82 +149,96 @@ public class HubScreen extends GuiScreen {
         rightColumn = new HubRightColumn(rightCards);
         leftColumn = new HubLeftColumn(leftCards);
 
-        // 图层在这里注册；真正的绘制顺序由下面的 z 排序决定。
-        // 地图两侧的弧带和圆盘同平面，z=0 会让它排在最前 = 紧跟地图之后绘制。
-        layers.add(
-            layerAt("mapArcs", HubTheme.Z_SLOT_FRONT, HubLayout.RING_CY, HubParts.of((ctx, mx, my) -> {
-                // 这一层把 z 当"抬高几像素"用（同心圆环，形状互不相交但包围盒全重叠），
-                // 所以不参与调试期的"顺序必须按层深升序"检查。
+        // 图层在这里注册。两个字段各管一件事：
+        //   order —— 先后（遮挡全靠它，见 HubOrder）
+        //   depth —— 远近（只进投影，见 HubDepth）
+        // 每层可以装多个 part，各自带 order/depth：顶栏就是这么拆成新闻卡/面板/浮空层三段的。
+        layers.add(layerAt("mapArcs", HubOrder.MAP_ARCS, HubDepth.MAP_PLANE, HubLayout.RING_CY,
+            HubLayer.slot(0, HubDepth.MAP_PLANE, HubParts.of((ctx, mx, my) -> {
+                // 这一层的深度是"抬高几像素"（同心圆环），不是叠放次序，所以不参与顺序检查
                 HubDraw.pauseOrderCheck();
                 HubMapArcs.draw();
                 HubDraw.resumeOrderCheck();
-            })));
-        layers.add(layer("left", HubTheme.Z_LEFT_FRONT, HubParts.of((ctx, mx, my) -> leftColumn.draw(mx, my, ctx.introT),
-            (ctx, mx, my) -> {
-                int i = leftColumn.findCard(mx, my);
-                if (i < 0) {
-                    return false;
-                }
-                activate(leftCards.get(i).entry());
-                return true;
-            })));
+            }))));
 
-        layers.add(layer("right", HubTheme.Z_SLOT_FRONT, HubParts.of((ctx, mx, my) -> rightColumn.draw(mx, my, ctx.introT),
-            (ctx, mx, my) -> {
-                if (!rightColumn.inViewport(mx, my)) {
-                    return false;
-                }
-                rightColumn.beginDrag(mx, my, ctx.mouseGuiY);
-                return true;
-            })));
+        layers.add(layer("left", HubOrder.LEFT, HubDepth.LEFT_FRONT,
+            HubLayer.slot(0, HubDepth.LEFT_FRONT, HubParts.of((ctx, mx, my) -> leftColumn.draw(mx, my, ctx.introT),
+                (ctx, mx, my) -> {
+                    int i = leftColumn.findCard(mx, my);
+                    if (i < 0) {
+                        return false;
+                    }
+                    activate(leftCards.get(i).entry());
+                    return true;
+                }))));
 
-        layers.add(layerAt("buttons", HubTheme.Z_BOTTOM_BTN, HubLayout.BOTTOM_BAR_Y - 140f,
-            HubParts.of((ctx, mx, my) -> buttons.draw(mx, my))));
+        layers.add(layer("right", HubOrder.RIGHT, HubDepth.SLOT_FRONT,
+            HubLayer.slot(0, HubDepth.SLOT_FRONT, HubParts.of((ctx, mx, my) -> rightColumn.draw(mx, my, ctx.introT),
+                (ctx, mx, my) -> {
+                    if (!rightColumn.inViewport(mx, my)) {
+                        return false;
+                    }
+                    rightColumn.beginDrag(mx, my, ctx.mouseGuiY);
+                    return true;
+                }))));
 
-        layers.add(layerAt("top", HubTheme.Z_PANEL, 0f, HubParts.of((ctx, mx, my) -> topBar.draw(ctx),
-            (ctx, mx, my) -> {
-                if (!topBar.hitClose(mx, my)) {
-                    return false;
-                }
-                requestClose(false);
-                return true;
-            })));
+        layers.add(layerAt("buttons", HubOrder.BUTTONS, HubDepth.BOTTOM_BTN, HubLayout.BOTTOM_BAR_Y - 140f,
+            HubLayer.slot(0, HubDepth.BOTTOM_BTN, HubParts.of((ctx, mx, my) -> buttons.draw(mx, my)))));
 
-        layers.add(layerAt("bottom", HubTheme.Z_PANEL, HubLayout.BOTTOM_BAR_Y,
-            HubParts.of((ctx, mx, my) -> bottomBar.draw(ctx.mc, mx, my, statusBiome, statusHeight),
+        // 顶栏三段：新闻卡(6) → 面板元素(10) → 浮空层(14)。
+        // 一个图层里混三种深度 —— 先后交给 order、远近交给 depth，互不干扰。
+        layers.add(layerAt("top", HubOrder.TOP, HubDepth.PANEL, 0f,
+            HubLayer.slot(0, HubDepth.NEWS, HubParts.of((ctx, mx, my) -> topBar.drawNewsLayer(ctx))),
+            HubLayer.slot(1, HubDepth.PANEL, HubParts.of((ctx, mx, my) -> topBar.drawPanelLayer(ctx),
+                (ctx, mx, my) -> {
+                    if (!topBar.hitClose(mx, my)) {
+                        return false;
+                    }
+                    requestClose(false);
+                    return true;
+                })),
+            HubLayer.slot(2, HubDepth.FLOAT, HubParts.of((ctx, mx, my) -> topBar.drawFloatLayer(ctx)))));
+
+        layers.add(layerAt("bottom", HubOrder.BOTTOM, HubDepth.PANEL, HubLayout.BOTTOM_BAR_Y,
+            HubLayer.slot(0, HubDepth.PANEL, HubParts.of(
+                (ctx, mx, my) -> bottomBar.draw(ctx.mc, mx, my, statusBiome, statusHeight),
                 (ctx, mx, my) -> {
                     if (!bottomBar.hitPower(mx, my)) {
                         return false;
                     }
                     requestClose(true);
                     return true;
-                })));
+                }))));
 
-        // 绘制顺序 = 层深顺序：小 z 先画、大 z 后画。
-        // 这里没有深度缓冲，后画的必然覆盖先画的 —— 只有排过序，
-        // "层深"才真正等于"前后关系"（否则注册顺序会悄悄压过 z）。
-        // 同 z 的层保持注册顺序（List.sort 是稳定排序）。
-        layers.sort((a, b) -> Float.compare(a.z, b.z));
+        // 提交顺序 = order 升序。这个界面没有深度缓冲，后画的必然覆盖先画的，
+        // 所以 order 就是遮挡关系；depth 只进投影，完全不参与排序。
+        // （List.sort 是稳定排序，同 order 时保持注册顺序。）
+        layers.sort((a, b) -> Integer.compare(a.order, b.order));
 
-        // 命中顺序正好相反：深度高的先问，保证"看得见的最上面"先响应
-        hitOrder.addAll(layers);
-        hitOrder.sort((a, b) -> Float.compare(b.z, a.z));
+        // 命中顺序 = 绘制顺序的逆序：画得最晚的（视觉最上面）先响应。
+        // 以前是"按 depth 降序"，那只是碰巧和逆序相等 —— left/top/bottom 三层 depth 相同，
+        // 稳定排序让它们保持注册顺序，于是最下面画的 bottom 反而最后被问。
+        hitOrder.clear();
+        for (int i = layers.size() - 1; i >= 0; i--) {
+            hitOrder.add(layers.get(i));
+        }
     }
 
-    private static HubLayer layer(String name, float z,
-        HubPart part) {
-        return new HubLayer(name, z,
-            java.util.Collections.singletonList(part));
+    /** 无入场延迟的图层。 */
+    private static HubLayer layer(String name, int order, float depth,
+        HubLayer.Slot... slots) {
+        return new HubLayer(name, order, depth, 0f, slots);
     }
 
     /**
-     * 带入场延迟的图层：{@code y} 决定它在"从上到下"序列里的位置。
+     * 带入场延迟的图层：{@code introY} 决定它在"从上到下"序列里的位置。
      *
      * <p>{@link HubLayer#draw} 里就是一句 {@code introT < introDelay 则不画}，
      * 所以入场时到点直接出现（闪烁、不淡入），退场时倒着消失。
      */
-    private static HubLayer layerAt(String name, float z, float y, HubPart part) {
-        return new HubLayer(name, z, java.util.Collections.singletonList(part), HubLayout.introDelayForY(y));
+    private static HubLayer layerAt(String name, int order, float depth, float introY,
+        HubLayer.Slot... slots) {
+        return new HubLayer(name, order, depth, HubLayout.introDelayForY(introY), slots);
     }
 
     @Override
@@ -540,7 +556,7 @@ public class HubScreen extends GuiScreen {
 
         int wheel = Mouse.getEventDWheel();
         if (wheel != 0) {
-            float[] slot = ctx.mouseFor(HubTheme.Z_SLOT_FRONT);
+            float[] slot = ctx.mouseFor(HubDepth.SLOT_FRONT);
             if (rightColumn.inViewport(slot[0], slot[1])) {
                 rightColumn.wheel(wheel > 0);
             }
@@ -549,7 +565,7 @@ public class HubScreen extends GuiScreen {
         if (Mouse.getEventButtonState() && Mouse.getEventButton() == 0) {
             // 按 z 从高到低问每个层，第一个消费掉的生效 —— 加部件不用改这里
             for (HubLayer layer : hitOrder) {
-                float[] m = ctx.mouseFor(layer.z);
+                float[] m = ctx.mouseFor(layer.depth);
                 if (layer.dispatchPress(ctx, m[0], m[1])) {
                     return;
                 }

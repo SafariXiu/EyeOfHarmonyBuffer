@@ -77,7 +77,7 @@ public final class HubGlBatch {
     private static boolean maskOn;
     private static boolean lineOn;
     /** 当前绘制的图层深度（由调用方设定，写进每个顶点）。 */
-    private static float currentZ;
+    private static float currentDepth;
     private static FloatBuffer upload;
     private static boolean failed;
     private static boolean started;
@@ -101,10 +101,10 @@ public final class HubGlBatch {
         saveState();
         started = true;
         used = 0;
-        // 帧首层深归零：以前 currentZ 是跨帧残留的静态量，于是"第一个 setZ 之前画的图元"
+        // 帧首层深归零：以前 currentDepth 是跨帧残留的静态量，于是"第一个 setDepth 之前画的图元"
         // （背景网格）会沿用上一帧最后一层的层深（= Z_PANEL），被多抬了约 75 像素。
-        currentZ = 0f;
-        HubDrawOrderCheck.frameStart(currentZ);
+        currentDepth = 0f;
+        HubDrawOrderCheck.frameStart(currentDepth);
         // 每帧同步一次配置：改 hub.cfg 后 /eoh_reloadconfig 即可生效，不用重编译
         TILT = (float) Math.toRadians(com.EyeOfHarmonyBuffer.Config.HubConfig.uiTiltDeg);
         CAM_DIST = Math.max(200f, com.EyeOfHarmonyBuffer.Config.HubConfig.uiCamDist);
@@ -257,17 +257,17 @@ public final class HubGlBatch {
         out[1] = py + 540f;
     }
 
-    /** 设定后续图元所在的图层深度。 */
-    public static void setZ(float z) {
-        if (z == currentZ) {
+    /** 设定后续图元的投影深度（只影响透视，不影响遮挡）。 */
+    public static void setDepth(float depth) {
+        if (depth == currentDepth) {
             return;
         }
-        HubDrawOrderCheck.zChanged(z, used);
-        currentZ = z;
+        HubDrawOrderCheck.depthChanged(depth, used);
+        currentDepth = depth;
     }
 
-    public static float z() {
-        return currentZ;
+    public static float depth() {
+        return currentDepth;
     }
 
     /** 调试期顺序检查的暂停/恢复，见 {@code HubDraw.pauseOrderCheck()}。发布版是空操作。 */
@@ -276,7 +276,7 @@ public final class HubGlBatch {
     }
 
     public static void resumeOrderCheck() {
-        HubDrawOrderCheck.resume(used, currentZ);
+        HubDrawOrderCheck.resume(used, currentDepth);
     }
 
     // ---- 透视参数（可按配置覆盖） ----
@@ -443,7 +443,7 @@ public final class HubGlBatch {
     /**
      * 三角形，<b>每个顶点带自己的层深</b>。
      *
-     * <p>常规图元都平铺在界面平面上（同一 {@link #setZ 层深}），
+     * <p>常规图元都平铺在界面平面上（同一 {@link #setDepth 投影深度}），
      * 这个图元用来画<b>垂直于界面平面</b>的东西（"立起来"的面）：
      * 例如底边抬到 {@code z=H}、顶点压在 {@code z=0}，
      * 在 30° 倾角下顶点每 1 单位层深会被抬升约 9 像素，看起来就是竖着的一片。
@@ -547,7 +547,7 @@ public final class HubGlBatch {
         int i = used;
         DATA[i] = x;
         DATA[i + 1] = y;
-        DATA[i + 2] = currentZ;
+        DATA[i + 2] = currentDepth;
         DATA[i + 3] = r;
         DATA[i + 4] = g;
         DATA[i + 5] = b;

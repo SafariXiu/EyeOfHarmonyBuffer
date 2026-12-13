@@ -15,7 +15,7 @@ import java.util.Set;
  * 直到某天布局一改才露出来。
  *
  * <h3>它怎么判</h3>
- * 每次 {@code setZ()} 或 {@code flush()} 就把"上一段同层深的几何"封口，扫出它的设计空间包围盒；
+ * 每次 {@code setDepth()} 或 {@code flush()} 就把"上一段同层深的几何"封口，扫出它的设计空间包围盒；
  * 一帧结束时两两比较：若 A 先提交、{@code z} 更高、包围盒重叠面积够大，就报一条 warning
  * （同一条只报一次，避免刷屏）。
  *
@@ -58,7 +58,7 @@ final class HubDrawOrderCheck {
     private static boolean frameActive;
     private static boolean suspended;
     private static boolean runOpen;
-    private static float curZ;
+    private static float curDepth;
     private static int curStart;
 
     private static final Set<String> REPORTED = new HashSet<>();
@@ -68,16 +68,16 @@ final class HubDrawOrderCheck {
 
     /**
      * 一帧开始。{@code startZ} 是 {@code HubGlBatch} 帧首的层深（脏数据会被 {@code begin()} 归零），
-     * 必须先开一段，否则"第一个 setZ 之前就画出去"的几何（背景网格）不会被记录。
+     * 必须先开一段，否则"第一个 setDepth 之前就画出去"的几何（背景网格）不会被记录。
      */
-    static void frameStart(float startZ) {
+    static void frameStart(float startDepth) {
         if (!ENABLED) {
             return;
         }
         frameActive = true;
         suspended = false;
         runs = 0;
-        curZ = startZ;
+        curDepth = startDepth;
         curStart = 0;
         runOpen = true;
     }
@@ -96,23 +96,23 @@ final class HubDrawOrderCheck {
         suspended = true;
     }
 
-    static void resume(int cursor, float z) {
+    static void resume(int cursor, float depth) {
         if (!ENABLED || !frameActive) {
             return;
         }
         suspended = false;
-        curZ = z;
+        curDepth = depth;
         curStart = cursor;
         runOpen = true;
     }
 
-    /** {@code HubGlBatch.setZ()} 调用：封存上一段，开始一段新的。 */
-    static void zChanged(float z, int cursor) {
+    /** {@code HubGlBatch.setDepth()} 调用：封存上一段，开始一段新的。 */
+    static void depthChanged(float depth, int cursor) {
         if (!ENABLED || !frameActive || suspended) {
             return;
         }
         closeRun(cursor);
-        curZ = z;
+        curDepth = depth;
         curStart = cursor;
         runOpen = true;
     }
@@ -204,7 +204,7 @@ final class HubDrawOrderCheck {
             }
             return;
         }
-        RUN_Z[runs] = curZ;
+        RUN_Z[runs] = curDepth;
         RUN_X0[runs] = x0;
         RUN_Y0[runs] = y0;
         RUN_X1[runs] = x1;

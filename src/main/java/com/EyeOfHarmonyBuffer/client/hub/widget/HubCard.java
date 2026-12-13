@@ -9,6 +9,7 @@ import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 import com.EyeOfHarmonyBuffer.client.hub.draw.RoundedQuadShape;
 import com.EyeOfHarmonyBuffer.client.hub.draw.RoundRectShape;
 import com.EyeOfHarmonyBuffer.client.hub.spec.CardSpec;
+import com.EyeOfHarmonyBuffer.client.hub.theme.HubDepth;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubMaterial;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 
@@ -57,7 +58,7 @@ public final class HubCard {
             return;
         }
         HubShape face = new RoundRectShape(x, y, w, h, spec.radius);
-        paint(face, alphaMul, HubTheme.Z_SLOT_PLATE, HubTheme.Z_SLOT_FRONT);
+        paint(face, alphaMul, HubDepth.SLOT_PLATE, HubDepth.SLOT_FRONT);
 
         float cx = x + w * 0.5f;
         HubIcons.draw(entry.iconId, cx, y + h * spec.iconYRatio, w * spec.iconRatio, HubTheme.CARD_INK);
@@ -78,7 +79,7 @@ public final class HubCard {
      */
     public void drawHugged(float xLTop, float xLBot, float yTop, float yBot, float xRTop, float xRBot) {
         HubShape face = new RoundedQuadShape(xLTop, xLBot, yTop, yBot, xRTop, xRBot, spec.radius);
-        paint(face, 1f, HubTheme.Z_LEFT_BACK, HubTheme.Z_LEFT_FRONT);
+        paint(face, 1f, HubDepth.LEFT_BACK, HubDepth.LEFT_FRONT);
 
         float cx = (xLTop + xLBot + xRTop + xRBot) * 0.25f;
         float h = yBot - yTop;
@@ -101,12 +102,12 @@ public final class HubCard {
         int ring = withAlpha(blend(HubTheme.CARD_RING, HubTheme.ACCENT, t), alphaMul);
 
         // 下层：同样的构造，更深一层、整体平移
-        HubDraw.setZ(zSide);
+        HubDraw.setDepth(zSide);
         shell(face.grow(spec.sideExpand)
             .translate(spec.sideDx, spec.sideDy), side, ring, alphaMul, HubMaterial.NONE);
 
         // 上层（正面）：材质只加在这一层
-        HubDraw.setZ(zFace);
+        HubDraw.setDepth(zFace);
         shell(face, front, ring, alphaMul, spec.material);
     }
 

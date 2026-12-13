@@ -198,7 +198,7 @@ public final class HubDraw {
             solidQuad(x0, y0, x1, y1, x2, y2, x3, y3, c0);
             return;
         }
-        float z = HubGlBatch.z();
+        float z = HubGlBatch.depth();
         HubGlBatch.quadZGradient(x0, y0, z, c0, x1, y1, z, c1, x2, y2, z, c2, x3, y3, z, c3);
     }
 
@@ -318,9 +318,19 @@ public final class HubDraw {
         HubGlBatch.quadZ(x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3, argb);
     }
 
-    /** 设定后续图元所在的图层深度。文字会读取它，见 {@link HubText}。 */
-    public static void setZ(float z) {
-        HubGlBatch.setZ(z);
+    /**
+     * 设定后续图元的<b>投影深度</b>。文字会读取它，见 {@link HubText}。
+     *
+     * <p>深度只决定"看起来多远"（抬高多少、放大多少、视差多强），
+     * <b>不影响遮挡</b> —— 遮挡由提交顺序决定（见 {@code HubOrder}）。
+     */
+    public static void setDepth(float depth) {
+        HubGlBatch.setDepth(depth);
+    }
+
+    /** 当前投影深度（只读）。 */
+    public static float depth() {
+        return HubGlBatch.depth();
     }
 
     /**
