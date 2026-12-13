@@ -31,6 +31,12 @@ public final class HubText {
     private static final List<Cmd> QUEUE = new ArrayList<>();
     private static final float[] PROJ = new float[3];
 
+    /** 当前裁剪矩形（无效时 x0 > x1）。部件画东西前 setClip，画完 clearClip。 */
+    private static float clipX0 = 1f;
+    private static float clipY0 = 0f;
+    private static float clipX1 = 0f;
+    private static float clipY1 = 0f;
+
     private static final class Cmd {
 
         final String s;
@@ -39,14 +45,23 @@ public final class HubText {
         final float size;
         final float z;
         final int color;
+        /** 入队时的裁剪矩形（随文字一起保存，帧末按它逐像素裁剪）。 */
+        final float cx0;
+        final float cy0;
+        final float cx1;
+        final float cy1;
 
-        Cmd(String s, float x, float y, float size, float z, int color) {
+        Cmd(String s, float x, float y, float size, float z, int color, float cx0, float cy0, float cx1, float cy1) {
             this.s = s;
             this.x = x;
             this.y = y;
             this.size = size;
             this.z = z;
             this.color = color;
+            this.cx0 = cx0;
+            this.cy0 = cy0;
+            this.cx1 = cx1;
+            this.cy1 = cy1;
         }
     }
 
@@ -62,6 +77,7 @@ public final class HubText {
         for (Cmd c : QUEUE) {
             // 任何字进不了图集（图集满 / 生僻字）→ 整串回退原版字体，绝不丢字
             if (gpu && canEmit(c)) {
+                HubTextRenderer.setClip(c.cx0, c.cy0, c.cx1, c.cy1);
                 emitGlyphs(c);
             } else {
                 drawNow(c.s, c.x, c.y, c.size, c.z, c.color);
@@ -113,13 +129,33 @@ public final class HubText {
         }
     }
 
+    /**
+     * 设定后续文字的裁剪矩形（设计空间）。用于滚动视口这类需要"逐像素裁掉"的场景。
+     *
+     * <p>入队时会把这个矩形抄一份存进 {@code Cmd}，所以帧末统一输出时仍然带着它 ——
+     * 文字和卡片图标走的是同一条裁剪规则，滚动时边缘一样平滑。
+     */
+    public static void setClip(float x0, float y0, float x1, float y1) {
+        clipX0 = x0;
+        clipY0 = y0;
+        clipX1 = x1;
+        clipY1 = y1;
+    }
+
+    public static void clearClip() {
+        clipX0 = 1f;
+        clipY0 = 0f;
+        clipX1 = 0f;
+        clipY1 = 0f;
+    }
+
     /** 文字（左上角对齐）。批处理模式下进队列，最后统一输出。 */
     public static void text(String s, float x, float y, float sizePx, int argb) {
         if (s == null || s.isEmpty() || sizePx <= 0f) {
             return;
         }
         if (HubGlBatch.active()) {
-            QUEUE.add(new Cmd(s, x, y, sizePx, HubGlBatch.z(), argb));
+            QUEUE.add(new Cmd(s, x, y, sizePx, HubGlBatch.z(), argb, clipX0, clipY0, clipX1, clipY1));
             return;
         }
         drawNow(s, x, y, sizePx, 0f, argb);

@@ -29,19 +29,25 @@ public final class HubTextRenderer {
     private static final int GL_R8 = 0x8229;
 
     private static final int MAX_QUADS = 4096;
-    private static final int FLOATS_PER_VERT = 9;
+    /** 每顶点：x,y,z | u,v | r,g,b,a | clip(x0,y0,x1,y1)。 */
+    private static final int FLOATS_PER_VERT = 13;
     private static final int VERTS_PER_QUAD = 6;
 
     private static final String VS = "#version 330 core\n"
         + "in vec3 Position;\n"
         + "in vec2 UV;\n"
         + "in vec4 Color;\n"
+        + "in vec4 Clip;\n"
         + "out vec2 vUV;\n"
         + "out vec4 vColor;\n"
+        + "out vec2 vDesign;\n"
+        + "out vec4 vClip;\n"
         + HubGlBatchShader.PROJECT + "\n"
         + "void main() {\n"
         + "    vUV = UV;\n"
         + "    vColor = Color;\n"
+        + "    vDesign = Position.xy;\n"
+        + "    vClip = Clip;\n"
         + "    float k;\n"
         + "    vec2 ndc = hubProject(Position.xy, Position.z, k);\n"
         + "    gl_Position = vec4(ndc, 0.0, 1.0);\n"
@@ -50,9 +56,14 @@ public final class HubTextRenderer {
     private static final String FS = "#version 330 core\n"
         + "in vec2 vUV;\n"
         + "in vec4 vColor;\n"
+        + "in vec2 vDesign;\n"
+        + "in vec4 vClip;\n"
         + "uniform sampler2D uTex;\n"
         + "out vec4 fragColor;\n"
         + "void main() {\n"
+        // 视口裁剪：和卡片图标用的是同一条规则（设计空间矩形，片元级），所以边缘一样平滑
+        + "    if (vClip.x <= vClip.z && (vDesign.x < vClip.x || vDesign.x > vClip.z\n"
+        + "        || vDesign.y < vClip.y || vDesign.y > vClip.w)) { discard; }\n"
         // SDF：0.5 是字形边缘，用屏幕导数决定过渡宽度 —— 任意缩放都锐利
         + "    float d = texture(uTex, vUV).r;\n"
         + "    float w = max(fwidth(d) * 0.7, 0.004);\n"
@@ -70,6 +81,12 @@ public final class HubTextRenderer {
     private static FloatBuffer data;
     private static int used;
     private static int quads;
+
+    /** 当前提交的裁剪矩形（无效时 x0 > x1，片元着色器会跳过判断）。 */
+    private static float clipX0 = 1f;
+    private static float clipY0 = 0f;
+    private static float clipX1 = 0f;
+    private static float clipY1 = 0f;
 
     /** 着色器与缓冲是否可用。 */
     public static boolean ready() {
@@ -90,6 +107,7 @@ public final class HubTextRenderer {
             GL20.glBindAttribLocation(program, 0, "Position");
             GL20.glBindAttribLocation(program, 1, "UV");
             GL20.glBindAttribLocation(program, 2, "Color");
+            GL20.glBindAttribLocation(program, 3, "Clip");
             GL20.glLinkProgram(program);
             if (GL20.glGetProgrami(program, GL20.GL_LINK_STATUS) == 0) {
                 throw new IllegalStateException(GL20.glGetProgramInfoLog(program, 4096));
@@ -128,6 +146,25 @@ public final class HubTextRenderer {
     public static void begin() {
         used = 0;
         quads = 0;
+        clearClip();
+    }
+
+    /**
+     * 设定后续字形的裁剪矩形（设计空间）。和批处理的卡片蒙版同一套坐标，
+     * 所以文字会和图标一样被视口<b>逐像素</b>裁掉，滚动时平滑进出。
+     */
+    public static void setClip(float x0, float y0, float x1, float y1) {
+        clipX0 = x0;
+        clipY0 = y0;
+        clipX1 = x1;
+        clipY1 = y1;
+    }
+
+    public static void clearClip() {
+        clipX0 = 1f;
+        clipY0 = 0f;
+        clipX1 = 0f;
+        clipY1 = 0f;
     }
 
     /**
@@ -165,7 +202,8 @@ public final class HubTextRenderer {
         if (used + FLOATS_PER_VERT > data.capacity()) {
             return;
         }
-        data.put(x).put(y).put(z).put(u).put(v).put(r).put(g).put(b).put(a);
+        data.put(x).put(y).put(z).put(u).put(v).put(r).put(g).put(b).put(a).put(clipX0).put(clipY0).put(clipX1)
+            .put(clipY1);
         used += FLOATS_PER_VERT;
     }
 
@@ -212,7 +250,10 @@ public final class HubTextRenderer {
         GL20.glVertexAttribPointer(1, 2, GL11.GL_FLOAT, false, stride, 12L);
         GL20.glEnableVertexAttribArray(2);
         GL20.glVertexAttribPointer(2, 4, GL11.GL_FLOAT, false, stride, 20L);
+        GL20.glEnableVertexAttribArray(3);
+        GL20.glVertexAttribPointer(3, 4, GL11.GL_FLOAT, false, stride, 36L);
         GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, quads * VERTS_PER_QUAD);
+        GL20.glDisableVertexAttribArray(3);
         GL20.glDisableVertexAttribArray(2);
         GL20.glDisableVertexAttribArray(1);
         GL20.glDisableVertexAttribArray(0);

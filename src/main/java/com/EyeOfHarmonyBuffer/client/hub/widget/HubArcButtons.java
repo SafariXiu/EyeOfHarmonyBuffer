@@ -13,7 +13,7 @@ import net.minecraft.util.StatCollector;
  * 底部两颗环形主按钮。
  *
  * <p>构造与卡片完全一致 —— 都是「形状 + 空隙 + 描边 + 填充」，只是形状不同
- * （{@link ArcButtonShape} 对比卡片的 {@code RoundRectShape} / {@code QuadShape}）。
+ * （{@link ArcButtonShape} 对比卡片的 {@code RoundRectShape} / {@code RoundedQuadShape}）。
  *
  * <p>每颗按钮由<b>两层</b>组成：灰色侧面（更深、外扩并下移）与本体，
  * 两层各自是一颗完整的按钮（都有自己的描边）。

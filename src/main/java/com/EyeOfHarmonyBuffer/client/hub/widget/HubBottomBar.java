@@ -57,16 +57,26 @@ public final class HubBottomBar {
         drawLogo();
     }
 
+    /**
+     * 左下角两个部件的整体下移量：<b>半个玩家卡高度</b>。
+     *
+     * <p>画和命中检测都用它，保证点到的地方就是看到的地方。
+     */
+    private float bottomLeftDrop() {
+        return spec.playerH * 0.5f;
+    }
+
     /** 电源键（退出存档）是否命中。 */
     public boolean hitPower(float x, float y) {
-        return x >= HubLayout.POWER_X && x <= HubLayout.POWER_X + HubLayout.POWER_W && y >= HubLayout.POWER_Y
-            && y <= HubLayout.POWER_Y + HubLayout.POWER_H;
+        float y0 = HubLayout.POWER_Y + bottomLeftDrop();
+        return x >= HubLayout.POWER_X && x <= HubLayout.POWER_X + HubLayout.POWER_W && y >= y0
+            && y <= y0 + HubLayout.POWER_H;
     }
 
     private void drawPlayerCard(Minecraft mc) {
         HubDraw.setZ(HubTheme.Z_PANEL);
         float x = spec.playerX + HubLayout.SHIFT_X;
-        float top = HubLayout.BOTTOM_BAR_Y + spec.playerTopGap;
+        float top = HubLayout.BOTTOM_BAR_Y + spec.playerTopGap + bottomLeftDrop();
 
         HubDraw.roundRect(x, top, spec.playerW, spec.playerH, HubTheme.PANEL_RADIUS, HubTheme.PANEL_DARK);
         HubDraw.roundRectRing(x, top, spec.playerW, spec.playerH, HubTheme.PANEL_RADIUS, HubTheme.PANEL_RING_W,
@@ -110,7 +120,7 @@ public final class HubBottomBar {
     private void drawPowerButton(float mx, float my) {
         HubDraw.setZ(HubTheme.Z_PANEL);
         float x = HubLayout.POWER_X;
-        float y = HubLayout.POWER_Y;
+        float y = HubLayout.POWER_Y + bottomLeftDrop();
         float w = HubLayout.POWER_W;
         float h = HubLayout.POWER_H;
         boolean hovered = hitPower(mx, my);

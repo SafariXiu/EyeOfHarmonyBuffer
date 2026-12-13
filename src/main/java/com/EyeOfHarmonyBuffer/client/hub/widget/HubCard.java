@@ -6,7 +6,7 @@ import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubIcons;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubShape;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
-import com.EyeOfHarmonyBuffer.client.hub.draw.QuadShape;
+import com.EyeOfHarmonyBuffer.client.hub.draw.RoundedQuadShape;
 import com.EyeOfHarmonyBuffer.client.hub.draw.RoundRectShape;
 import com.EyeOfHarmonyBuffer.client.hub.spec.CardSpec;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
@@ -15,7 +15,7 @@ import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
  * 一张卡片。
  *
  * <p><b>左右两列是同一套构造</b>，区别只在"形状"这一层：
- * 右列是 {@link RoundRectShape}（圆角正方形），左列是 {@link QuadShape}
+ * 右列是 {@link RoundRectShape}（圆角正方形），左列是 {@link RoundedQuadShape}
  * （右边缘贴着地图弧的四边形）。面板、侧面、空隙、描边全部由形状派生出来，
  * 不再逐层手写坐标。
  *
@@ -76,7 +76,7 @@ public final class HubCard {
      * @param xRBot 右下角 x
      */
     public void drawHugged(float xLTop, float xLBot, float yTop, float yBot, float xRTop, float xRBot) {
-        HubShape face = new QuadShape(xLTop, xLBot, yTop, yBot, xRTop, xRBot);
+        HubShape face = new RoundedQuadShape(xLTop, xLBot, yTop, yBot, xRTop, xRBot, spec.radius);
         paint(face, 1f, HubTheme.Z_PANEL, HubTheme.Z_LEFT_FRONT);
 
         float cx = (xLTop + xLBot + xRTop + xRBot) * 0.25f;

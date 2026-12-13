@@ -13,7 +13,7 @@ package com.EyeOfHarmonyBuffer.client.hub.draw;
  * 这些关系由形状自己算，调用方只声明"要什么"，不再散落一堆 +7f / -1.5f。
  *
  * <p>左右两列的区别被完全收进实现里：右列是 {@link RoundRectShape}（走 SDF，
- * 一条指令就能描边），左列是 {@link QuadShape}（任意四边形，描边用四条边带）。
+ * 一条指令就能描边），左列是 {@link RoundedQuadShape}（斜四边形 + 圆角，描边沿多边形外扩）。
  * 卡片渲染代码对两者完全一致。
  */
 public interface HubShape {

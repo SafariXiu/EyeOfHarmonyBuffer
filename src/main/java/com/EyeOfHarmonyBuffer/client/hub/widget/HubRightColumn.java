@@ -4,6 +4,7 @@ import com.EyeOfHarmonyBuffer.Config.HubConfig;
 import com.EyeOfHarmonyBuffer.client.hub.HubEntry;
 import com.EyeOfHarmonyBuffer.client.hub.HubLayout;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
+import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import org.lwjgl.input.Mouse;
 
@@ -216,6 +217,8 @@ public final class HubRightColumn {
         }
 
         HubDraw.setMask(vx, vy, vx + vw, vy + vh);
+        // 文字用同一块矩形做逐像素裁剪（之前是"卡片露头才画"，所以会闪）
+        HubText.setClip(vx, vy, vx + vw, vy + vh);
         for (int row = 0; row < rows; row++) {
             float y = HubLayout.slotY(row) - scroll;
             if (y > vy + vh || y + HubLayout.SLOT_H < vy) {
@@ -232,12 +235,11 @@ public final class HubRightColumn {
                     continue;
                 }
                 card.update(hovered == idx);
-                // 文字不受蒙版影响：只有卡片中心仍在视口内才画，否则会飘到蒙版外
-                float mid = y + HubLayout.SLOT_H * 0.5f;
-                boolean textIn = mid > vy && mid < vy + vh;
-                card.drawSquare(slotX(col, y), y, HubLayout.SLOT_W, HubLayout.SLOT_H, 1f, textIn);
+                // 文字交给裁剪矩形处理，卡片露出一角也照常绘制
+                card.drawSquare(slotX(col, y), y, HubLayout.SLOT_W, HubLayout.SLOT_H, 1f, true);
             }
         }
+        HubText.clearClip();
         HubDraw.clearMask();
 
         drawScrollBar();
