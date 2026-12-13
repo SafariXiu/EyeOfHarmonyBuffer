@@ -140,6 +140,33 @@ public final class HubMapArcs {
     /** 暗影环颜色：黑色，只带一点点不透明，作用是给地图压一圈暗影。 */
     private static final int HALO_COLOR = 0x33000000;
 
+    // ==================== 地图中心的金色信标 ====================
+
+    /** 光柱是<b>空心圆柱</b>：没有上下底面、内部是空的，但<b>侧面的曲面要看得见</b>。 */
+    private static final float BEACON_R = 2.5f;
+    /**
+     * 信标"立起来"的高度（z 单位）：1 单位 ≈ 7.5px。
+     *
+     * <p>取 18 ≈ 屏幕 135px —— 比浮空层（{@code Z_FLOAT = 14}，≈105px）再高出一截，
+     * 符合"柱子要比那三个图标更高"的要求。
+     */
+    private static final float BEACON_Z = 27f;
+    /** 底边颜色（金黄、偏实）与顶边颜色（同色全透明）—— 由下往上渐隐。 */
+    /** 柱面着色：掠射的左右缘暗、正对镜头的中间亮，顶端统一透明。 */
+    private static final int BEACON_EDGE = 0x3DFFEF00;
+    private static final int BEACON_MID = 0xE6FFEF00;
+    private static final int BEACON_TOP = 0x00FFEF00;
+
+    // ---- 柱体中段的环形结构（俯视图是个缺两个口的圆环，平躺在 4/5 高度上）----
+    /** 环所在高度：柱体高度的 4/5。 */
+    private static final float BEACON_RING_AT = 0.8f;
+    /** 环外半径 / 线宽 / 缺口角度（上下各一个缺口）。 */
+    private static final float BEACON_RING_R = 92f;
+    private static final float BEACON_RING_W = 5f;
+    private static final float BEACON_RING_GAP = 11f;
+    /** 环颜色：<b>透明白</b>。 */
+    private static final int BEACON_RING_COLOR = 0xA6FFFFFF;
+
     // ==================== 扫掠弧（动态，对向摆动） ====================
 
     /** 扫掠弧的圆心角。 */
@@ -275,6 +302,9 @@ public final class HubMapArcs {
         // 0.6) 立着的准星（静止，不随摆动/角度旋转）
         drawSights();
 
+        // 0.7) 地图中心的金色信标：一块立起来的正方形，向上渐隐
+        drawBeacon(cx, cy);
+
         // 1) 整圈细基准环：半径就是地图半径，压在地图边缘上
         HubDraw.setZ(BASE_RING_Z);
         HubDraw.ring(cx, cy, HubLayout.RING_R, HubLayout.RING_R - BASE_RING_THICKNESS, BASE_RING_COLOR, TESS);
@@ -331,6 +361,34 @@ public final class HubMapArcs {
         float x = cx + (float) Math.cos(a) * OUTER_CIRCLE_R;
         float y = cy + (float) Math.sin(a) * OUTER_CIRCLE_R;
         HubDraw.ring(x, y, rOut, rIn, DOT_COLOR, 32);
+    }
+
+    /**
+     * 地图中心的金色信标。
+     *
+     * <p>四个顶点各带 z：底边压在界面平面上（z=0）、顶边抬到 {@link #BEACON_Z}，
+     * 于是它"立"在圆盘中心；颜色上底边实、顶边全透明，做出光柱往上消散的感觉。
+     */
+    private static void drawBeacon(float cx, float cy) {
+        // 柱面：左右各半条带，横向"边缘暗 → 中线亮"，纵向由下往上渐隐 —— 看上去就是个圆管。
+        float x0 = cx - BEACON_R;
+        float x1 = cx + BEACON_R;
+        HubDraw.quadZGradient(x0, cy, 0f, BEACON_EDGE, cx, cy, 0f, BEACON_MID,
+            cx, cy, BEACON_Z, BEACON_TOP, x0, cy, BEACON_Z, BEACON_TOP);
+        HubDraw.quadZGradient(cx, cy, 0f, BEACON_MID, x1, cy, 0f, BEACON_EDGE,
+            x1, cy, BEACON_Z, BEACON_TOP, cx, cy, BEACON_Z, BEACON_TOP);
+
+        // 中段环：俯视是"缺两个口的圆"，平躺在这个高度上；
+        // 摆动量直接取 sweepOffset()（和地图上那几段扫掠弧、倒三角、大环共用同一个相位/幅度），
+        // 所以整张界面的动态是同步的 —— ±10°、余弦、20 秒一个来回。
+        HubDraw.setZ(BEACON_Z * BEACON_RING_AT);
+        float spin = sweepOffset();
+        float half = BEACON_RING_GAP * 0.5f;
+        HubDraw.arc(cx, cy, BEACON_RING_R, BEACON_RING_R - BEACON_RING_W, 90f + half + spin, 270f - half + spin,
+            BEACON_RING_COLOR, 64);
+        HubDraw.arc(cx, cy, BEACON_RING_R, BEACON_RING_R - BEACON_RING_W, 270f + half + spin, 450f - half + spin,
+            BEACON_RING_COLOR, 64);
+        HubDraw.setZ(0f);
     }
 
     /** 一段空心大弧：外沿 + 内沿两条 2px 弧，两端加径向封口，中间留空。 */

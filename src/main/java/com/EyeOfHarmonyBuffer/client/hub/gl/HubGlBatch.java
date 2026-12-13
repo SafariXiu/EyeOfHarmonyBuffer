@@ -443,6 +443,28 @@ public final class HubGlBatch {
         putVertexZ(x2, y2, z2, r, g, b, a);
     }
 
+    /** 四边形，每个顶点带自己的层深<b>和颜色</b>（用来画"立着"的渐变面，例如地图中心的金色信标）。 */
+    public static void quadZGradient(float x0, float y0, float z0, int c0, float x1, float y1, float z1, int c1,
+        float x2, float y2, float z2, int c2, float x3, float y3, float z3, int c3) {
+        if (!active()) {
+            return;
+        }
+        if (used + 6 * FLOATS_PER_VERT > DATA.length) {
+            flush();
+        }
+        putVertexZc(x0, y0, z0, c0);
+        putVertexZc(x1, y1, z1, c1);
+        putVertexZc(x2, y2, z2, c2);
+        putVertexZc(x0, y0, z0, c0);
+        putVertexZc(x2, y2, z2, c2);
+        putVertexZc(x3, y3, z3, c3);
+    }
+
+    private static void putVertexZc(float x, float y, float z, int argb) {
+        putVertexZ(x, y, z, (argb >> 16 & 255) / 255f, (argb >> 8 & 255) / 255f, (argb & 255) / 255f,
+            (argb >>> 24 & 255) / 255f);
+    }
+
     /** 四边形，每个顶点带自己的层深（用来画"立着"的粗线/面）。 */
     public static void quadZ(float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2,
         float z2, float x3, float y3, float z3, int argb) {

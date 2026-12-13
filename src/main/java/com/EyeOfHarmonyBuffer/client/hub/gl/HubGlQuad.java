@@ -64,15 +64,16 @@ public final class HubGlQuad {
         // uUv = 视口在整张地图纹理里对应的子矩形 (u0, v0, u1, v1)：
         // 玩家在纹理里的位置被摆到 uv=0.5，于是"箭头钉在盘心、地图平移"。
         + "uniform vec4 uUv;\n"
+        + "uniform float uRound;\n"
         + "void main() {\n"
         + "    vec2 d = vUV - vec2(0.5);\n"
         + "    float r = length(d) * 2.0;\n"
-        + "    float a = 1.0 - smoothstep(0.985, 1.0, r);\n"
+        + "    float a = mix(1.0, 1.0 - smoothstep(0.985, 1.0, r), uRound);\n"
         + "    if (a <= 0.002) discard;\n"
         + "    vec4 c = texture(uTex, mix(uUv.xy, uUv.zw, vUV));\n"
         // 边缘暗角：从 0.88R 开始压黑，到盘缘压到 8% 亮度 —— 像地形图上墨收边。
         // 原来的范围是 0.984~1.0（只有 8 设计像素），在深灰底上基本看不出来。
-        + "    float edge = smoothstep(0.88, 1.0, r);\n"
+        + "    float edge = smoothstep(0.88, 1.0, r) * uRound;\n"
         + "    vec3 col = c.rgb * uTint.rgb * mix(1.0, 0.08, edge);\n"
         + "    fragColor = vec4(col, c.a * uTint.a * a);\n"
         + "}\n";
@@ -86,6 +87,7 @@ public final class HubGlQuad {
     private int uTex = -1;
     private int uTint = -1;
     private int uUv = -1;
+    private int uRound = -1;
     private boolean failed;
 
     public boolean ready() {
@@ -120,6 +122,7 @@ public final class HubGlQuad {
             uTex = GL20.glGetUniformLocation(program, "uTex");
             uTint = GL20.glGetUniformLocation(program, "uTint");
             uUv = GL20.glGetUniformLocation(program, "uUv");
+            uRound = GL20.glGetUniformLocation(program, "uRound");
             EyeOfHarmonyBuffer.LOGGER.debug("[EOHB][hub] map shader ready (program={})", program);
         } catch (Throwable t) {
             failed = true;
@@ -136,6 +139,26 @@ public final class HubGlQuad {
      */
     public void drawDisc(float cx, float cy, float radius, int textureId, int tint, float offX, float offY, float scale,
         float frameW, float frameH, float u0, float v0, float u1, float v1) {
+        draw(cx - radius, cy - radius, cx + radius, cy + radius, textureId, tint, offX, offY, scale, frameW, frameH,
+            u0, v0, u1, v1, 1f, 0f);
+    }
+
+    /**
+     * 方形贴图（头像等）：<b>不裁圆、不加暗角</b>，直接铺满矩形。
+     *
+     * <p>变换沿用 {@link HubGlBatch} 本帧的 {@code begin(...)} 参数，所以调用方不用再传一遍；
+     * 调用前请先 {@code HubGlBatch.flush()}，否则它会被后画的批几何盖住。
+     */
+    public void drawRect(float x, float y, float w, float h, int textureId, int tint,
+        float u0, float v0, float u1, float v1) {
+        draw(x, y, x + w, y + h, textureId, tint, HubGlBatch.LAST_OFF_X, HubGlBatch.LAST_OFF_Y,
+            HubGlBatch.LAST_SCALE, HubGlBatch.LAST_FRAME_W, HubGlBatch.LAST_FRAME_H, u0, v0, u1, v1, 0f,
+            HubGlBatch.z());
+    }
+
+    /** 共用实现：{@code round = 1} 圆盘、{@code 0} 方形。 */
+    private void draw(float x0, float y0, float x1, float y1, int textureId, int tint, float offX, float offY,
+        float scale, float frameW, float frameH, float u0, float v0, float u1, float v1, float round, float z) {
         if (!ready() || textureId <= 0) {
             return;
         }
@@ -148,7 +171,7 @@ public final class HubGlQuad {
             GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
 
             GL20.glUseProgram(program);
-            GL20.glUniform4f(uRect, cx - radius, cy - radius, cx + radius, cy + radius);
+            GL20.glUniform4f(uRect, x0, y0, x1, y1);
             GL20.glUniform2f(uOffset, offX, offY);
             GL20.glUniform1f(uScale, scale);
             GL20.glUniform2f(uFrame, frameW, frameH);
@@ -161,10 +184,12 @@ public final class HubGlQuad {
             GL20.glUniform1f(GL20.glGetUniformLocation(program, "uCamDist"), HubGlBatch.CAM_DIST);
             GL20.glUniform1f(GL20.glGetUniformLocation(program, "uFocal"), HubGlBatch.FOCAL);
             GL20.glUniform1f(GL20.glGetUniformLocation(program, "uDepthGain"), HubGlBatch.DEPTH_GAIN);
-            GL20.glUniform1f(GL20.glGetUniformLocation(program, "uZ"), 0f);
+            // 必须和批几何同层深：层深差 1 就是 ~7.5px 的屏幕抬升，差 10 会直接飘出卡片
+            GL20.glUniform1f(GL20.glGetUniformLocation(program, "uZ"), z);
             GL20.glUniform4f(uTint, (tint >> 16 & 255) / 255f, (tint >> 8 & 255) / 255f, (tint & 255) / 255f,
                 (tint >>> 24 & 255) / 255f);
             GL20.glUniform4f(uUv, u0, v0, u1, v1);
+            GL20.glUniform1f(uRound, round);
 
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
             GL11.glEnable(GL11.GL_TEXTURE_2D);

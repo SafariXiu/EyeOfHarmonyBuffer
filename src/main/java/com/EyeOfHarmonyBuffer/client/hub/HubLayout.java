@@ -94,8 +94,8 @@ public final class HubLayout {
     public static final float BOTTOM_BAR_Y = 900f;
 
     /** 退出存档（电源键）左上角与尺寸。 */
-    public static float POWER_X = 36f;
-    public static final float POWER_Y = 916f;
+    public static float POWER_X = 50f;
+    public static final float POWER_Y = 926f;
     public static final float POWER_W = 58f;
     public static final float POWER_H = 58f;
 
@@ -130,7 +130,7 @@ public final class HubLayout {
         SHIFT_X = (w - 1920f) * 0.5f;
         RING_CX = 883f + SHIFT_X;
         LEFT_X = 50f + SHIFT_X;
-        POWER_X = 36f + SHIFT_X;
+        POWER_X = 50f + SHIFT_X;
         // 关闭键跟着新闻卡走（不参与平移）：卡片右边缘 = w − NEWS_RIGHT + NEWS_W
         CLOSE_CX = w - NEWS_RIGHT + NEWS_W + 50f;
     }

@@ -229,6 +229,9 @@ public class HubScreen extends GuiScreen {
         // 预热固定文案的字形：首帧不掉帧，也给玩家名/群系名留出图集空间
         com.EyeOfHarmonyBuffer.client.hub.text.HubFont.prewarm();
         refreshStatus();
+        // 打开就拉一次余额，避免首帧显示 0e0
+        com.EyeOfHarmonyBuffer.common.hub.HubBalanceNetwork.INSTANCE.sendToServer(
+            new com.EyeOfHarmonyBuffer.common.hub.PacketHubBalanceRequest());
         // 首帧就把地图烘出来，避免打开瞬间是一个空圆
         mapView.update(this.mc);
     }
@@ -374,6 +377,9 @@ public class HubScreen extends GuiScreen {
         if (++statusTimer >= 20) {
             statusTimer = 0;
             refreshStatus();
+            // 两个余额都在服务端账本里，每秒问一次（打开时 initGui 已经问过一次）
+            com.EyeOfHarmonyBuffer.common.hub.HubBalanceNetwork.INSTANCE.sendToServer(
+                new com.EyeOfHarmonyBuffer.common.hub.PacketHubBalanceRequest());
         }
 
         mapView.update(this.mc);

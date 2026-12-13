@@ -289,6 +289,12 @@ public final class HubDraw {
         HubGlBatch.triangleZ(x0, y0, z0, x1, y1, z1, x2, y2, z2, argb);
     }
 
+    /** 四边形，四个顶点各带层深 + 颜色（画"立着"的渐变面）。 */
+    public static void quadZGradient(float x0, float y0, float z0, int c0, float x1, float y1, float z1, int c1,
+        float x2, float y2, float z2, int c2, float x3, float y3, float z3, int c3) {
+        HubGlBatch.quadZGradient(x0, y0, z0, c0, x1, y1, z1, c1, x2, y2, z2, c2, x3, y3, z3, c3);
+    }
+
     /** 四边形，四个顶点各带层深（画"立着"的粗线用）。 */
     public static void quadZ(float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2,
         float z2, float x3, float y3, float z3, int argb) {

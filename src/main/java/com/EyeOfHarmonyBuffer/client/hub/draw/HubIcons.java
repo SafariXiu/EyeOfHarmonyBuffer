@@ -81,10 +81,31 @@ public final class HubIcons {
             case "tree":
                 tree(cx, cy, h, argb);
                 break;
+            case "euEnergy":
+                euEnergy(cx, cy, h, argb);
+                break;
+            case "gearSolid":
+                gearSolid(cx, cy, h, argb);
+                break;
+            case "mailSolid":
+                mailSolid(cx, cy, h, argb);
+                break;
+            case "warningSolid":
+                warningSolid(cx, cy, h, argb);
+                break;
             default:
                 HubDraw.circle(cx, cy, h * 0.45f, argb, 4);
                 break;
         }
+    }
+
+    /** 压暗 RGB、保留 alpha（实心图标的内部细节用）。 */
+    private static int shade(int argb, float mul) {
+        int a = argb >>> 24 & 0xFF;
+        int r = (int) ((argb >> 16 & 0xFF) * mul);
+        int g = (int) ((argb >> 8 & 0xFF) * mul);
+        int b = (int) ((argb & 0xFF) * mul);
+        return a << 24 | r << 16 | g << 8 | b;
     }
 
     // ==================== 图元辅助 ====================
@@ -129,6 +150,146 @@ public final class HubIcons {
         float base = cy + h * 0.15f;
         HubDraw.triangle(cx, top, cx - halfW, base, cx + halfW, base, argb);
         HubDraw.rect(cx - h * 0.14f, base - 1f, h * 0.28f, cy + h - base + 1f, argb);
+    }
+
+    /**
+     * 无线 EU：闪电 + 断开的圆环（上下两段弧、左右各留一个缺口）。
+     *
+     * <p>单色，走 {@link #draw} 的常规通道。
+     */
+    private static void euEnergy(float cx, float cy, float h, int argb) {
+        HubDraw.arc(cx, cy, h * 0.96f, h * 0.96f - h * 0.15f, 32f, 148f, argb, 40);
+        HubDraw.arc(cx, cy, h * 0.96f, h * 0.96f - h * 0.15f, 212f, 328f, argb, 40);
+        bolt(cx, cy + h * 0.02f, h * 0.62f, argb);
+    }
+
+    /**
+     * 源石能量：<b>金色尖顶六边形</b>（被一条 45° 斜线切成两块、左下角填金）
+     * + 内部<b>橙色缺口方块</b>（缺口在右上边）。
+     *
+     * <p>两个颜色分开传，所以不走 {@link #draw} 的单色通道。
+     */
+    public static void drawOrundum(float cx, float cy, float size, int gold, int orange) {
+        if (size <= 0f) {
+            return;
+        }
+        float h = size * 0.5f;
+        float r = h * 0.98f;
+        float[] px = new float[6];
+        float[] py = new float[6];
+        for (int i = 0; i < 6; i++) {
+            double a = Math.toRadians(-90 + 60 * i);
+            px[i] = cx + (float) Math.cos(a) * r;
+            py[i] = cy + (float) Math.sin(a) * r;
+        }
+        float thick = Math.max(1.6f, h * 0.17f);
+        // 切线：45° 斜线，过 (cx, cy + 0.22h)；法向指向左下 → 保留左下那一半
+        float dx = 0.7071068f;
+        float dy = 0.7071068f;
+        float qx = cx;
+        float qy = cy + h * 0.22f;
+
+        // 1) 左下角填充：整块六边形用半平面蒙版裁成一半
+        HubDraw.setLineMask(-dx, -dy, qx, qy);
+        for (int i = 0; i < 6; i++) {
+            int j = (i + 1) % 6;
+            HubDraw.triangle(cx, cy, px[i], py[i], px[j], py[j], gold);
+        }
+        HubDraw.clearLineMask();
+
+        // 2) 六边形描边
+        for (int i = 0; i < 6; i++) {
+            int j = (i + 1) % 6;
+            HubDraw.line(px[i], py[i], px[j], py[j], gold, thick);
+        }
+
+        // 3) 切线本体：求它与六边形两条边的交点，连一条直线
+        float hitX0 = 0f;
+        float hitY0 = 0f;
+        float hitX1 = 0f;
+        float hitY1 = 0f;
+        int hits = 0;
+        for (int i = 0; i < 6 && hits < 2; i++) {
+            int j = (i + 1) % 6;
+            float ex = px[j] - px[i];
+            float ey = py[j] - py[i];
+            float den = dx * ey - dy * ex;
+            if (Math.abs(den) < 1.0e-6f) {
+                continue;
+            }
+            float t = ((px[i] - qx) * ey - (py[i] - qy) * ex) / den;
+            float s = ((px[i] - qx) * dy - (py[i] - qy) * dx) / -den;
+            if (s >= 0f && s <= 1f) {
+                if (hits == 0) {
+                    hitX0 = qx + dx * t;
+                    hitY0 = qy + dy * t;
+                } else {
+                    hitX1 = qx + dx * t;
+                    hitY1 = qy + dy * t;
+                }
+                hits++;
+            }
+        }
+        if (hits == 2) {
+            HubDraw.line(hitX0, hitY0, hitX1, hitY1, gold, thick);
+        }
+
+        // 4) 橙色缺口方块：右上边留 25% 的缺口
+        float d2 = h * 0.46f;
+        float topX = cx;
+        float topY = cy - d2;
+        float rightX = cx + d2;
+        float rightY = cy;
+        float botX = cx;
+        float botY = cy + d2;
+        float leftX = cx - d2;
+        float leftY = cy;
+        float ow = Math.max(1.6f, h * 0.16f);
+        HubDraw.line(topX + (rightX - topX) * 0.78f, topY + (rightY - topY) * 0.78f, topX, topY, orange, ow);
+        HubDraw.line(topX, topY, leftX, leftY, orange, ow);
+        HubDraw.line(leftX, leftY, botX, botY, orange, ow);
+        HubDraw.line(botX, botY, rightX, rightY, orange, ow);
+    }
+
+    /** 实心齿轮：8 个粗齿 + 带孔圆盘（原版是实心块，不是线稿）。 */
+    private static void gearSolid(float cx, float cy, float h, int argb) {
+        float rBody = h * 0.64f;
+        float rHole = h * 0.24f;
+        float rTooth = h * 0.96f;
+        for (int i = 0; i < 8; i++) {
+            double a = Math.toRadians(45.0 * i + 22.5);
+            float c = (float) Math.cos(a);
+            float s = (float) Math.sin(a);
+            HubDraw.line(cx + c * rBody * 0.8f, cy + s * rBody * 0.8f, cx + c * rTooth, cy + s * rTooth,
+                argb, h * 0.34f);
+        }
+        HubDraw.ring(cx, cy, rBody, rHole, argb, 40);
+    }
+
+    /** 实心信封：实心矩形 + 深色人字折线 + 底边。 */
+    private static void mailSolid(float cx, float cy, float h, int argb) {
+        float w = h * 1.62f;
+        float hh = h * 1.06f;
+        float x0 = cx - w * 0.5f;
+        float y0 = cy - hh * 0.5f;
+        HubDraw.rect(x0, y0, w, hh, argb);
+        int inner = shade(argb, 0.30f);
+        HubDraw.line(x0, y0, cx, y0 + hh * 0.58f, inner, h * 0.13f);
+        HubDraw.line(x0 + w, y0, cx, y0 + hh * 0.58f, inner, h * 0.13f);
+        HubDraw.line(x0, y0 + hh, x0 + w, y0 + hh, inner, h * 0.10f);
+    }
+
+    /** 实心警告三角（<b>等边</b>）+ 深色感叹号。 */
+    private static void warningSolid(float cx, float cy, float h, int argb) {
+        // 等边三角形，但底边宽度就取图标框宽（2h），高 = 2h·√3/2 —— 这样不会比另外两个显大
+        float halfW = h;
+        float halfH = h * 0.8660254f;
+        float top = cy - halfH;
+        float base = cy + halfH;
+        HubDraw.triangle(cx, top, cx - halfW, base, cx + halfW, base, argb);
+        int inner = shade(argb, 0.22f);
+        HubDraw.rect(cx - h * 0.09f, cy - halfH * 0.42f, h * 0.18f, h * 0.56f, inner);
+        HubDraw.rect(cx - h * 0.09f, cy + halfH * 0.42f, h * 0.18f, h * 0.16f, inner);
     }
 
     private static void mail(float cx, float cy, float h, int argb) {

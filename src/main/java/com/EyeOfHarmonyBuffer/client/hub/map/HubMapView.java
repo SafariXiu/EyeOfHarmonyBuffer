@@ -263,8 +263,8 @@ public final class HubMapView {
         float perpX = -dirY;
         float perpY = dirX;
 
-        float len = 15f;
-        float wid = 8f;
+        float len = 24f;
+        float wid = 12f;
         float tipX = sx + dirX * len;
         float tipY = sy + dirY * len;
         float b1X = sx - dirX * len * 0.6f + perpX * wid;

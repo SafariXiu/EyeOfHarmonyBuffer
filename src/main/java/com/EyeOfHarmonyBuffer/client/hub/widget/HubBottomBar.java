@@ -3,12 +3,15 @@ package com.EyeOfHarmonyBuffer.client.hub.widget;
 import com.EyeOfHarmonyBuffer.client.hub.HubLayout;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubIcons;
-import com.EyeOfHarmonyBuffer.client.hub.draw.HubIcons;
+import com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch;
+import com.EyeOfHarmonyBuffer.client.hub.gl.HubGlQuad;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 import com.EyeOfHarmonyBuffer.client.hub.spec.BottomBarSpec;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.texture.ITextureObject;
 import net.minecraft.util.StatCollector;
+import org.lwjgl.opengl.GL11;
 
 /**
  * 底部：玩家卡、电源键、MOD 名、状态行。
@@ -19,22 +22,42 @@ import net.minecraft.util.StatCollector;
 public final class HubBottomBar {
 
     // 玩家卡内部排版
-    private static final float AVATAR_X = 20f;
-    private static final float AVATAR_Y = 12f;
-    private static final float AVATAR_ICON = 40f;
-    private static final float NAME_DX = 130f;
-    private static final float NAME_DY = 14f;
-    private static final float LEVEL_DX = 132f;
-    private static final float LEVEL_DY = 44f;
-    private static final float LEVEL_LABEL_DX = 200f;
-    private static final float LEVEL_LABEL_DY = 46f;
-    private static final float XP_DX = 130f;
-    private static final float XP_DY = 88f;
+    /** 玩家卡描边宽度：和新闻卡（12）一致。 */
+    private static final float PLAYER_RING_W = 12f;
+    /** 卡片外轮廓圆角：和新闻卡同一个做法——描边是<b>最外层</b>，面板缩到描边内侧。 */
+    private static final float PLAYER_RADIUS = 30f;
+    /**
+     * 灰板（阴影仓）：和左列卡片完全同一套参数 ——
+     * 同形外扩 {@link #PLAYER_PLATE_GROW}、向下平移 {@link #PLAYER_PLATE_DY}、退一层 {@link #PLAYER_PLATE_DZ}。
+     * 屏幕上的总错位 = dy + Δz × 每层抬升（≈7.5px）= 25px，和左列按钮一致。
+     */
+    private static final float PLAYER_PLATE_GROW = 2f;
+    private static final float PLAYER_PLATE_DY = 5f;
+    private static final float PLAYER_PLATE_DZ = 1f;
+    /** 头像距卡片左边界。 */
+    private static final float AVATAR_INSET = 45f;
+    /** 头像与右侧文字列的距离（文字列 x = 头像右沿 + 这个值）。 */
+    private static final float AVATAR_TEXT_GAP = 15f;
+    private static final float AVATAR_ICON = 26f;
+    /** 文字列纵向排布：名字 / 等级 / 经验条 / UID（都是相对卡片上沿）。 */
+    private static final float NAME_DY = 12f;
+    private static final float LEVEL_DY = 40f;
+    /** "等级"两个字的左边距：紧跟在数字右侧，宽度随等级位数自动变。 */
+    private static final float LEVEL_LABEL_GAP = 10f;
+    private static final float XP_DY = 82f;
     private static final float XP_W = 300f;
     private static final float XP_H = 6f;
-    private static final float UID_DY = 98f;
+    private static final float UID_DY = 90f;
 
-    // 电源键图标
+    // 电源键：红色斜纹 + 白色半透明符号
+    /** 斜纹间距 / 线宽 / 常态色 / 悬停色（常态比 POWER_RED 更暗）。 */
+    private static final float POWER_HATCH_PITCH = 7f;
+    private static final float POWER_HATCH_W = 3f;
+    private static final int POWER_HATCH = 0xFFB22820;
+    private static final int POWER_HATCH_HOVER = 0xFFFF7A5E;
+    /** 电源符号：白色 50% 不透明；悬停时提亮。 */
+    private static final int POWER_INK = 0x80FFFFFF;
+    private static final int POWER_INK_HOVER = 0xE6FFFFFF;
     private static final float POWER_ARC_R = 13f;
     private static final float POWER_ARC_INNER = 10.5f;
     private static final float POWER_BAR_W = 5f;
@@ -105,34 +128,95 @@ public final class HubBottomBar {
         float x = spec.playerX + HubLayout.SHIFT_X;
         float top = HubLayout.BOTTOM_BAR_Y + spec.playerTopGap + bottomLeftDrop();
 
-        HubDraw.roundRect(x, top, spec.playerW, spec.playerH, HubTheme.PANEL_RADIUS, HubTheme.PANEL_DARK);
-        HubDraw.roundRectRing(x, top, spec.playerW, spec.playerH, HubTheme.PANEL_RADIUS, HubTheme.PANEL_RING_W,
-            HubTheme.ACCENT);
+        // 灰板：同形外扩 2、向下 10、退一层 —— 与左列卡片同一套
+        HubDraw.setZ(HubTheme.Z_PANEL - PLAYER_PLATE_DZ);
+        HubDraw.roundRect(x - PLAYER_PLATE_GROW, top - PLAYER_PLATE_GROW + PLAYER_PLATE_DY,
+            spec.playerW + PLAYER_PLATE_GROW * 2f, spec.playerH + PLAYER_PLATE_GROW * 2f,
+            PLAYER_RADIUS + PLAYER_PLATE_GROW, HubTheme.CARD_PLATE);
+        HubDraw.setZ(HubTheme.Z_PANEL);
 
-        // 头像框：暂无立绘，红框 + 星形占位
-        float ax = x + AVATAR_X;
-        float ay = top + AVATAR_Y;
+        // 面板缩进到描边内侧（和新闻卡同构）：描边成为卡片的最外轮廓，圆角也统一到 PLAYER_RADIUS
+        HubDraw.roundRect(x + PLAYER_RING_W, top + PLAYER_RING_W, spec.playerW - PLAYER_RING_W * 2f,
+            spec.playerH - PLAYER_RING_W * 2f, PLAYER_RADIUS - PLAYER_RING_W, HubTheme.PANEL_DARK);
+        // 描边：厚度和新闻卡一致（12），外沿就是卡片外轮廓；渐变方向相反 —— 左边淡出、右边完整
+        HubDraw.roundRectRingGradient(x + PLAYER_RING_W * 0.5f, top + PLAYER_RING_W * 0.5f,
+            spec.playerW - PLAYER_RING_W, spec.playerH - PLAYER_RING_W,
+            PLAYER_RADIUS - PLAYER_RING_W * 0.5f, PLAYER_RING_W,
+            HubTheme.ACCENT & 0x00FFFFFF, HubTheme.ACCENT);
+
+        // 头像框：竖直居中、距左边界 15 —— 底 → 皮肤脸 → 红框（框最后画，压住贴图边缘）
+        float ax = x + AVATAR_INSET;
+        float ay = top + (spec.playerH - spec.avatarSize) * 0.5f;
         HubDraw.roundRect(ax, ay, spec.avatarSize, spec.avatarSize, HubTheme.PANEL_RADIUS, HubTheme.AVATAR_BG);
+        drawAvatarFace(mc, ax, ay, spec.avatarSize);
         HubDraw.roundRectRing(ax, ay, spec.avatarSize, spec.avatarSize, HubTheme.PANEL_RADIUS, HubTheme.PANEL_RING_W,
-            HubTheme.POWER_RED);
-        HubIcons.draw("star", ax + spec.avatarSize * 0.5f, ay + spec.avatarSize * 0.5f, AVATAR_ICON,
             HubTheme.POWER_RED);
 
         if (mc.thePlayer == null) {
             return;
         }
-        HubText.text(mc.thePlayer.getCommandSenderName(), x + NAME_DX, top + NAME_DY, HubTheme.FONT_TITLE,
+        // 文字统一排成一列：头像右沿 + 15
+        float textX = ax + spec.avatarSize + AVATAR_TEXT_GAP;
+        HubText.text(mc.thePlayer.getCommandSenderName(), textX, top + NAME_DY, HubTheme.FONT_TITLE,
             HubTheme.TEXT);
-        HubText.text(String.valueOf(mc.thePlayer.experienceLevel), x + LEVEL_DX, top + LEVEL_DY,
-            HubTheme.FONT_NUMBER, HubTheme.ACCENT);
-        HubText.text(StatCollector.translateToLocal("EOHB_Hub_Level"), x + LEVEL_LABEL_DX, top + LEVEL_LABEL_DY,
-            HubTheme.FONT_SMALL, HubTheme.TEXT_DIM);
+
+        // 等级：用原版经验等级；"等级"两字跟在数字右边，位置随位数自动走
+        String level = String.valueOf(mc.thePlayer.experienceLevel);
+        HubText.text(level, textX, top + LEVEL_DY, HubTheme.FONT_NUMBER, HubTheme.ACCENT);
+        float levelW = HubText.textWidth(level, HubTheme.FONT_NUMBER);
+        HubText.text(StatCollector.translateToLocal("EOHB_Hub_Level"), textX + levelW + LEVEL_LABEL_GAP,
+            top + LEVEL_DY + (HubTheme.FONT_NUMBER - HubTheme.FONT_SMALL) * 0.5f, HubTheme.FONT_SMALL,
+            HubTheme.TEXT_DIM);
 
         float xp = Math.min(1f, mc.thePlayer.experience);
-        HubDraw.rect(x + XP_DX, top + XP_DY, XP_W, XP_H, HubTheme.LINE_SOFT);
-        HubDraw.rect(x + XP_DX, top + XP_DY, XP_W * xp, XP_H, HubTheme.ACCENT);
+        HubDraw.rect(textX, top + XP_DY, XP_W, XP_H, HubTheme.LINE_SOFT);
+        HubDraw.rect(textX, top + XP_DY, XP_W * xp, XP_H, HubTheme.ACCENT);
 
-        HubText.text("UID: " + uid(mc), x + XP_DX, top + UID_DY, HubTheme.FONT_SMALL, HubTheme.TEXT_DIM);
+        HubText.text("UID: " + uid(mc), textX, top + UID_DY, HubTheme.FONT_SMALL, HubTheme.TEXT_DIM);
+    }
+
+    /** 头像用的贴图四边形（静态，避免每次打开界面都新建一份着色器程序）。 */
+    private static final HubGlQuad AVATAR_QUAD = new HubGlQuad();
+
+    /**
+     * 把玩家皮肤的脸贴到头像框里。
+     *
+     * <p>皮肤的脸固定在图集 (8,8)-(16,16)（宽永远是 64）；但<b>高度可能是 64 或旧的 32</b>，
+     * 所以 v 要按实际纹理高度换算，否则旧皮肤会贴到帽子那一行去。皮肤还不可用时退回星形占位。
+     */
+    private void drawAvatarFace(Minecraft mc, float ax, float ay, float size) {
+        int texId = skinTextureId(mc);
+        if (texId <= 0 || !AVATAR_QUAD.ready()) {
+            HubIcons.draw("star", ax + size * 0.5f, ay + size * 0.5f, AVATAR_ICON, HubTheme.POWER_RED);
+            return;
+        }
+        float texH = textureHeight(texId);
+        // 先冲刷批次，否则这张贴图会被后画的批几何（红框等）盖住
+        HubGlBatch.flush();
+        AVATAR_QUAD.drawRect(ax + 2f, ay + 2f, size - 4f, size - 4f, texId, 0xFFFFFFFF,
+            8f / 64f, 8f / texH, 16f / 64f, 16f / texH);
+    }
+
+    /** 玩家皮肤的 GL 纹理 id；拿不到返回 0。 */
+    private static int skinTextureId(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null) {
+            return 0;
+        }
+        ITextureObject tex = mc.getTextureManager().getTexture(mc.thePlayer.getLocationSkin());
+        return tex == null ? 0 : tex.getGlTextureId();
+    }
+
+    /** 皮肤纹理高度（64 或旧的 32）：直接查 GL，查不到按 64 算。 */
+    private static float textureHeight(int glId) {
+        int prev = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        int height;
+        try {
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, glId);
+            height = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_HEIGHT);
+        } finally {
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, prev);
+        }
+        return height > 0 ? height : 64f;
     }
 
     /** 原版没有数字 UID，用 UUID 前 12 位大写代替。 */
@@ -152,13 +236,13 @@ public final class HubBottomBar {
         float h = HubLayout.POWER_H;
         boolean hovered = hitPower(mx, my);
 
-        HubDraw.roundRect(x, y, w, h, HubTheme.PANEL_RADIUS, hovered ? HubTheme.POWER_RED : HubTheme.POWER_BG);
-        HubDraw.roundRectRing(x, y, w, h, HubTheme.PANEL_RADIUS, HubTheme.PANEL_RING_W,
-            hovered ? HubTheme.WHITE : HubTheme.POWER_RED);
+        // 无描边、无实底：整块就是一片<b>红色斜纹</b>（方向和状态条相反），上面压白色半透明电源符号
+        drawHatch(x, y, w, h, POWER_HATCH_PITCH, POWER_HATCH_W,
+            hovered ? POWER_HATCH_HOVER : POWER_HATCH, false);
 
         float cx = x + w * 0.5f;
         float cy = y + h * 0.5f;
-        int ink = hovered ? HubTheme.WHITE : HubTheme.POWER_RED;
+        int ink = hovered ? POWER_INK_HOVER : POWER_INK;
         HubDraw.arc(cx, cy + 1f, POWER_ARC_R, POWER_ARC_INNER, -60f, 240f, ink, 48);
         HubDraw.rect(cx - POWER_BAR_W * 0.5f, cy + POWER_BAR_DY, POWER_BAR_W, POWER_BAR_H, ink);
 
@@ -215,7 +299,7 @@ public final class HubBottomBar {
 
         // 斜纹条：高度占 STATUS_HATCH_H_RATIO，垂直居中
         float hatchH = h * STATUS_HATCH_H_RATIO;
-        drawHatch(hatchX, y + (h - hatchH) * 0.5f, hatchLen, hatchH);
+        drawStatusHatch(hatchX, y + (h - hatchH) * 0.5f, hatchLen, hatchH);
 
         // 高度大字：贴在斜纹区右端、按钮左边
         float numW = HubText.textWidth(height, numFont);
@@ -227,15 +311,29 @@ public final class HubBottomBar {
         HubDraw.rect(bx - br * 0.07f, by + br * 0.30f, br * 0.14f, br * 0.14f, 0xFF1A1A1A);
     }
 
-    /** 45° 斜纹：在给定矩形里铺等距细斜线（超出部分由蒙版裁掉）。 */
-    private static void drawHatch(float x, float y, float w, float h) {
-        if (w <= 0f || h <= 0f) {
+    /** 状态条的斜纹：密度/线宽/颜色都用状态条那套常量，方向为左下 → 右上。 */
+    private static void drawStatusHatch(float x, float y, float w, float h) {
+        drawHatch(x, y, w, h, Math.max(2f, h * STATUS_HATCH_PITCH_RATIO), STATUS_HATCH_W,
+            STATUS_HATCH_COLOR, true);
+    }
+
+    /**
+     * 45° 斜纹：在给定矩形里铺等距斜线（超出部分由蒙版裁掉）。
+     *
+     * @param rising true = 左下→右上（状态条）；false = 左上→右下（电源键，方向相反）
+     */
+    private static void drawHatch(float x, float y, float w, float h, float pitch, float thickness, int argb,
+        boolean rising) {
+        if (w <= 0f || h <= 0f || pitch <= 0f) {
             return;
         }
         HubDraw.setMask(x, y, x + w, y + h);
-        float pitch = Math.max(2f, h * STATUS_HATCH_PITCH_RATIO);
         for (float sx = x - h; sx < x + w; sx += pitch) {
-            HubDraw.line(sx, y + h, sx + h, y, STATUS_HATCH_COLOR, STATUS_HATCH_W);
+            if (rising) {
+                HubDraw.line(sx, y + h, sx + h, y, argb, thickness);
+            } else {
+                HubDraw.line(sx, y, sx + h, y + h, argb, thickness);
+            }
         }
         HubDraw.clearMask();
     }

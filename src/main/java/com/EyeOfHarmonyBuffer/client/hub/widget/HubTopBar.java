@@ -1,7 +1,9 @@
 package com.EyeOfHarmonyBuffer.client.hub.widget;
 
 import com.EyeOfHarmonyBuffer.client.hub.HubLayout;
+import com.EyeOfHarmonyBuffer.client.hub.HubBalanceState;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
+import com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubIcons;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
 import com.EyeOfHarmonyBuffer.client.hub.spec.TopBarSpec;
@@ -17,15 +19,23 @@ import net.minecraft.util.StatCollector;
 public final class HubTopBar {
 
     // 图标键上的告警点
-    private static final float NOTIFY_DX = 20f;
-    private static final float NOTIFY_DY = -16f;
-    private static final float NOTIFY_R = 5.5f;
+    /** 图标下方的灰板条：与图标的间隔 / 条厚 / 颜色（= 灰板）。 */
+    private static final float ICON_BAR_GAP = 16f;
+    private static final float ICON_BAR_H = 8f;
+    /** 图标灰板：下移量 + 退层（合计 ≈12.5px，正好是左列大按钮灰板 25px 的一半）。 */
+    private static final float ICON_PLATE_DY = 5f;
+    private static final float ICON_PLATE_DZ = 1f;
 
     // 货币 / 体力：图标与文字的偏移
     private static final float PILL_ICON_DX = 22f;
     private static final float PILL_ICON_DY = 20f;
     private static final float PILL_ICON_SIZE = 26f;
     private static final float PILL_TEXT_DX = 46f;
+    /** 货币：图标与数值之间的间隙、数值与单位之间的间隙。 */
+    private static final float PILL_CONTENT_GAP = 8f;
+    private static final float PILL_UNIT_GAP = 4f;
+    /** 两块货币之间的固定缝（成对居中时用它撑开）。 */
+    private static final float CURRENCY_GAP = 80f;
     private static final float PILL_TEXT_DY = 10f;
     private static final float STAMINA_TEXT_DX = 44f;
     private static final float STAMINA_BAR_DX = 108f;
@@ -88,17 +98,33 @@ public final class HubTopBar {
 
         float sx = HubLayout.SHIFT_X;
         for (int i = 0; i < 3; i++) {
-            String icon = i == 0 ? "gear" : (i == 1 ? "mail" : "warning");
-            iconButton(spec.iconX0 + sx + i * spec.iconStep, spec.iconY, icon, i == 2, mx, my);
+            String icon = i == 0 ? "gearSolid" : (i == 1 ? "mailSolid" : "warningSolid");
+            iconButton(spec.iconX0 + sx + i * spec.iconStep, spec.iconY, icon, mx, my);
         }
 
-        currencyPill(spec.curX0 + sx, spec.curY, HubTheme.ACCENT, "----", mx, my);
-        currencyPill(spec.curX1 + sx, spec.curY, HubTheme.DANGER, "----", mx, my);
-        staminaPill(spec.staX + sx, spec.staY, spec.staW, spec.staRatio);
+        // 货币 + 体力：原版里这三件是<b>最高层</b>（浮在所有元素之上）。
+        // 抬到 Z_FLOAT 后投影会额外抬高 ~100px，这里把那段位移补回去，
+        // 让它们"层最高"但视觉上仍落在按地图算出来的位置。
+        HubDraw.setZ(HubTheme.Z_FLOAT);
+        float lift = pillLift();
+        drawCurrencies(spec.curY + lift, mx, my);
+        staminaPill(spec.staX, spec.staY + lift, spec.staW, spec.staRatio);
+        HubDraw.setZ(HubTheme.Z_PANEL);
         // 白弧 → 新闻卡的排线：画在卡片之前，卡片会把它伸进去的线头压掉
         HubNewsLink.draw(introT);
         drawNewsCard(HubLayout.DESIGN_W - spec.newsRight);
         drawCloseButton(mx, my);
+    }
+
+    /**
+     * z 抬升带来的屏幕位移补偿。
+     *
+     * <p>层深每高 1 单位，屏幕抬升 {@code DEPTH_GAIN × sin(tilt)}（当前配置 ≈ 7.5px）。
+     * 这三件抬到 {@link HubTheme#Z_FLOAT} 后会被多抬约 105px，补回去才对得上地图。
+     */
+    private static float pillLift() {
+        return (HubTheme.Z_FLOAT - HubTheme.Z_MAP_PLANE) * HubGlBatch.DEPTH_GAIN
+            * (float) Math.sin(HubGlBatch.TILT);
     }
 
     /** 界面打开时调用：重置轮播计时（关掉界面期间不计时）。 */
@@ -112,34 +138,88 @@ public final class HubTopBar {
             + (y - HubLayout.CLOSE_CY) * (y - HubLayout.CLOSE_CY) <= HubLayout.CLOSE_R * HubLayout.CLOSE_R;
     }
 
-    private void iconButton(float cx, float cy, String iconId, boolean notify, float mx, float my) {
+    private void iconButton(float cx, float cy, String iconId, float mx, float my) {
         boolean hovered = (mx - cx) * (mx - cx) + (my - cy) * (my - cy) <= spec.iconHit * spec.iconHit;
-        HubDraw.ring(cx, cy, spec.iconRing, spec.iconRingInner, hovered ? HubTheme.ACCENT : HubTheme.LINE_SOFT, 30);
+        // 灰板：同一形状、整体下移（距离 = 左列大按钮灰板的一半）、退一层
+        float z = HubGlBatch.z();
+        HubDraw.setZ(z - ICON_PLATE_DZ);
+        HubIcons.draw(iconId, cx, cy + ICON_PLATE_DY, spec.iconGlyph, HubTheme.CARD_PLATE);
+        HubDraw.setZ(z);
         HubIcons.draw(iconId, cx, cy, spec.iconGlyph, hovered ? HubTheme.ACCENT : HubTheme.TEXT);
-        if (notify) {
-            HubDraw.circle(cx + NOTIFY_DX, cy + NOTIFY_DY, NOTIFY_R, HubTheme.DANGER, 12);
-            HubDraw.ring(cx + NOTIFY_DX, cy + NOTIFY_DY, NOTIFY_R, NOTIFY_R - 1f, HubTheme.WHITE_10, 12);
+        // 图标正下方 8px 处一条等长的灰板条（颜色/透明度和灰板一致）
+        float half = spec.iconGlyph * 0.5f;
+        HubDraw.rect(cx - half, cy + half + ICON_BAR_GAP, spec.iconGlyph, ICON_BAR_H, HubTheme.CARD_PLATE);
+
+    }
+
+    /**
+     * 货币：完全透明，只有图标 + 数值。
+     * 货币：完全透明，只有图标 + 数值 + 单位。
+     *
+     * <p><b>从左往右排</b>：图标位置固定，数值接在图标后、单位再接在数值后 ——
+     * 和玩家栏里"等级"两个字的做法完全一样，所以单位永远跟着数值走，不会钉在某个位置。
+     *
+     * @param x 图标左沿
+     */
+    /**
+     * 两个货币：<b>整组在中轴上居中</b>，两块各自从左往右排（图标 → 数值 → 单位）。
+     *
+     * <p>宽度按当帧的文字实时算，所以数值位数变化时整组会重新居中、两块对称地各让一半；
+     * 中间那道缝恒定（{@link #CURRENCY_GAP}）。
+     */
+    private void drawCurrencies(float y, float mx, float my) {
+        String eu = HubBalanceState.euText();
+        String ou = HubBalanceState.ouText();
+        float w0 = currencyWidth(eu, "EU");
+        float w1 = currencyWidth(ou, "OU");
+        float total = w0 + CURRENCY_GAP + w1;
+        float x0 = HubLayout.RING_CX - total * 0.5f;
+        currencyPill(x0, y, false, HubTheme.ACCENT, eu, "EU", mx, my);
+        currencyPill(x0 + w0 + CURRENCY_GAP, y, true, HubTheme.DANGER, ou, "OU", mx, my);
+    }
+
+    /** 一块货币的完整宽度（图标 + 缝 + 数值 + 缝 + 单位）。 */
+    private static float currencyWidth(String value, String unit) {
+        return PILL_ICON_SIZE + PILL_CONTENT_GAP + HubText.textWidth(value, HubTheme.FONT_BODY) + PILL_UNIT_GAP
+            + HubText.textWidth(unit, HubTheme.FONT_SMALL);
+    }
+
+    private void currencyPill(float x, float y, boolean orundum, int accent, String value, String unit, float mx,
+        float my) {
+        float valueW = HubText.textWidth(value, HubTheme.FONT_BODY);
+        float unitW = HubText.textWidth(unit, HubTheme.FONT_SMALL);
+        float iconR = PILL_ICON_SIZE * 0.5f;
+        float iconCx = x + iconR;
+        float valueX = x + PILL_ICON_SIZE + PILL_CONTENT_GAP;
+        float unitX = valueX + valueW + PILL_UNIT_GAP;
+        boolean hovered = mx >= x && mx <= unitX + unitW && my >= y && my <= y + spec.curH;
+        int ink = hovered ? HubTheme.WHITE : HubTheme.TEXT;
+        if (orundum) {
+            // 源石：金色六边形外壳 + 橙色缺口方块（双色，单独入口）
+            HubIcons.drawOrundum(iconCx, y + PILL_ICON_DY, PILL_ICON_SIZE, HubTheme.GOLD, accent);
+        } else {
+            // 无线 EU：闪电 + 断开圆环
+            HubIcons.draw("euEnergy", iconCx, y + PILL_ICON_DY, PILL_ICON_SIZE, accent);
         }
+        HubText.text(value, valueX, y + PILL_TEXT_DY, HubTheme.FONT_BODY, ink);
+        // 单位比数值小一号、颜色压暗，紧跟在数值右端
+        HubText.text(unit, unitX, y + PILL_TEXT_DY + (HubTheme.FONT_BODY - HubTheme.FONT_SMALL) * 0.5f,
+            HubTheme.FONT_SMALL, HubTheme.TEXT_DIM);
     }
-
-    /** 货币：完全透明，只有图标 + 数值（加号属于"充值"入口，我们没有该系统）。 */
-    private void currencyPill(float x, float y, int accent, String value, float mx, float my) {
-        boolean hovered = mx >= x && mx <= x + spec.curW && my >= y && my <= y + spec.curH;
-        HubIcons.draw("hex", x + PILL_ICON_DX, y + PILL_ICON_DY, PILL_ICON_SIZE, accent);
-        HubText.text(value, x + PILL_TEXT_DX, y + PILL_TEXT_DY, HubTheme.FONT_BODY,
-            hovered ? HubTheme.WHITE : HubTheme.TEXT);
-    }
-
+    /** 体力条：<b>胶囊形</b>（和状态行同一种形态），内容垂直居中。 */
     private void staminaPill(float x, float y, float w, float ratio) {
-        HubDraw.rect(x, y, w, spec.curH, HubTheme.PANEL_DARK);
-        HubDraw.rectOutline(x, y, w, spec.curH, HubTheme.LINE_SOFT, 1.2f);
-        HubIcons.draw("bolt", x + PILL_ICON_DX, y + PILL_ICON_DY, 22f, HubTheme.ACCENT);
-        HubText.text("--/--", x + STAMINA_TEXT_DX, y + PILL_TEXT_DY, HubTheme.FONT_BODY, HubTheme.TEXT);
+        float h = spec.staH;
+        float radius = h * 0.5f;
+        HubDraw.roundRect(x, y, w, h, radius, HubTheme.PANEL_DARK);
+        HubDraw.roundRectRing(x, y, w, h, radius, 1.2f, HubTheme.LINE_SOFT);
+        HubIcons.draw("bolt", x + PILL_ICON_DX, y + h * 0.5f, 22f, HubTheme.ACCENT);
+        HubText.text("--/--", x + STAMINA_TEXT_DX, y + (h - HubTheme.FONT_BODY) * 0.5f, HubTheme.FONT_BODY,
+            HubTheme.TEXT);
 
         float step = (w - STAMINA_BAR_TRAIL) / STAMINA_SEGMENTS;
         for (int i = 0; i < STAMINA_SEGMENTS; i++) {
             boolean on = (i / (float) STAMINA_SEGMENTS) < ratio;
-            HubDraw.rect(x + STAMINA_BAR_DX + i * step, y + STAMINA_BAR_DY, step - 2f, STAMINA_BAR_H,
+            HubDraw.rect(x + STAMINA_BAR_DX + i * step, y + (h - STAMINA_BAR_H) * 0.5f, step - 2f, STAMINA_BAR_H,
                 on ? HubTheme.ACCENT : HubTheme.LINE_SOFT);
         }
     }

@@ -19,12 +19,13 @@ public final class HubTheme {
     public static final int ACCENT = 0xFFF7D726;
     /** 高亮黄（更亮，用在光晕/内描边）。 */
     public static final int ACCENT_BRIGHT = 0xFFFFEF00;
+    /** 源石图标外壳的金色（比 ACCENT 偏暖偏暗）。 */
+    public static final int GOLD = 0xFFE8B84B;
     /** 告警橙（通知点）。 */
     public static final int DANGER = 0xFFFF7A1A;
     /** 电源键（退出存档）的红色。 */
     public static final int POWER_RED = 0xFFE23B2E;
-    /** 电源键底色（压暗的红）。 */
-    public static final int POWER_BG = 0xB3401410;
+    // （电源键现在没有实心底色：整块是 POWER_RED 的斜纹，见 HubBottomBar.drawPowerButton）
 
     // ==================== 底色 ====================
 
@@ -125,6 +126,8 @@ public final class HubTheme {
     public static final float Z_SLOT_FRONT = 5f;
     public static final float Z_BOTTOM_BTN = 6f;
     public static final float Z_PANEL = 10f;
+    /** 浮空层：货币 + 体力（原版里它们浮在所有元素之上）。 */
+    public static final float Z_FLOAT = 14f;
     /**
      * 新闻卡所在的层深（比顶栏其余元素低）。
      *
