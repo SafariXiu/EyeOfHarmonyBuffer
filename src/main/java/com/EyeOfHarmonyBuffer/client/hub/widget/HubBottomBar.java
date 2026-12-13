@@ -206,8 +206,20 @@ public final class HubBottomBar {
         return tex == null ? 0 : tex.getGlTextureId();
     }
 
-    /** 皮肤纹理高度（64 或旧的 32）：直接查 GL，查不到按 64 算。 */
+    /**
+     * 皮肤纹理高度（64 或旧的 32）。
+     *
+     * <p>纹理尺寸在它的生命周期里不会变，所以按纹理 id 缓存：原来每帧都要
+     * {@code glBindTexture + glGetTexLevelParameteri}（一次驱动状态回读，还有两次绑定），
+     * 换来一个永远相同的常数。
+     */
+    private static int cachedTexHId = -1;
+    private static float cachedTexH = 64f;
+
     private static float textureHeight(int glId) {
+        if (glId == cachedTexHId) {
+            return cachedTexH;
+        }
         int prev = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
         int height;
         try {
@@ -216,16 +228,27 @@ public final class HubBottomBar {
         } finally {
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, prev);
         }
-        return height > 0 ? height : 64f;
+        cachedTexHId = glId;
+        cachedTexH = height > 0 ? height : 64f;
+        return cachedTexH;
     }
+
+    /** UID 只随玩家变化，按 UUID 缓存（原来是每帧 4 次字符串分配）。 */
+    private static java.util.UUID cachedUidPlayer;
+    private static String cachedUid = "----";
 
     /** 原版没有数字 UID，用 UUID 前 12 位大写代替。 */
     private static String uid(Minecraft mc) {
         if (mc.thePlayer == null) {
             return "----";
         }
-        String s = mc.thePlayer.getUniqueID().toString().replace("-", "");
-        return s.substring(0, Math.min(12, s.length())).toUpperCase();
+        java.util.UUID id = mc.thePlayer.getUniqueID();
+        if (!id.equals(cachedUidPlayer)) {
+            String s = id.toString().replace("-", "");
+            cachedUid = s.substring(0, Math.min(12, s.length())).toUpperCase();
+            cachedUidPlayer = id;
+        }
+        return cachedUid;
     }
 
     private void drawPowerButton(float mx, float my) {

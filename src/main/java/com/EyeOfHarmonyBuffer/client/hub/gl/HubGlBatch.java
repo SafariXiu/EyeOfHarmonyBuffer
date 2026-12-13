@@ -37,11 +37,14 @@ public final class HubGlBatch {
      * <p>后 5 个是给圆角 SDF 用的：{@code radius < 0} 表示"这是普通多边形，跳过 SDF"。
      * 这样圆角矩形和平直多边形可以混在同一批里，不需要拆成两次 draw call。
      */
-    private static final int FLOATS_PER_VERT = 13;
+    /** 顶点步长（float 数）。包内可见：{@link HubDrawOrderCheck} 要用它扫包围盒。 */
+    static final int FLOATS_PER_VERT = 13;
     private static final int STRIDE_BYTES = FLOATS_PER_VERT * 4;
 
-    private static final float[] DATA = new float[MAX_VERTS * FLOATS_PER_VERT];
-    private static int used;
+    /** 顶点数据。包内可见：{@link HubDrawOrderCheck} 只读扫描，其它类请勿直接碰。 */
+    static final float[] DATA = new float[MAX_VERTS * FLOATS_PER_VERT];
+    /** 已写入的 float 数。包内可见：同上。 */
+    static int used;
     private static int program = -1;
     private static int vbo = -1;
     private static int uOffset = -1;
@@ -95,8 +98,13 @@ public final class HubGlBatch {
         if (!ensure()) {
             return;
         }
+        saveState();
         started = true;
         used = 0;
+        // 帧首层深归零：以前 currentZ 是跨帧残留的静态量，于是"第一个 setZ 之前画的图元"
+        // （背景网格）会沿用上一帧最后一层的层深（= Z_PANEL），被多抬了约 75 像素。
+        currentZ = 0f;
+        HubDrawOrderCheck.frameStart(currentZ);
         // 每帧同步一次配置：改 hub.cfg 后 /eoh_reloadconfig 即可生效，不用重编译
         TILT = (float) Math.toRadians(com.EyeOfHarmonyBuffer.Config.HubConfig.uiTiltDeg);
         CAM_DIST = Math.max(200f, com.EyeOfHarmonyBuffer.Config.HubConfig.uiCamDist);
@@ -251,11 +259,24 @@ public final class HubGlBatch {
 
     /** 设定后续图元所在的图层深度。 */
     public static void setZ(float z) {
+        if (z == currentZ) {
+            return;
+        }
+        HubDrawOrderCheck.zChanged(z, used);
         currentZ = z;
     }
 
     public static float z() {
         return currentZ;
+    }
+
+    /** 调试期顺序检查的暂停/恢复，见 {@code HubDraw.pauseOrderCheck()}。发布版是空操作。 */
+    public static void pauseOrderCheck() {
+        HubDrawOrderCheck.pause(used);
+    }
+
+    public static void resumeOrderCheck() {
+        HubDrawOrderCheck.resume(used, currentZ);
     }
 
     // ---- 透视参数（可按配置覆盖） ----
@@ -312,6 +333,10 @@ public final class HubGlBatch {
         flush();
         started = false;
         GL20.glUseProgram(0);
+        HubDrawOrderCheck.frameEnd();
+        // 把借来的 GL 状态还回去：以前这里只解绑 program，混合/深度/剔除的改动会一直留到下一帧，
+        // 在 1.7.10 里"界面画完世界就没深度了"这类问题就是从这儿来的。
+        restoreState();
     }
 
     /** 别的绘制要接管状态时调用（例如地图的 program 或 FontRenderer）。 */
@@ -608,15 +633,30 @@ public final class HubGlBatch {
         float rr = Math.min(radius, Math.min(hx, hy));
         float cx = x + hx;
         float cy = y + hy;
-        float[][] corners = { { x, y }, { x, y + h }, { x + w, y + h }, { x + w, y } };
-        int[] order = { 0, 1, 2, 0, 2, 3 };
-        for (int idx : order) {
-            float[] c = corners[idx];
-            float t = (c[0] - x) / w;
-            int col = lerpColor(leftColor, rightColor, t);
-            putVertex(c[0], c[1], (col >> 16 & 255) / 255f, (col >> 8 & 255) / 255f, (col & 255) / 255f,
-                (col >>> 24 & 255) / 255f, c[0] - cx, c[1] - cy, hx, hy, rr, thickness);
+        for (int k = 0; k < CORNER_ORDER.length; k++) {
+            int idx = CORNER_ORDER[k];
+            float px = cornerX(idx, x, w);
+            float py = cornerY(idx, y, h);
+            int col = lerpColor(leftColor, rightColor, (px - x) / w);
+            putVertex(px, py, (col >> 16 & 255) / 255f, (col >> 8 & 255) / 255f, (col & 255) / 255f,
+                (col >>> 24 & 255) / 255f, px - cx, py - cy, hx, hy, rr, thickness);
         }
+    }
+
+    /**
+     * 圆角矩形两个三角形的顶点顺序（{@code 0=左上 1=左下 2=右下 3=右上}）。
+     *
+     * <p>以前这里是每次调用现建的 {@code float[4][2]} + {@code int[6]}：界面里每帧要画上百个
+     * 圆角矩形（卡片、面板、胶囊），等于每帧上千个短命对象，纯粹是给 GC 找事。
+     */
+    private static final int[] CORNER_ORDER = { 0, 1, 2, 0, 2, 3 };
+
+    private static float cornerX(int idx, float x, float w) {
+        return (idx == 2 || idx == 3) ? x + w : x;
+    }
+
+    private static float cornerY(int idx, float y, float h) {
+        return (idx == 1 || idx == 2) ? y + h : y;
     }
 
     /** 两个 ARGB 之间线性插值。 */
@@ -658,12 +698,12 @@ public final class HubGlBatch {
         float rr = Math.min(radius, Math.min(hx, hy));
         float cx = x + hx;
         float cy = y + hy;
-        // 四个角：左上、左下、右下、右上
-        float[][] corners = { { x, y }, { x, y + h }, { x + w, y + h }, { x + w, y } };
-        int[] order = { 0, 1, 2, 0, 2, 3 };
-        for (int idx : order) {
-            float[] c = corners[idx];
-            putVertex(c[0], c[1], r, g, b, a, c[0] - cx, c[1] - cy, hx, hy, rr, stroke);
+        // 四个角：左上、左下、右下、右上（不建数组，见 CORNER_ORDER 的说明）
+        for (int k = 0; k < CORNER_ORDER.length; k++) {
+            int idx = CORNER_ORDER[k];
+            float px = cornerX(idx, x, w);
+            float py = cornerY(idx, y, h);
+            putVertex(px, py, r, g, b, a, px - cx, py - cy, hx, hy, rr, stroke);
         }
     }
 
@@ -677,6 +717,9 @@ public final class HubGlBatch {
         upload.put(DATA, 0, used);
         upload.flip();
 
+        // 每次都自己绑定 program：suspend()/地图着色器/文字渲染/头像贴图都可能把 program 置 0 或换成别的，
+        // 之前这里假设"进 flush 时 program 一定是我们自己"，一旦别人先解绑就会用 0 号程序画（黑屏/花屏）。
+        GL20.glUseProgram(program);
         GL11.glDisable(GL11.GL_ALPHA_TEST);
         GL11.glDisable(GL11.GL_DEPTH_TEST);
         GL11.glDisable(GL11.GL_CULL_FACE);
@@ -710,13 +753,52 @@ public final class HubGlBatch {
         GL20.glDisableVertexAttribArray(5);
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
 
+        HubDrawOrderCheck.beforeFlush(used);
         used = 0;
-        if (program <= 0) {
+        // program 继续绑定：setMask/clearMask 紧接着就要设 uniform，下次 flush 也直接可用
+    }
+
+    // ==================== GL 状态快照 ====================
+
+    /**
+     * {@link #flush()} 会改动 4 个开关和混合函数。{@code begin()} 存下来、{@code end()} 还原，
+     * 这样不管原版/MC 的状态缓存怎么记账，进出这一帧的状态都是同一份。
+     */
+    private static boolean stateSaved;
+    private static boolean stBlend;
+    private static boolean stAlpha;
+    private static boolean stDepth;
+    private static boolean stCull;
+    private static int stBlendSrc;
+    private static int stBlendDst;
+
+    private static void saveState() {
+        stBlend = GL11.glIsEnabled(GL11.GL_BLEND);
+        stAlpha = GL11.glIsEnabled(GL11.GL_ALPHA_TEST);
+        stDepth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
+        stCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
+        stBlendSrc = GL11.glGetInteger(GL11.GL_BLEND_SRC);
+        stBlendDst = GL11.glGetInteger(GL11.GL_BLEND_DST);
+        stateSaved = true;
+    }
+
+    private static void restoreState() {
+        if (!stateSaved) {
             return;
         }
-        // 继续累积下一批时 program 仍需绑定
-        if (started) {
-            GL20.glUseProgram(program);
+        stateSaved = false;
+        setCap(GL11.GL_BLEND, stBlend);
+        setCap(GL11.GL_ALPHA_TEST, stAlpha);
+        setCap(GL11.GL_DEPTH_TEST, stDepth);
+        setCap(GL11.GL_CULL_FACE, stCull);
+        GL11.glBlendFunc(stBlendSrc, stBlendDst);
+    }
+
+    private static void setCap(int capability, boolean on) {
+        if (on) {
+            GL11.glEnable(capability);
+        } else {
+            GL11.glDisable(capability);
         }
     }
 

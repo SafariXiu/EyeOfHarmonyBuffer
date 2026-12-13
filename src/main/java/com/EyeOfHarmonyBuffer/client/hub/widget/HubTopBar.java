@@ -6,6 +6,7 @@ import com.EyeOfHarmonyBuffer.client.hub.draw.HubDraw;
 import com.EyeOfHarmonyBuffer.client.hub.gl.HubGlBatch;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubIcons;
 import com.EyeOfHarmonyBuffer.client.hub.draw.HubText;
+import com.EyeOfHarmonyBuffer.client.hub.scene.HubContext;
 import com.EyeOfHarmonyBuffer.client.hub.spec.TopBarSpec;
 import com.EyeOfHarmonyBuffer.client.hub.theme.HubTheme;
 import net.minecraft.util.StatCollector;
@@ -91,40 +92,94 @@ public final class HubTopBar {
         this.spec = spec;
     }
 
-    public void draw(float mx, float my, float introT) {
+    public void draw(HubContext ctx) {
+        // 图标键与关闭键在 Z_PANEL 层：画在哪儿就在哪儿命中。
+        // 货币/体力被抬到了 Z_FLOAT，命中必须用同一深度平面反投影，否则悬停区域会偏出几十像素。
+        float[] panel = ctx.mouseFor(HubTheme.Z_PANEL);
+        final float mx = panel[0];
+        final float my = panel[1];
+        float[] floating = ctx.mouseFor(HubTheme.Z_FLOAT);
+        final float fmx = floating[0];
+        final float fmy = floating[1];
+        float introT = ctx.introT;
         news.update();
+
+        // ⚠ 不变量：层内也必须按层深【升序】提交。
+        //   这个界面没有深度缓冲，遮挡完全由"画的先后"决定；z 只影响投影位置与大小。
+        //   所以顺序 = 6 → 10 → 14，别按视觉直觉去改。调试期可用
+        //   -Deohb.hub.drawOrder=true 让 HubDrawOrderCheck 自动抓倒序。
+
+        // ---- z = Z_NEWS(6)：新闻卡，以及那条从弧带爬过来的排线（逐顶点自带 z，5 → 6）----
+        HubDraw.setZ(HubTheme.Z_NEWS);
+        HubNewsLink.draw(introT);
+        drawNewsCard(HubLayout.DESIGN_W - spec.newsRight);
+
+        // ---- z = Z_PANEL(10)：顶栏其余元素 ----
         HubDraw.setZ(HubTheme.Z_PANEL);
         HubDraw.rect(0f, 0f, HubLayout.DESIGN_W, 2f, HubTheme.LINE_SOFT);
-
         float sx = HubLayout.SHIFT_X;
         for (int i = 0; i < 3; i++) {
             String icon = i == 0 ? "gearSolid" : (i == 1 ? "mailSolid" : "warningSolid");
             iconButton(spec.iconX0 + sx + i * spec.iconStep, spec.iconY, icon, mx, my);
         }
-
-        // 货币 + 体力：原版里这三件是<b>最高层</b>（浮在所有元素之上）。
-        // 抬到 Z_FLOAT 后投影会额外抬高 ~100px，这里把那段位移补回去，
-        // 让它们"层最高"但视觉上仍落在按地图算出来的位置。
-        HubDraw.setZ(HubTheme.Z_FLOAT);
-        float lift = pillLift();
-        drawCurrencies(spec.curY + lift, mx, my);
-        staminaPill(spec.staX, spec.staY + lift, spec.staW, spec.staRatio);
-        HubDraw.setZ(HubTheme.Z_PANEL);
-        // 白弧 → 新闻卡的排线：画在卡片之前，卡片会把它伸进去的线头压掉
-        HubNewsLink.draw(introT);
-        drawNewsCard(HubLayout.DESIGN_W - spec.newsRight);
         drawCloseButton(mx, my);
+
+        // ---- z = Z_FLOAT(14)：浮空层（货币 / 体力），真的浮在更前面（更大的透视、更大的视差）----
+        HubDraw.setZ(HubTheme.Z_FLOAT);
+        // 只加一次常量锚点；此后这一层就按真实的 Z_FLOAT 参与透视与视差，不再跟随鼠标做任何补偿
+        float anchorY = floatLayerAnchorY();
+        drawCurrencies(spec.curY + anchorY, fmx, fmy);
+        staminaPill(staminaX(), staminaY() + anchorY, spec.staW, spec.staRatio);
+
+        // 还原层深，别把状态漏给同层后续 / 下一帧
+        HubDraw.setZ(HubTheme.Z_PANEL);
+    }
+
+    /** 这一层（货币、体力条）相对地图平面<b>真的</b>抬了多高，单位是设计空间的"深度"。 */
+    private static float floatLayerDepth() {
+        return (HubTheme.Z_FLOAT - HubTheme.Z_MAP_PLANE) * HubGlBatch.DEPTH_GAIN;
     }
 
     /**
-     * z 抬升带来的屏幕位移补偿。
+     * {@code Z_FLOAT} 层的<b>视觉锚点</b>：一个常量，<b>不是</b>逐帧补偿。
      *
-     * <p>层深每高 1 单位，屏幕抬升 {@code DEPTH_GAIN × sin(tilt)}（当前配置 ≈ 7.5px）。
-     * 这三件抬到 {@link HubTheme#Z_FLOAT} 后会被多抬约 105px，补回去才对得上地图。
+     * <h3>为什么是常量</h3>
+     * 原版《终末地》的界面是<b>真 3D</b> 的，这里的复刻也一样：货币和体力条被放在
+     * {@code Z_FLOAT}，比地图平面高 {@code 14 × 22 = 308} 设计单位的深度，
+     * 所以它们<b>本来就该</b>比下层大一点、并且随视角摆动得更厉害 —— 那是视差，是效果本身。
+     *
+     * <p>唯一需要定下来的是"基准视角下摆在哪"。投影会把这一层整体推高 {@code h·sinθ}，
+     * 若想让它落在作者设计的位置上（而不是被推高 105 像素），就得把这份抬升量
+     * <b>一次性</b>记进设计坐标：
+     * <pre>
+     *   py′ = py + h · tanθ        // 设计空间加 Δy，屏幕上得到 Δy·cosθ，所以是 tan 不是 sin
+     * </pre>
+     * 之后<b>不再</b>跟着鼠标改。鼠标一晃，它就和一个真浮在 Z_FLOAT 的物体一样自然视差。
+     *
+     * <h3>反例（曾经的写法，已删）</h3>
+     * 原来的 {@code pillLift()/pillShiftX()} 用的是<b>当帧有效倾角</b>和<b>当帧偏航</b>，
+     * 等于把视差实时抵消掉：横向被拉回、纵向被拉回，只剩"变大"还留着 ——
+     * 于是它横向像 z=14、纵向像 z=0、大小像 z=14，<b>哪一层都不是</b>，
+     * 和紧挨着的圆盘边缘（z=0，不摆）之间就会随鼠标横滑 43 像素。那才是"怪"的来源。
      */
-    private static float pillLift() {
-        return (HubTheme.Z_FLOAT - HubTheme.Z_MAP_PLANE) * HubGlBatch.DEPTH_GAIN
-            * (float) Math.sin(HubGlBatch.TILT);
+    private static float floatLayerAnchorY() {
+        return floatLayerDepth() * (float) Math.tan(HubGlBatch.TILT);
+    }
+
+    /**
+     * 体力条的<b>实时</b>位置：锚在圆盘第二象限 45° 的盘缘上。
+     *
+     * <p>不能直接用 {@link TopBarSpec#staX}/{@link TopBarSpec#staY}：那两个值是在
+     * {@code HubScreen} 构造时从 {@link HubLayout} <b>快照</b>下来的，而 {@code HubLayout.fit()}
+     * 每帧都在改 {@code RING_CX}（画布随窗口宽高比变宽时整块内容右移）。
+     * 一快照，21:9 这类超宽屏上体力条就会和圆盘错开半个 {@code SHIFT_X}。
+     */
+    private float staminaX() {
+        return HubLayout.RING_CX - HubLayout.RING_R * 0.70710678f - spec.staW * 0.5f;
+    }
+
+    private float staminaY() {
+        return HubLayout.RING_CY - HubLayout.RING_R * 0.70710678f - spec.staH * 0.5f;
     }
 
     /** 界面打开时调用：重置轮播计时（关掉界面期间不计时）。 */

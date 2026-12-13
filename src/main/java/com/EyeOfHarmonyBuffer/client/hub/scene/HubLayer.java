@@ -40,9 +40,14 @@ public final class HubLayer {
             return;
         }
         HubDraw.setZ(z);
+        // 先把坐标取成局部量：ctx.mouseFor(z) 返回的是<b>共享数组</b>，
+        // 某个部件若在 draw() 里问了别的深度平面（例如顶栏要按 Z_FLOAT 反投影），
+        // 这个数组会被就地覆盖，后面的部件就会拿到错的鼠标坐标。
         float[] m = ctx.mouseFor(z);
+        float mx = m[0];
+        float my = m[1];
         for (HubPart p : parts) {
-            p.draw(ctx, m[0], m[1]);
+            p.draw(ctx, mx, my);
         }
     }
 

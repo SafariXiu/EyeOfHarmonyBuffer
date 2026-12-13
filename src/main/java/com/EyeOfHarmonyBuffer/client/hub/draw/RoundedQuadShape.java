@@ -113,26 +113,55 @@ public final class RoundedQuadShape implements HubShape {
         return new RoundedQuadShape(nx, ny);
     }
 
+    /**
+     * 描边：内外各偏移半线宽，把两条轮廓之间的环形带切成四边形。
+     *
+     * <p>以前是 {@code offset(a)} 与 {@code offset(b)} 各造一个完整形状再读坐标：
+     * 一次 ring() 会顺手产生 2 个形状、2 个 {@code float[n][2]}、约 110 个 {@code float[2]}
+     * —— 而左列四张卡每帧要 ring 4 次。现在两条轮廓直接算进帧内复用的暂存区。
+     */
     @Override
     public void ring(float offset, float width, int argb) {
-        RoundedQuadShape inner = offset(offset - width * 0.5f);
-        RoundedQuadShape outer = offset(offset + width * 0.5f);
-        for (int i = 0; i < xs.length; i++) {
-            int j = (i + 1) % xs.length;
-            HubDraw.quad(inner.xs[i], inner.ys[i], inner.xs[j], inner.ys[j], outer.xs[j], outer.ys[j], outer.xs[i],
-                outer.ys[i], argb);
+        int n = xs.length;
+        ensureScratch(n);
+        offsetPolygon(xs, ys, offset - width * 0.5f, SCRATCH_IN_X, SCRATCH_IN_Y);
+        offsetPolygon(xs, ys, offset + width * 0.5f, SCRATCH_OUT_X, SCRATCH_OUT_Y);
+        for (int i = 0; i < n; i++) {
+            int j = (i + 1) % n;
+            HubDraw.quad(SCRATCH_IN_X[i], SCRATCH_IN_Y[i], SCRATCH_IN_X[j], SCRATCH_IN_Y[j], SCRATCH_OUT_X[j],
+                SCRATCH_OUT_Y[j], SCRATCH_OUT_X[i], SCRATCH_OUT_Y[i], argb);
         }
     }
 
     private RoundedQuadShape offset(float d) {
-        float[][] p = offsetPolygon(xs, ys, d);
-        float[] nx = new float[p.length];
-        float[] ny = new float[p.length];
-        for (int i = 0; i < p.length; i++) {
-            nx[i] = p[i][0];
-            ny[i] = p[i][1];
-        }
+        int n = xs.length;
+        ensureScratch(n);
+        offsetPolygon(xs, ys, d, SCRATCH_IN_X, SCRATCH_IN_Y);
+        float[] nx = new float[n];
+        float[] ny = new float[n];
+        System.arraycopy(SCRATCH_IN_X, 0, nx, 0, n);
+        System.arraycopy(SCRATCH_IN_Y, 0, ny, 0, n);
         return new RoundedQuadShape(nx, ny);
+    }
+
+    // ==================== 偏移暂存区 ====================
+    // 渲染只在渲染线程跑，帧内复用即可；容量按最长的多边形一次要到。
+
+    private static float[] SCRATCH_IN_X = new float[0];
+    private static float[] SCRATCH_IN_Y = new float[0];
+    private static float[] SCRATCH_OUT_X = new float[0];
+    private static float[] SCRATCH_OUT_Y = new float[0];
+    /** 单个法线的输出槽（避免 edgeNormal 每次 new float[2]）。 */
+    private static final float[] NORMAL = new float[2];
+
+    private static void ensureScratch(int n) {
+        if (SCRATCH_IN_X.length >= n) {
+            return;
+        }
+        SCRATCH_IN_X = new float[n];
+        SCRATCH_IN_Y = new float[n];
+        SCRATCH_OUT_X = new float[n];
+        SCRATCH_OUT_Y = new float[n];
     }
 
     // ==================== 圆角 ====================
@@ -195,7 +224,7 @@ public final class RoundedQuadShape implements HubShape {
 
     // ==================== 等距偏移（miter） ====================
 
-    private static float[][] offsetPolygon(float[] xs, float[] ys, float d) {
+    private static void offsetPolygon(float[] xs, float[] ys, float d, float[] outX, float[] outY) {
         int n = xs.length;
         float cx = 0f;
         float cy = 0f;
@@ -206,36 +235,41 @@ public final class RoundedQuadShape implements HubShape {
         cx /= n;
         cy /= n;
 
-        float[][] out = new float[n][2];
         for (int i = 0; i < n; i++) {
             int prev = (i + n - 1) % n;
             int next = (i + 1) % n;
-            float[] nPrev = edgeNormal(xs[prev], ys[prev], xs[i], ys[i], cx, cy);
-            float[] nNext = edgeNormal(xs[i], ys[i], xs[next], ys[next], cx, cy);
-            float bx = nPrev[0] + nNext[0];
-            float by = nPrev[1] + nNext[1];
+            edgeNormal(xs[prev], ys[prev], xs[i], ys[i], cx, cy, NORMAL);
+            float npx = NORMAL[0];
+            float npy = NORMAL[1];
+            edgeNormal(xs[i], ys[i], xs[next], ys[next], cx, cy, NORMAL);
+            float nnx = NORMAL[0];
+            float nny = NORMAL[1];
+            float bx = npx + nnx;
+            float by = npy + nny;
             float len = (float) Math.hypot(bx, by);
             if (len < 1.0e-5f) {
-                bx = nPrev[0];
-                by = nPrev[1];
+                bx = npx;
+                by = npy;
                 len = 1f;
             }
             bx /= len;
             by /= len;
-            float cos = bx * nPrev[0] + by * nPrev[1];
+            float cos = bx * npx + by * npy;
             float miter = cos > 0.2f ? d / cos : d;
-            out[i][0] = xs[i] + bx * miter;
-            out[i][1] = ys[i] + by * miter;
+            outX[i] = xs[i] + bx * miter;
+            outY[i] = ys[i] + by * miter;
         }
-        return out;
     }
 
-    private static float[] edgeNormal(float x0, float y0, float x1, float y1, float cx, float cy) {
+    /** 边的外法线，写进 {@code out}（不分配）。退化边给 0,0。 */
+    private static void edgeNormal(float x0, float y0, float x1, float y1, float cx, float cy, float[] out) {
         float dx = x1 - x0;
         float dy = y1 - y0;
         float len = (float) Math.hypot(dx, dy);
         if (len < 1.0e-5f) {
-            return new float[] { 0f, 0f };
+            out[0] = 0f;
+            out[1] = 0f;
+            return;
         }
         float nx = dy / len;
         float ny = -dx / len;
@@ -245,6 +279,7 @@ public final class RoundedQuadShape implements HubShape {
             nx = -nx;
             ny = -ny;
         }
-        return new float[] { nx, ny };
+        out[0] = nx;
+        out[1] = ny;
     }
 }

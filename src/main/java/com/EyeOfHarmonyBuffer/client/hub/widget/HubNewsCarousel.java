@@ -220,10 +220,20 @@ public final class HubNewsCarousel {
         }
     }
 
-    /** 便宜哈希：0..1。 */
+    /**
+     * 便宜哈希：0..1。
+     *
+     * <p>原来用 {@code Math.sin} 做伪随机——扫描带一帧约有 420 个点、每点 3 次，
+     * 就是一帧 1200 多次三角函数。这里换成整数位运算，分布一样、开销几乎为零。
+     */
     private static float hash(float x, float y) {
-        float v = (float) Math.sin(x * 127.1f + y * 311.7f) * 43758.5453f;
-        return v - (float) Math.floor(v);
+        int ix = (int) (x * 64f);
+        int iy = (int) (y * 64f);
+        int h = ix * 73856093 ^ iy * 19349663;
+        h ^= h >>> 13;
+        h *= 0x5bd1e995;
+        h ^= h >>> 15;
+        return (h & 0xFFFF) / 65535f;
     }
 
     private static float smoothstep(float a, float b, float x) {

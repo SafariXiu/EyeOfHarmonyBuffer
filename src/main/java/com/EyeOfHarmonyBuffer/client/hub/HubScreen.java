@@ -150,7 +150,13 @@ public class HubScreen extends GuiScreen {
         // 图层在这里注册；真正的绘制顺序由下面的 z 排序决定。
         // 地图两侧的弧带和圆盘同平面，z=0 会让它排在最前 = 紧跟地图之后绘制。
         layers.add(
-            layerAt("mapArcs", HubTheme.Z_SLOT_FRONT, HubLayout.RING_CY, HubParts.of((ctx, mx, my) -> HubMapArcs.draw())));
+            layerAt("mapArcs", HubTheme.Z_SLOT_FRONT, HubLayout.RING_CY, HubParts.of((ctx, mx, my) -> {
+                // 这一层把 z 当"抬高几像素"用（同心圆环，形状互不相交但包围盒全重叠），
+                // 所以不参与调试期的"顺序必须按层深升序"检查。
+                HubDraw.pauseOrderCheck();
+                HubMapArcs.draw();
+                HubDraw.resumeOrderCheck();
+            })));
         layers.add(layer("left", HubTheme.Z_LEFT_FRONT, HubParts.of((ctx, mx, my) -> leftColumn.draw(mx, my, ctx.introT),
             (ctx, mx, my) -> {
                 int i = leftColumn.findCard(mx, my);
@@ -173,7 +179,7 @@ public class HubScreen extends GuiScreen {
         layers.add(layerAt("buttons", HubTheme.Z_BOTTOM_BTN, HubLayout.BOTTOM_BAR_Y - 140f,
             HubParts.of((ctx, mx, my) -> buttons.draw(mx, my))));
 
-        layers.add(layerAt("top", HubTheme.Z_PANEL, 0f, HubParts.of((ctx, mx, my) -> topBar.draw(mx, my, ctx.introT),
+        layers.add(layerAt("top", HubTheme.Z_PANEL, 0f, HubParts.of((ctx, mx, my) -> topBar.draw(ctx),
             (ctx, mx, my) -> {
                 if (!topBar.hitClose(mx, my)) {
                     return false;

@@ -332,10 +332,14 @@ public final class HubRightColumn {
     private static final float RULE_IN = 0.30f;
     private static final float RULE_OUT = 0.80f;
 
+    /** {@link #ruleAlpha} 的折点（含两端）：曲线上只有这三段是线性的。 */
+    private static final float[] RULE_KNOTS = { 0f, RULE_IN, RULE_OUT, 1f };
+
     /**
      * 一条装饰横线：长度 = 蒙版宽的 90%、与蒙版居中；
      * 两端是<b>点</b>（粗细 0、不透明度 10/255），到 30%（左）/ 80%（右）恢复正常粗细与不透明度。
      */
+
     private void drawFadingRule(float cy, float shiftX, boolean up, int baseColor) {
         float vx = viewX();
         float vw = viewW();
@@ -343,14 +347,13 @@ public final class HubRightColumn {
         float x0 = vx + (vw - len) * 0.5f + shiftX;
         int baseAlpha = (baseColor >>> 24) & 255;
         float hw = RULE_THICKNESS * 0.5f;
-        int seg = 64;
-        for (int i = 0; i < seg; i++) {
-            float t0 = i / (float) seg;
-            float t1 = (i + 1) / (float) seg;
+        // 强度曲线是"三段线性"（渐入 / 满强度 / 渐出），所以三段梯度四边形就是<b>精确解</b>，
+        // 不需要再切成 64 段去逼近：顶点色由硬件插值，粗细也逐顶点插值。
+        for (int k = 0; k < RULE_KNOTS.length - 1; k++) {
+            float t0 = RULE_KNOTS[k];
+            float t1 = RULE_KNOTS[k + 1];
             float a0 = ruleAlpha(t0);
             float a1 = ruleAlpha(t1);
-            float xa = x0 + len * t0;
-            float xb = x0 + len * t1;
             int ca = Math.round(baseAlpha * a0) << 24 | (baseColor & 0x00FFFFFF);
             int cb = Math.round(baseAlpha * a1) << 24 | (baseColor & 0x00FFFFFF);
             if ((ca >>> 24) == 0 && (cb >>> 24) == 0) {
@@ -359,7 +362,9 @@ public final class HubRightColumn {
             // 粗细和不透明度用同一条曲线：两端收成点，中段满粗
             float ha = hw * a0;
             float hb = hw * a1;
-            HubDraw.quad(xa, cy - ha, xb, cy - hb, xb, cy + hb, xa, cy + ha, (ca >>> 24) >= (cb >>> 24) ? ca : cb);
+            float xa = x0 + len * t0;
+            float xb = x0 + len * t1;
+            HubDraw.quadGradient(xa, cy - ha, ca, xa, cy + ha, ca, xb, cy + hb, cb, xb, cy - hb, cb);
         }
 
         // 中点上的双人字图标

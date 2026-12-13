@@ -13,6 +13,18 @@ public final class HubBalanceState {
     private static volatile String euRaw = "0";
     private static volatile String ouRaw = "0";
 
+    /**
+     * 换算结果的缓存。
+     *
+     * <p>{@link #sci(String)} 要走 BigInteger 解析 + 十进制展开 + 至少十次大数运算，
+     * 而 {@code euText()/ouText()} 是<b>每帧</b>被顶栏取用的；真正的数值一秒才变一次。
+     * 这里只对"输入字符串没变"的情况直接返回上次的结果。
+     */
+    private static String euCacheRaw;
+    private static String euCacheText = "0e0";
+    private static String ouCacheRaw;
+    private static String ouCacheText = "0e0";
+
     private HubBalanceState() {}
 
     public static void apply(String eu, String ou) {
@@ -26,12 +38,22 @@ public final class HubBalanceState {
 
     /** 无线 EU 储量（科学计数法）。 */
     public static String euText() {
-        return sci(euRaw);
+        String raw = euRaw;
+        if (!raw.equals(euCacheRaw)) {
+            euCacheRaw = raw;
+            euCacheText = sci(raw);
+        }
+        return euCacheText;
     }
 
     /** 源石能量（科学计数法）。 */
     public static String ouText() {
-        return sci(ouRaw);
+        String raw = ouRaw;
+        if (!raw.equals(ouCacheRaw)) {
+            ouCacheRaw = raw;
+            ouCacheText = sci(raw);
+        }
+        return ouCacheText;
     }
 
     /** 十进制字符串 → 科学计数法字符串。 */

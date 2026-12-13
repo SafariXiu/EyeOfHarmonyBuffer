@@ -88,6 +88,21 @@ public final class HubGlQuad {
     private int uTint = -1;
     private int uUv = -1;
     private int uRound = -1;
+    /**
+     * 投影公共段（{@link HubGlBatchShader#PROJECT}）里的 uniform。
+     *
+     * <p>这些以前是<b>每次 draw 现查</b>：{@code glGetUniformLocation} 是驱动里的字符串哈希查找，
+     * 一帧两次（地图圆盘 + 头像）就是二十来次纯浪费；缓存在 ensure() 里查一次即可。
+     */
+    private int uPivot = -1;
+    private int uTilt = -1;
+    private int uYaw = -1;
+    private int uViewScale = -1;
+    private int uShiftX = -1;
+    private int uCamDist = -1;
+    private int uFocal = -1;
+    private int uDepthGain = -1;
+    private int uZ = -1;
     private boolean failed;
 
     public boolean ready() {
@@ -123,6 +138,15 @@ public final class HubGlQuad {
             uTint = GL20.glGetUniformLocation(program, "uTint");
             uUv = GL20.glGetUniformLocation(program, "uUv");
             uRound = GL20.glGetUniformLocation(program, "uRound");
+            uPivot = GL20.glGetUniformLocation(program, "uPivot");
+            uTilt = GL20.glGetUniformLocation(program, "uTilt");
+            uYaw = GL20.glGetUniformLocation(program, "uYaw");
+            uViewScale = GL20.glGetUniformLocation(program, "uViewScale");
+            uShiftX = GL20.glGetUniformLocation(program, "uShiftX");
+            uCamDist = GL20.glGetUniformLocation(program, "uCamDist");
+            uFocal = GL20.glGetUniformLocation(program, "uFocal");
+            uDepthGain = GL20.glGetUniformLocation(program, "uDepthGain");
+            uZ = GL20.glGetUniformLocation(program, "uZ");
             EyeOfHarmonyBuffer.LOGGER.debug("[EOHB][hub] map shader ready (program={})", program);
         } catch (Throwable t) {
             failed = true;
@@ -162,7 +186,17 @@ public final class HubGlQuad {
         if (!ready() || textureId <= 0) {
             return;
         }
-        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
+        // 显式存/还原本方法碰到的 6 个状态。
+        // 原来是 glPushAttrib(GL_ALL_ATTRIB_BITS)：那是"把整个固定管线状态拍一张快照"，
+        // 驱动要复制上百个状态位，每次 draw 都来一遍；而我们其实只改这几项。
+        final boolean stBlend = GL11.glIsEnabled(GL11.GL_BLEND);
+        final boolean stAlpha = GL11.glIsEnabled(GL11.GL_ALPHA_TEST);
+        final boolean stDepth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
+        final boolean stCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
+        final boolean stTex = GL11.glIsEnabled(GL11.GL_TEXTURE_2D);
+        final int stSrc = GL11.glGetInteger(GL11.GL_BLEND_SRC);
+        final int stDst = GL11.glGetInteger(GL11.GL_BLEND_DST);
+        final int stTexId = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
         try {
             GL11.glDisable(GL11.GL_ALPHA_TEST);
             GL11.glDisable(GL11.GL_DEPTH_TEST);
@@ -175,17 +209,16 @@ public final class HubGlQuad {
             GL20.glUniform2f(uOffset, offX, offY);
             GL20.glUniform1f(uScale, scale);
             GL20.glUniform2f(uFrame, frameW, frameH);
-            GL20.glUniform2f(GL20.glGetUniformLocation(program, "uPivot"), 960f, 540f);
-            GL20.glUniform1f(GL20.glGetUniformLocation(program, "uTilt"),
-            HubGlBatch.TILT + HubGlBatch.VIEW_PITCH + HubGlBatch.INTRO_PITCH);
-        GL20.glUniform1f(GL20.glGetUniformLocation(program, "uYaw"), HubGlBatch.VIEW_YAW);
-        GL20.glUniform1f(GL20.glGetUniformLocation(program, "uViewScale"), HubGlBatch.VIEW_SCALE);
-        GL20.glUniform1f(GL20.glGetUniformLocation(program, "uShiftX"), HubGlBatch.UI_SHIFT_X);
-            GL20.glUniform1f(GL20.glGetUniformLocation(program, "uCamDist"), HubGlBatch.CAM_DIST);
-            GL20.glUniform1f(GL20.glGetUniformLocation(program, "uFocal"), HubGlBatch.FOCAL);
-            GL20.glUniform1f(GL20.glGetUniformLocation(program, "uDepthGain"), HubGlBatch.DEPTH_GAIN);
+            GL20.glUniform2f(uPivot, 960f, 540f);
+            GL20.glUniform1f(uTilt, HubGlBatch.TILT + HubGlBatch.VIEW_PITCH + HubGlBatch.INTRO_PITCH);
+            GL20.glUniform1f(uYaw, HubGlBatch.VIEW_YAW);
+            GL20.glUniform1f(uViewScale, HubGlBatch.VIEW_SCALE);
+            GL20.glUniform1f(uShiftX, HubGlBatch.UI_SHIFT_X);
+            GL20.glUniform1f(uCamDist, HubGlBatch.CAM_DIST);
+            GL20.glUniform1f(uFocal, HubGlBatch.FOCAL);
+            GL20.glUniform1f(uDepthGain, HubGlBatch.DEPTH_GAIN);
             // 必须和批几何同层深：层深差 1 就是 ~7.5px 的屏幕抬升，差 10 会直接飘出卡片
-            GL20.glUniform1f(GL20.glGetUniformLocation(program, "uZ"), z);
+            GL20.glUniform1f(uZ, z);
             GL20.glUniform4f(uTint, (tint >> 16 & 255) / 255f, (tint >> 8 & 255) / 255f, (tint & 255) / 255f,
                 (tint >>> 24 & 255) / 255f);
             GL20.glUniform4f(uUv, u0, v0, u1, v1);
@@ -207,7 +240,21 @@ public final class HubGlQuad {
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
             GL20.glUseProgram(0);
         } finally {
-            GL11.glPopAttrib();
+            setCap(GL11.GL_BLEND, stBlend);
+            setCap(GL11.GL_ALPHA_TEST, stAlpha);
+            setCap(GL11.GL_DEPTH_TEST, stDepth);
+            setCap(GL11.GL_CULL_FACE, stCull);
+            setCap(GL11.GL_TEXTURE_2D, stTex);
+            GL11.glBlendFunc(stSrc, stDst);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, stTexId);
+        }
+    }
+
+    private static void setCap(int capability, boolean on) {
+        if (on) {
+            GL11.glEnable(capability);
+        } else {
+            GL11.glDisable(capability);
         }
     }
 

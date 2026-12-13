@@ -76,6 +76,19 @@ public final class HubTextRenderer {
     private static int vbo = -1;
     private static int tex = -1;
     private static int uploadedVersion = -1;
+    /** 投影公共段的 uniform 位置：<b>链接后查一次</b>，不再每帧十几次字符串查找。 */
+    private static int uTex = -1;
+    private static int uOffset = -1;
+    private static int uScale = -1;
+    private static int uFrame = -1;
+    private static int uPivot = -1;
+    private static int uTilt = -1;
+    private static int uYaw = -1;
+    private static int uCamDist = -1;
+    private static int uFocal = -1;
+    private static int uDepthGain = -1;
+    private static int uViewScale = -1;
+    private static int uShiftX = -1;
     private static boolean failed;
 
     private static FloatBuffer data;
@@ -115,6 +128,19 @@ public final class HubTextRenderer {
             GL20.glDeleteShader(vs);
             GL20.glDeleteShader(fs);
 
+            uTex = GL20.glGetUniformLocation(program, "uTex");
+            uOffset = GL20.glGetUniformLocation(program, "uOffset");
+            uScale = GL20.glGetUniformLocation(program, "uScale");
+            uFrame = GL20.glGetUniformLocation(program, "uFrame");
+            uPivot = GL20.glGetUniformLocation(program, "uPivot");
+            uTilt = GL20.glGetUniformLocation(program, "uTilt");
+            uYaw = GL20.glGetUniformLocation(program, "uYaw");
+            uCamDist = GL20.glGetUniformLocation(program, "uCamDist");
+            uFocal = GL20.glGetUniformLocation(program, "uFocal");
+            uDepthGain = GL20.glGetUniformLocation(program, "uDepthGain");
+            uViewScale = GL20.glGetUniformLocation(program, "uViewScale");
+            uShiftX = GL20.glGetUniformLocation(program, "uShiftX");
+
             vbo = GL15.glGenBuffers();
             data = BufferUtils.createFloatBuffer(MAX_QUADS * VERTS_PER_QUAD * FLOATS_PER_VERT);
 
@@ -126,6 +152,10 @@ public final class HubTextRenderer {
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL11.GL_CLAMP);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL11.GL_CLAMP);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, prev);
+            // 采样器单元是常量，绑定一次就够（每帧重设只是白跑一次 GL 调用）
+            GL20.glUseProgram(program);
+            GL20.glUniform1i(uTex, 0);
+            GL20.glUseProgram(0);
         } catch (Throwable t) {
             failed = true;
             program = -1;
@@ -220,21 +250,20 @@ public final class HubTextRenderer {
         data.clear();
 
         GL20.glUseProgram(program);
-        GL20.glUniform1i(GL20.glGetUniformLocation(program, "uTex"), 0);
-        GL20.glUniform2f(GL20.glGetUniformLocation(program, "uOffset"), HubGlBatch.LAST_OFF_X,
+        GL20.glUniform2f(uOffset, HubGlBatch.LAST_OFF_X,
             HubGlBatch.LAST_OFF_Y);
-        GL20.glUniform1f(GL20.glGetUniformLocation(program, "uScale"), HubGlBatch.LAST_SCALE);
-        GL20.glUniform2f(GL20.glGetUniformLocation(program, "uFrame"), HubGlBatch.LAST_FRAME_W,
+        GL20.glUniform1f(uScale, HubGlBatch.LAST_SCALE);
+        GL20.glUniform2f(uFrame, HubGlBatch.LAST_FRAME_W,
             HubGlBatch.LAST_FRAME_H);
-        GL20.glUniform2f(GL20.glGetUniformLocation(program, "uPivot"), 960f, 540f);
-        GL20.glUniform1f(GL20.glGetUniformLocation(program, "uTilt"),
+        GL20.glUniform2f(uPivot, 960f, 540f);
+        GL20.glUniform1f(uTilt,
             HubGlBatch.TILT + HubGlBatch.VIEW_PITCH + HubGlBatch.INTRO_PITCH);
-        GL20.glUniform1f(GL20.glGetUniformLocation(program, "uYaw"), HubGlBatch.VIEW_YAW);
-        GL20.glUniform1f(GL20.glGetUniformLocation(program, "uCamDist"), HubGlBatch.CAM_DIST);
-        GL20.glUniform1f(GL20.glGetUniformLocation(program, "uFocal"), HubGlBatch.FOCAL);
-        GL20.glUniform1f(GL20.glGetUniformLocation(program, "uDepthGain"), HubGlBatch.DEPTH_GAIN);
-        GL20.glUniform1f(GL20.glGetUniformLocation(program, "uViewScale"), HubGlBatch.VIEW_SCALE);
-        GL20.glUniform1f(GL20.glGetUniformLocation(program, "uShiftX"), HubGlBatch.UI_SHIFT_X);
+        GL20.glUniform1f(uYaw, HubGlBatch.VIEW_YAW);
+        GL20.glUniform1f(uCamDist, HubGlBatch.CAM_DIST);
+        GL20.glUniform1f(uFocal, HubGlBatch.FOCAL);
+        GL20.glUniform1f(uDepthGain, HubGlBatch.DEPTH_GAIN);
+        GL20.glUniform1f(uViewScale, HubGlBatch.VIEW_SCALE);
+        GL20.glUniform1f(uShiftX, HubGlBatch.UI_SHIFT_X);
 
         GL11.glEnable(GL11.GL_BLEND);
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
@@ -263,6 +292,11 @@ public final class HubTextRenderer {
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
     }
 
+    /** 图集上传的中转缓冲：<b>复用</b>，不再每次上传都 new 一个 1MB 的直接缓冲。 */
+    private static java.nio.ByteBuffer atlasBuf;
+    /** 当前纹理的存储高度：只有它变了才需要 {@code glTexImage2D} 重新分配。 */
+    private static int uploadedAtlasH = -1;
+
     /** 图集有新增字形时重新上传（按版本号判断）。 */
     private static void uploadAtlasIfNeeded() {
         int version = HubFont.version();
@@ -270,19 +304,28 @@ public final class HubTextRenderer {
             return;
         }
         byte[] pix = HubFont.atlasData();
-        int w = HubFont.atlasWidth();
-        int h = HubFont.atlasHeight();
         if (pix == null) {
             return;
         }
+        int w = HubFont.atlasWidth();
+        int h = HubFont.atlasHeight();
         // 单通道：1 字节/像素，显存是 RGBA 的 1/4
-        java.nio.ByteBuffer buf = BufferUtils.createByteBuffer(w * h);
-        buf.put(pix, 0, w * h);
-        buf.flip();
+        if (atlasBuf == null || atlasBuf.capacity() != w * h) {
+            atlasBuf = BufferUtils.createByteBuffer(w * h);
+        }
+        atlasBuf.clear();
+        atlasBuf.put(pix, 0, w * h);
+        atlasBuf.flip();
         int prev = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, tex);
-        // 图集长高时这里会重新分配整张纹理（宽度不变，已排版的字形仍然有效）
-        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL_R8, w, h, 0, GL11.GL_RED, GL11.GL_UNSIGNED_BYTE, buf);
+        if (uploadedAtlasH != h) {
+            // 图集长高时才重新分配存储（宽度不变，已排版的字形仍然有效）
+            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL_R8, w, h, 0, GL11.GL_RED, GL11.GL_UNSIGNED_BYTE, atlasBuf);
+            uploadedAtlasH = h;
+        } else {
+            // 只是多了几个字形：原地更新，省掉整张纹理的重新分配
+            GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, w, h, GL11.GL_RED, GL11.GL_UNSIGNED_BYTE, atlasBuf);
+        }
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, prev);
         uploadedVersion = version;
     }

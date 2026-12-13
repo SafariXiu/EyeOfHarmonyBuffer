@@ -96,20 +96,30 @@ public final class ArcButtonShape implements HubShape {
         return base + dipDepth * len * (2f * t - t * t);
     }
 
-    /** 带子：[0]=x、[1]=上边界 y、[2]=下边界 y。 */
+    // 采样结果的复用缓冲：每次 strip() 覆盖一次。
+    // 以前每次 strip 都新造 3 个 float[57] + 1 个 float[][]，而 fill/fill(material)/ring
+    // 每帧要给两颗按钮各调一次以上 —— 全是短命对象。
+    private static final float[] STRIP_X = new float[SEG + 1];
+    private static final float[] STRIP_TOP = new float[SEG + 1];
+    private static final float[] STRIP_BOT = new float[SEG + 1];
+    private static final float[][] STRIP = { STRIP_X, STRIP_TOP, STRIP_BOT };
+
+    /**
+     * 带子：[0]=x、[1]=上边界 y、[2]=下边界 y。
+     *
+     * <p>返回的是<b>共享数组</b>：调用方必须立刻用完，不能存下来（本类内部都满足）。
+     */
     private float[][] strip() {
         float xTip = tipX();
         float xSplit = splitX();
-        float[] xs = new float[SEG + 1];
-        float[] top = new float[SEG + 1];
-        float[] bot = new float[SEG + 1];
+        float span = xSplit - xTip;
         for (int i = 0; i <= SEG; i++) {
-            float x = xTip + (xSplit - xTip) * i / (float) SEG;
-            xs[i] = x;
-            top[i] = topY(x);
-            bot[i] = outerY(x);
+            float x = xTip + span * i / (float) SEG;
+            STRIP_X[i] = x;
+            STRIP_TOP[i] = topY(x);
+            STRIP_BOT[i] = outerY(x);
         }
-        return new float[][] { xs, top, bot };
+        return STRIP;
     }
 
     private float screenX(float x) {

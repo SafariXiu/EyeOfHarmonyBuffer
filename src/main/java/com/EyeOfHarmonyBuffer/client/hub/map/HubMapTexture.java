@@ -52,15 +52,22 @@ public final class HubMapTexture {
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, prev);
     }
 
+    /** 上传中转缓冲：复用（512x512 的 int 缓冲是 1MB，每次重采都新造一份纯属浪费）。 */
+    private IntBuffer uploadBuf;
+
     /** 主线程：上传烘焙好的像素（行 0 = 北，与 {@link HubMapBaker} 的约定一致）。 */
     public void upload(int[] pixels) {
         ensure();
         if (pixels == null || pixels.length != SIZE * SIZE) {
             return;
         }
-        IntBuffer buf = BufferUtils.createIntBuffer(SIZE * SIZE);
-        buf.put(pixels);
-        buf.flip();
+        if (uploadBuf == null) {
+            uploadBuf = BufferUtils.createIntBuffer(SIZE * SIZE);
+        }
+        uploadBuf.clear();
+        uploadBuf.put(pixels);
+        uploadBuf.flip();
+        IntBuffer buf = uploadBuf;
         // 保存/还原当前绑定：直接 glBindTexture 会绕过 Angelica 的状态缓存，
         // 还原好就不会让后续的原版绘制拿到错的纹理。
         int prev = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);

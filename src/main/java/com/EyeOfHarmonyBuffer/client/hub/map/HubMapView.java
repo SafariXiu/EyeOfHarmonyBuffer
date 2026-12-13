@@ -40,6 +40,27 @@ public final class HubMapView {
     /** 工作线程产物（volatile：跨线程一次性交接）。 */
     private volatile int[] bakedResult;
     private volatile boolean baking;
+    /** 烘焙线程顺手统计的非透明像素数（诊断用）；放在工作线程算，别在主线程扫 26 万像素。 */
+    private volatile int bakedVisible;
+
+    /**
+     * 烘焙用的<b>常驻</b>守护线程。
+     *
+     * <p>以前每次重采都 {@code new Thread(...)}：玩家一动就是一秒一个新线程（还要连带
+     * 一份线程栈），线程死了就扔。这里用一个单线程池，任务排队、线程复用；
+     * 优先级调到最低，别和渲染线程抢 CPU。
+     */
+    private static final java.util.concurrent.ExecutorService BAKER =
+        java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
+            Thread t = new Thread(runnable, "EOHB-HubMap-Bake");
+            t.setDaemon(true);
+            t.setPriority(Math.max(Thread.MIN_PRIORITY, Thread.NORM_PRIORITY - 2));
+            return t;
+        });
+
+    /** 维度黑名单的解析结果缓存：{@code update()} 每 tick 都问一次，原来每读一次就 split 一次。 */
+    private static String blacklistKey;
+    private static int[] blacklistDims = new int[0];
     /** 是否已有可画的像素（纹理上传完成）。 */
     private boolean hasPixels;
     private long lastBakeMs = -1L;
@@ -137,16 +158,10 @@ public final class HubMapView {
             return;
         }
         bakedResult = null;
-        int visible = 0;
-        for (int p : done) {
-            if ((p >>> 24) != 0) {
-                visible++;
-            }
-        }
         texture.upload(done);
         hasPixels = true;
         EyeOfHarmonyBuffer.LOGGER.debug("[EOHB][hub] map baked in {}ms (async), tex={}, visible={}/{}", lastBakeMs,
-            texture.id(), visible, done.length);
+            texture.id(), bakedVisible, done.length);
     }
 
     /**
@@ -158,38 +173,61 @@ public final class HubMapView {
         if (list == null || list.trim().isEmpty()) {
             return false;
         }
+        if (!list.equals(blacklistKey)) {
+            blacklistKey = list;
+            blacklistDims = parseBlacklist(list);
+        }
         int dim = mc.theWorld.provider.dimensionId;
-        for (String part : list.split(",")) {
-            String s = part.trim();
-            if (s.isEmpty()) {
-                continue;
-            }
-            try {
-                if (Integer.parseInt(s) == dim) {
-                    return true;
-                }
-            } catch (NumberFormatException ignored) {
-                // 配置写错就忽略这一项，不影响其它维度
+        for (int blocked : blacklistDims) {
+            if (blocked == dim) {
+                return true;
             }
         }
         return false;
     }
 
+    /** "0, -1, 7" -> {0, -1, 7}；写错的项直接忽略，不影响其它维度。 */
+    private static int[] parseBlacklist(String list) {
+        String[] parts = list.split(",");
+        int[] out = new int[parts.length];
+        int n = 0;
+        for (String part : parts) {
+            String s = part.trim();
+            if (s.isEmpty()) {
+                continue;
+            }
+            try {
+                out[n++] = Integer.parseInt(s);
+            } catch (NumberFormatException ignored) {
+                // 配置写错就忽略这一项
+            }
+        }
+        int[] trimmed = new int[n];
+        System.arraycopy(out, 0, trimmed, 0, n);
+        return trimmed;
+    }
+
     private void startBake(HubMapData snapshot) {
         baking = true;
-        Thread worker = new Thread(() -> {
+        BAKER.execute(() -> {
             long t0 = System.nanoTime();
             try {
-                bakedResult = HubMapBaker.bakePixels(snapshot, HubMapTexture.SIZE, HubConfig.mapGrayscale);
+                int[] pixels = HubMapBaker.bakePixels(snapshot, HubMapTexture.SIZE, HubConfig.mapGrayscale);
+                int visible = 0;
+                for (int p : pixels) {
+                    if ((p >>> 24) != 0) {
+                        visible++;
+                    }
+                }
+                bakedVisible = visible;
                 lastBakeMs = (System.nanoTime() - t0) / 1_000_000L;
+                bakedResult = pixels;
             } catch (Throwable t) {
                 EyeOfHarmonyBuffer.LOGGER.error("[EOHB][hub] map bake failed", t);
             } finally {
                 baking = false;
             }
-        }, "EOHB-HubMap-Bake");
-        worker.setDaemon(true);
-        worker.start();
+        });
     }
 
     /**

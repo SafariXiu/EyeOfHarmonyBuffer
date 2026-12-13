@@ -185,6 +185,23 @@ public final class HubDraw {
         solidQuad(x0, y0, x1, y1, x2, y2, x3, y3, argb);
     }
 
+    /**
+     * 四点四边形，<b>每个顶点一个颜色</b>。
+     *
+     * <p>用于"沿长度方向渐变"的带子：片元的颜色由硬件逐顶点插值，所以一条渐变带
+     * 只要 1 个四边形就够，不用切成几十段。（{@link #quad} 是单色，做不到这件事。）
+     */
+    public static void quadGradient(float x0, float y0, int c0, float x1, float y1, int c1, float x2, float y2, int c2,
+        float x3, float y3, int c3) {
+        if (!HubGlBatch.active()) {
+            // 回落：没有逐顶点插值，就用第一个颜色糊一段，保证不消失
+            solidQuad(x0, y0, x1, y1, x2, y2, x3, y3, c0);
+            return;
+        }
+        float z = HubGlBatch.z();
+        HubGlBatch.quadZGradient(x0, y0, z, c0, x1, y1, z, c1, x2, y2, z, c2, x3, y3, z, c3);
+    }
+
     /** 三角形。 */
     public static void triangle(float x0, float y0, float x1, float y1, float x2, float y2, int argb) {
         solidQuad(x0, y0, x1, y1, x2, y2, x2, y2, argb);
@@ -304,6 +321,21 @@ public final class HubDraw {
     /** 设定后续图元所在的图层深度。文字会读取它，见 {@link HubText}。 */
     public static void setZ(float z) {
         HubGlBatch.setZ(z);
+    }
+
+    /**
+     * 调试期：本段几何的层深只表示<b>视觉抬升</b>，不参与"提交顺序必须按层深升序"的检查。
+     *
+     * <p>给同心圆环那种"每个环各自调抬高几像素"的装饰用（见 {@code HubMapArcs}）：
+     * 它们的包围盒全部重叠，但形状互不相交，按叠放次序检查只会产生成片误报。
+     * 发布版这两个调用是空操作。
+     */
+    public static void pauseOrderCheck() {
+        HubGlBatch.pauseOrderCheck();
+    }
+
+    public static void resumeOrderCheck() {
+        HubGlBatch.resumeOrderCheck();
     }
 
     // ==================== 蒙版（片元里按布局坐标裁） ====================
