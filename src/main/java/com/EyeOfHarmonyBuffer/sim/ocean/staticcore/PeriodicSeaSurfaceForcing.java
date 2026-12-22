@@ -29,6 +29,24 @@ public final class PeriodicSeaSurfaceForcing implements SeaSurfaceForcing {
     @Override public void advanceBoundaryLayer(int x, int z, double theta, double dt, double tsK, double qs) {
         delegate.advanceBoundaryLayer(wrap(x), z, theta, dt, tsK, qs);
     }
+    @Override public void solveSteadyBoundaryLayer(int x, int z, double theta, double tsK, double qs) {
+        delegate.solveSteadyBoundaryLayer(wrap(x), z, theta, tsK, qs);
+    }
+    @Override public Object snapshotBoundaryLayer() { return delegate.snapshotBoundaryLayer(); }
+    @Override public void restoreBoundaryLayer(Object snapshot) { delegate.restoreBoundaryLayer(snapshot); }
+    @Override public double boundaryLayerMaxThetaChange(Object snapshot) {
+        return delegate.boundaryLayerMaxThetaChange(snapshot);
+    }
+    @Override public void relaxBoundaryLayer(Object snapshot, double newWeight) {
+        delegate.relaxBoundaryLayer(snapshot, newWeight);
+    }
+    @Override public int boundaryLayerProfileSize() { return delegate.boundaryLayerProfileSize(); }
+    @Override public double[] packBoundaryLayerProfile(int x, int z, double theta) {
+        return delegate.packBoundaryLayerProfile(wrap(x), z, theta);
+    }
+    @Override public void unpackBoundaryLayerProfile(int x, int z, double theta, double[] profile) {
+        delegate.unpackBoundaryLayerProfile(wrap(x), z, theta, profile);
+    }
     @Override public double netHeatFluxWm2(int x, int z, double theta, double sst) {
         return delegate.netHeatFluxWm2(wrap(x), z, theta, sst);
     }
@@ -66,6 +84,12 @@ public final class PeriodicSeaSurfaceForcing implements SeaSurfaceForcing {
     @Override public double[] surfaceFluxComponents(int x, int z, double theta, double sstK,
                                                     double iceFraction) {
         return delegate.surfaceFluxComponents(wrap(x), z, theta, sstK, iceFraction);
+    }
+    @Override public double[] surfaceFluxComponents(int x, int z, double theta, double sstK,
+                                                    double iceFraction, double iceThicknessM,
+                                                    double snowThicknessM, double pondFraction) {
+        return delegate.surfaceFluxComponents(wrap(x), z, theta, sstK, iceFraction,
+                iceThicknessM, snowThicknessM, pondFraction);
     }
     @Override public double[] airState(int x, int z, double theta) {
         return delegate.airState(wrap(x), z, theta);

@@ -68,7 +68,7 @@ public final class OceanState {
      * 由 {@code AdvectionDiffusionSolver.updateMixedLayer} 写入，{@code PrognosticSurfaceSalinitySolver} 消费并清零。
      */
     public final double[] iceSaltFlux;
-    /** 雪融水通量 kg/(m2 s)，由冰步写入、盐度步消费并清零（Stage B）。 */
+    /** 雪融/冰清理水通量 kg/(m2 s)，由冰步写入；下一季季初 prepareSeasonFreshwater 纳入 FW_SURF 后清零。 */
     public final double[] snowMeltFlux;
     /**
      * ★ 2026-12-11（P21-b）：**走了"淡水通道"的冰-海水量通量** [kg 水/(m²s)]。
@@ -85,7 +85,34 @@ public final class OceanState {
      * 把它放进状态向量只会给 Jacobian 添一行常数（待裁决/438 D1 的冗余）。
      */
     public final double[] iceReturnWater;
-    /** 正压流函数 psi (m^2/s)，用于 u=-dpsi/dy, v=dpsi/dx。 */
+    /**
+     * ★ 2026-12-15（独立雪冰盐状态）：由**雪转成的冰**（fresh/snow ice）体积 [m，格平均]。
+     * 雪冰按 0 psu 处理；海水冰仍按 {@link OceanConstants#S_ICE_BULK}。
+     * IceThicknessDistribution 的逐档 {@code fresh[c][js]} 是源头，本数组是 syncCell 后的 bulk 镜像。
+     */
+    public final double[] iceFreshThickness;
+    /**
+     * 雪冰热力融水通量 [kg/(m²s)]（正 = 淡水进入海洋；负值在物理上不应出现，因为雪冰只能由雪形成）。
+     * 按 P4 标准路线在下一季季初进入 FW_WATER → 速度投影（0 psu 淡水），不直接进 S 的盐源；
+     * 与 {@link #iceSaltFlux} 的海水冰交换分开记账。
+     */
+    public final double[] iceFreshFlux;
+    /** 本季雪→冰形成的雪冰体积 [m，格平均]；用于从总冰变化里分离雪冰与海水冰通量。 */
+    public final double[] snowToIceSeason;
+    /**
+     * 冰输运清理时进入淡水通道的**雪冰**水量 [kg/(m²s)]（对应海水冰通道 {@link #iceReturnWater}）。
+     * 雪冰无盐，因此不参与 S 的 4 psu 盐回流，仅供冰量/盐量守恒账。
+     */
+    public final double[] iceReturnFreshWater;
+    /**
+     * ★ 2026-12-16（新物理盐/卤水/融水模型）：独立冰-海交换通量（瞬态，每季消费清零，不入年映射状态）。
+     * 由新冰路径算子返回的 {water, salt, enthalpy} 映射写入；不再复用 4 psu 虚拟口径 iceSaltFlux。
+     * water: kg 水/(m²s)；salt: kg 盐/(m²s)；enthalpy: J/(m²s)（相对 0°C 液态水）。
+     */
+    public final double[] bulkIceWaterFlux;
+    public final double[] bulkIceSaltFlux;
+    public final double[] bulkIceEnthalpyFlux;
+    /** 正压流函数 psi (m^2/s)，用于 u=-dpsi/dy, v=dpsi/dx；字段布局保持不变。 */
     public double[] psi;
     /**
      * ★ 2026-11-03（C 网格）：面速度。uF=东面(i+1/2)、vF=北面(j+1/2)、wF=底面(k+1/2，正=向上)。
@@ -139,6 +166,13 @@ public final class OceanState {
         iceSaltFlux = new double[grid.nx * grid.ny];
         snowMeltFlux = new double[grid.nx * grid.ny];
         iceReturnWater = new double[grid.nx * grid.ny];
+        iceFreshThickness = new double[grid.nx * grid.ny];
+        iceFreshFlux = new double[grid.nx * grid.ny];
+        snowToIceSeason = new double[grid.nx * grid.ny];
+        iceReturnFreshWater = new double[grid.nx * grid.ny];
+        bulkIceWaterFlux = new double[grid.nx * grid.ny];
+        bulkIceSaltFlux = new double[grid.nx * grid.ny];
+        bulkIceEnthalpyFlux = new double[grid.nx * grid.ny];
         for (int j = 0; j < grid.ny; j++) {
             for (int i = 0; i < grid.nx; i++) {
                 surfaceLayer[j * grid.nx + i] = grid.dz[0];
@@ -191,10 +225,9 @@ public final class OceanState {
      * <p>口径：bulk（CICE 默认 4 psu，出处见 {@link OceanConstants#S_ICE_BULK}）。盐是冰体积上的
      * **示踪物**（CICE 科学手册 D1）⟹ 它随冰体积一起生成/输运/融化，不是每步现算的虚拟淡水通量。
      *
-     * <p>**为什么是派生量而不是独立状态**：bulk 盐度是常数 ⟹ 冰盐与 {@link #iceThickness} 完全线性相关。
-     * 若把它再放进 {@code AnnualMap.packPrognostic}（年映射的状态向量 x），Jacobian 会出现两行严格
-     * 线性相关 ⟹ 结构性奇异（这正是 待裁决/438 D1 警告的那类冗余）。冰盐要成为**独立**状态的前提是
-     * 它有剖面（Vancoppenolle 型），那是后续的事；当前 bulk 口径下它由冰厚唯一决定。
+     * <p>★ 2026-12-15：海冰盐量只来自**海水冰**；雪→冰形成的雪冰（{@link #iceFreshThickness}）
+     * 按 0 psu 处理，因此冰盐 = S_ICE_BULK × ρ_ice ×（总冰体积 − 雪冰体积），不再直接乘总冰厚。
+     * 来源：冰厚/雪冰体积是预报量，冰盐仍由这两个状态派生；不引入第三条与体积线性相关的冗余状态。
      *
      * <p>⚠ 结冰时若源水比 4 psu 还淡，冰盐度取源水盐度（见
      * {@code PrognosticSalinity.iceExchangeSalinity}）；本 accessor 用的是 bulk 上限，
@@ -202,7 +235,8 @@ public final class OceanState {
      */
     public double iceSalt(int i, int j) {
         int q = j * grid.nx + i;
-        return OceanConstants.S_ICE_BULK * OceanConstants.RHO_ICE * Math.max(0.0, iceThickness[q]);
+        double seaIce = Math.max(0.0, iceThickness[q] - Math.max(0.0, iceFreshThickness[q]));
+        return OceanConstants.S_ICE_BULK * OceanConstants.RHO_ICE * seaIce;
     }
 
     /** 雪面厚度 h_s（m）：snowThickness 是格点雪体积。 */

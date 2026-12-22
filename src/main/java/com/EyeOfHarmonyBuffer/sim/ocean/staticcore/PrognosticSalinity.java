@@ -27,6 +27,8 @@ public final class PrognosticSalinity {
     static double[] fwB = null;
     /** ★ 2026-12-11（P21-b）：走了淡水通道、盐还没还的水量 [kg/(m²s)]（见 OceanState.iceReturnWater）。 */
     static double[] fwRet = null;
+    /** 新物理冰模型独立通量：水量 kg/(m²s)、真盐 kg/(m²s)，每季消费清零。 */
+    static double[] bulkWaterF = null, bulkSaltF = null;
     public static double TRACE_FW_DT = 0, TRACE_SRC_DZ = 0;
     public static long TRACE_N = 0;
 
@@ -124,25 +126,37 @@ public final class PrognosticSalinity {
         LAST_STEPS = steps;
         double dt = seasonSeconds / steps;
         double[] fw = new double[nx * ny];
-        for (int j = 1; j < ny - 1; j++)
-            for (int i = 0; i < nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                int js = j * nx + i;
-                double v = AdvectionDiffusionSolver.effectiveFreshwaterKgM2S(f, st, i, j, theta);
-                fw[js] = v;
-            }
-        // ★ 2026-11-09（盐收支）：去掉 E−P 的全球面积加权平均 = 河流回流。
-        //   刚性盖 Boussinesq 用虚拟盐通量，全球 E−P 不平衡会逐年积盐
-        //   （实测 6 年 S 33.7→48.3）。冰盐通量不参与均值，保留季节循环。
-        double sumFw = 0.0, areaW = 0.0;
-        for (int j = 1; j < ny - 1; j++)
-            for (int i = 0; i < nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                double w = Math.max(0.05, g.cosLat(j));   // 2026-12-07: 几何唯一入口（PLANE ⟹ 1）
-                sumFw += fw[j * nx + i] * w;
-                areaW += w;
-            }
-        double fwMean = areaW > 0 ? sumFw / areaW : 0.0;
+        // ★ 2026-12-15（P4 标准路线）：优先读每季一次共享 FW_WATER（prepareSeasonFreshwater）；
+        //   它已经含 P−E+runoff − 落雪 + 上一季雪/冰清理水 + 雪冰热力融水，并已扣全球均值。
+        //   非 FLUX_BOUNDARY 的旧路径没有 prepare，退回 effectiveFreshwater + 本地扣均值。
+        double[] fwPrepared = AdvectionDiffusionSolver.FW_SURF_SEASON;
+        if (fwPrepared != null && fwPrepared.length == nx * ny) {
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++)
+                    if (g.isWet(i, j)) fw[j * nx + i] = fwPrepared[j * nx + i];
+        } else {
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int js = j * nx + i;
+                    fw[js] = AdvectionDiffusionSolver.effectiveFreshwaterKgM2S(f, st, i, j, theta);
+                }
+            // ★ 2026-11-09（盐收支）：去掉 E−P 的全球面积加权平均 = 河流回流。
+            //   刚性盖 Boussinesq 用虚拟盐通量，全球 E−P 不平衡会逐年积盐
+            //   （实测 6 年 S 33.7→48.3）。冰盐通量不参与均值，保留季节循环。
+            double sumFw = 0.0, areaW = 0.0;
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    double w = Math.max(0.05, g.cosLat(j));   // 2026-12-07: 几何唯一入口（PLANE ⟹ 1）
+                    sumFw += fw[j * nx + i] * w;
+                    areaW += w;
+                }
+            double fwMean = areaW > 0 ? sumFw / areaW : 0.0;
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++)
+                    if (g.isWet(i, j)) fw[j * nx + i] -= fwMean;
+        }
         for (int j = 1; j < ny - 1; j++)
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
@@ -152,15 +166,20 @@ public final class PrognosticSalinity {
                 ICE_SALT_MASS += st.iceSaltFlux[js] * g.cellAreaM2(j) * seasonSeconds;
                 ICE_SALT_ABS += Math.abs(st.iceSaltFlux[js]) * g.cellAreaM2(j) * seasonSeconds;
                 ICE_SALT_COL[js] += st.iceSaltFlux[js] * seasonSeconds;
-                fw[js] = fw[js] - fwMean;   // ★ P4 实验：淡水与冰析盐分开
                 if (fwB == null) fwB = new double[nx * ny];
                 if (fwRet == null) fwRet = new double[nx * ny];
+                if (bulkWaterF == null) { bulkWaterF = new double[nx * ny]; bulkSaltF = new double[nx * ny]; }
+                bulkWaterF[js] = st.bulkIceWaterFlux[js];
+                bulkSaltF[js] = st.bulkIceSaltFlux[js];
+                st.bulkIceWaterFlux[js] = 0.0;
+                st.bulkIceSaltFlux[js] = 0.0;
                 fwB[js] = st.iceSaltFlux[js];
-                if (Boolean.getBoolean("p4.nobrine")) fwB[js] = 0.0;   // ★ 实验臂：只关冰析盐
+                if (Boolean.getBoolean("p4.nobrine")) fwB[js] = 0.0;   // ★ 实验臂：只关冰盐
                 st.iceSaltFlux[js] = 0.0;
                 // ★ 2026-12-11（P21-b）：水已走淡水通道、盐还没还的那部分（aNew<1e-9 的冰净空）。
                 fwRet[js] = st.iceReturnWater[js];
                 st.iceReturnWater[js] = 0.0;
+                st.iceReturnFreshWater[js] = 0.0;   // 雪冰清理水与海水冰清理水同走淡水通道
             }
         LAST_TOTAL0 = total(g, st);
         // ★★ 2026-12-10（P4）：表面盐通量改用**参考盐度 S_REF**，使它对全球盐总量中性。
@@ -259,7 +278,15 @@ public final class PrognosticSalinity {
                             srcRet = OceanConstants.S_ICE_BULK * fwRet[js]
                                     / (AdvectionDiffusionSolver.RHO0 * hMl);
                         }
-                        src = srcIce + srcRet;
+                        double srcBulk = 0.0;
+                        if (THIN_SURF_FW_ON) {
+                            if (k == 0) srcBulk = (1000.0 * bulkSaltF[js] - s * bulkWaterF[js])
+                                    / (AdvectionDiffusionSolver.RHO0 * g.dz[0]);
+                        } else if (g.zCenter[k] < hMl) {
+                            srcBulk = (1000.0 * bulkSaltF[js] - s * bulkWaterF[js])
+                                    / (AdvectionDiffusionSolver.RHO0 * hMl);
+                        }
+                        src = srcIce + srcRet + srcBulk;
                         if (k == 0) src += s * AdvectionDiffusionSolver.divU(g, st, i, j, 0);
                         if (TRACE_S) {
                             TRACE_SRC_DZ += src * dt * dz;
@@ -366,20 +393,31 @@ public final class PrognosticSalinity {
         LAST_STEPS = steps;
         double dt = seasonSeconds / steps;
         double[] fw = new double[nx * ny];
-        for (int j = 1; j < ny - 1; j++)
-            for (int i = 0; i < nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                fw[j * nx + i] = AdvectionDiffusionSolver.effectiveFreshwaterKgM2S(f, st, i, j, theta);
-            }
-        double sumFw = 0.0, areaW = 0.0;
-        for (int j = 1; j < ny - 1; j++)
-            for (int i = 0; i < nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                double w = Math.max(0.05, g.cosLat(j));   // 2026-12-07: 几何唯一入口（PLANE ⟹ 1）
-                sumFw += fw[j * nx + i] * w;
-                areaW += w;
-            }
-        double fwMean = areaW > 0 ? sumFw / areaW : 0.0;
+        // ★ 2026-12-15（P4 标准路线）：同上，使用每季共享 FW_WATER；旧路径退回局部计算。
+        double[] fwPrepared = AdvectionDiffusionSolver.FW_SURF_SEASON;
+        if (fwPrepared != null && fwPrepared.length == nx * ny) {
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++)
+                    if (g.isWet(i, j)) fw[j * nx + i] = fwPrepared[j * nx + i];
+        } else {
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    fw[j * nx + i] = AdvectionDiffusionSolver.effectiveFreshwaterKgM2S(f, st, i, j, theta);
+                }
+            double sumFw = 0.0, areaW = 0.0;
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    double w = Math.max(0.05, g.cosLat(j));   // 2026-12-07: 几何唯一入口（PLANE ⟹ 1）
+                    sumFw += fw[j * nx + i] * w;
+                    areaW += w;
+                }
+            double fwMean = areaW > 0 ? sumFw / areaW : 0.0;
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++)
+                    if (g.isWet(i, j)) fw[j * nx + i] -= fwMean;
+        }
         for (int j = 1; j < ny - 1; j++)
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
@@ -389,15 +427,20 @@ public final class PrognosticSalinity {
                 ICE_SALT_MASS += st.iceSaltFlux[js] * g.cellAreaM2(j) * seasonSeconds;
                 ICE_SALT_ABS += Math.abs(st.iceSaltFlux[js]) * g.cellAreaM2(j) * seasonSeconds;
                 ICE_SALT_COL[js] += st.iceSaltFlux[js] * seasonSeconds;
-                fw[js] = fw[js] - fwMean;   // ★ P4 实验：淡水与冰析盐分开
                 if (fwB == null) fwB = new double[nx * ny];
                 if (fwRet == null) fwRet = new double[nx * ny];
+                if (bulkWaterF == null) { bulkWaterF = new double[nx * ny]; bulkSaltF = new double[nx * ny]; }
+                bulkWaterF[js] = st.bulkIceWaterFlux[js];
+                bulkSaltF[js] = st.bulkIceSaltFlux[js];
+                st.bulkIceWaterFlux[js] = 0.0;
+                st.bulkIceSaltFlux[js] = 0.0;
                 fwB[js] = st.iceSaltFlux[js];
                 if (Boolean.getBoolean("p4.nobrine")) fwB[js] = 0.0;   // ★ 实验臂：只关冰析盐
                 st.iceSaltFlux[js] = 0.0;
                 // ★ 2026-12-11（P21-b）：水已走淡水通道、盐还没还的那部分（aNew<1e-9 的冰净空）。
                 fwRet[js] = st.iceReturnWater[js];
                 st.iceReturnWater[js] = 0.0;
+                st.iceReturnFreshWater[js] = 0.0;
             }
         LAST_TOTAL0 = total(g, st);
         double[] adv = new double[n3];
@@ -456,7 +499,15 @@ public final class PrognosticSalinity {
                             srcRet = OceanConstants.S_ICE_BULK * fwRet[js]
                                     / (AdvectionDiffusionSolver.RHO0 * hMl);
                         }
-                        src += srcRet;
+                        double srcBulk2 = 0.0;
+                        if (THIN_SURF_FW_ON) {
+                            if (k == 0) srcBulk2 = (1000.0 * bulkSaltF[js] - s * bulkWaterF[js])
+                                    / (AdvectionDiffusionSolver.RHO0 * g.dz[0]);
+                        } else if (g.zCenter[k] < hMl) {
+                            srcBulk2 = (1000.0 * bulkSaltF[js] - s * bulkWaterF[js])
+                                    / (AdvectionDiffusionSolver.RHO0 * hMl);
+                        }
+                        src += srcRet + srcBulk2;
                         if (k == 0) src += s * AdvectionDiffusionSolver.divU(g, st, i, j, 0);
                         ns[q] = s + dt * (-adv[q] + lapH + src + redi[q]);
                     }

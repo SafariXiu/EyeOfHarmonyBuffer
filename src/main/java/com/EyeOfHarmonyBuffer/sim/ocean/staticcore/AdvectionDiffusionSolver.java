@@ -48,7 +48,7 @@ public final class AdvectionDiffusionSolver {
      * <p>★ 2026-11-02 判定性实验：混合层用 H²/τ（9.65e-4），深层用 Munk 的 1e-4。
      * 若弱层结是本世界的值，这一刀不应改变 hDiag/亚冰点；若改变，则原先是 KV 误用。
      */
-    static double kvAt(OceanGrid g, OceanState st, int i, int j, int k) {
+    public static double kvAt(OceanGrid g, OceanState st, int i, int j, int k) {
         return g.zCenter[k] < st.mixedLayerDepth[j * g.nx + i] ? KV : KV_DEEP;
     }
 
@@ -74,22 +74,34 @@ public final class AdvectionDiffusionSolver {
      * <p>经向面用两侧 cosLat 的算术平均，与 {@code divFlux} 的 cn/cs 口径一致。
      */
     public static double horizontalDiffusionLapFlux(OceanGrid g, OceanState st, int i, int j, int k, double s) {
+        return horizontalDiffusionLapFlux(g, st, st.s, i, j, k, s);
+    }
+
+    /** ★ 2026-12-14（P28 稳态 S）：邻点值从给定场读取（Krylov 的 x），其余与上面逐字相同。 */
+    public static double horizontalDiffusionLapFlux(OceanGrid g, OceanState st, double[] fld,
+                                                   int i, int j, int k, double s) {
         double dx = g.dx, dy = g.dy;
         double kh = khAt(g, k);
         double cj = Math.max(1.0e-6, g.cosLat(j));
         double cn = 0.5 * (g.cosLat(j) + g.cosLat(Math.min(g.ny - 1, j + 1)));
         double cs = 0.5 * (g.cosLat(j) + g.cosLat(Math.max(0, j - 1)));
-        double sw = g.isWet(g.westOf(i), j, k) ? st.s[st.idx(g.westOf(i), j, k)] : s;
-        double se = g.isWet(g.eastOf(i), j, k) ? st.s[st.idx(g.eastOf(i), j, k)] : s;
-        double ss = (j > 0 && g.isWet(i, j - 1, k)) ? st.s[st.idx(i, j - 1, k)] : s;
-        double sn = (j + 1 < g.ny && g.isWet(i, j + 1, k)) ? st.s[st.idx(i, j + 1, k)] : s;
+        double sw = g.isWet(g.westOf(i), j, k) ? fld[st.idx(g.westOf(i), j, k)] : s;
+        double se = g.isWet(g.eastOf(i), j, k) ? fld[st.idx(g.eastOf(i), j, k)] : s;
+        double ss = (j > 0 && g.isWet(i, j - 1, k)) ? fld[st.idx(i, j - 1, k)] : s;
+        double sn = (j + 1 < g.ny && g.isWet(i, j + 1, k)) ? fld[st.idx(i, j + 1, k)] : s;
         return kh * ((se - 2.0 * s + sw) / (dx * dx)
                 + (cn * (sn - s) - cs * (s - ss)) / (dy * dy * cj));
     }
     public static double verticalDiffusionLapFlux(OceanGrid g, OceanState st, int i, int j, int k, double s) {
+        return verticalDiffusionLapFlux(g, st, st.s, i, j, k, s);
+    }
+
+    /** ★ 2026-12-14（P28 稳态 S）：邻点值从给定场读取（Krylov 的 x）。 */
+    public static double verticalDiffusionLapFlux(OceanGrid g, OceanState st, double[] fld,
+                                                 int i, int j, int k, double s) {
         int wl = g.wetLayers[g.idx(i, j)];
-        double sup = (k > 0) ? st.s[st.idx(i, j, k - 1)] : s;
-        double sdn = (k + 1 < wl) ? st.s[st.idx(i, j, k + 1)] : s;
+        double sup = (k > 0) ? fld[st.idx(i, j, k - 1)] : s;
+        double sdn = (k + 1 < wl) ? fld[st.idx(i, j, k + 1)] : s;
         double kvC = kvAt(g, st, i, j, k);
         double fT = 0.0;
         if (k > 0) {
@@ -118,7 +130,7 @@ public final class AdvectionDiffusionSolver {
      * <p>★ 2026-11-02：季节循环下必须用源项而不是"每季 += dt*Qsw"——后者每季只加不减，
      * 12 个月会把次表层热成 367 K（实测）。
      */
-    static double[] shortwaveSource(OceanGrid g, OceanState st, SeaSurfaceForcing f, double theta) {
+    public static double[] shortwaveSource(OceanGrid g, OceanState st, SeaSurfaceForcing f, double theta) {
         int nx = g.nx, ny = g.ny, nz = g.nz;
         double[] src = new double[nx * ny * nz];
         for (int j = 1; j < ny - 1; j++)
@@ -148,9 +160,14 @@ public final class AdvectionDiffusionSolver {
                                  double tf, double hIce, double aice, double hSnow,
                                  double pondFraction) {
         LAST_ICE_SURFACE_TEMP = Double.NaN;
+        LAST_ICE_SURFACE_NET_FLUX = Double.NaN;
         double pond = MELT_POND_CESM_ON
                 ? Math.max(0.0, Math.min(1.0, pondFraction)) : 0.0;
-        double qf = f.netHeatFluxWm2(x, z, theta, tf, aice, hIce, hSnow, pond);
+        // ★★ 2026-12-14（性能，A0-⑥-5）：**二分入口快照一次大气**。
+        //   一次二分要做 24+2 次通量求值；atmo() 不是纯函数（依赖演化中的边界层），
+        //   所以既不能缓存、也不该在求解过程中变化 ⟹ 只在这里取一次，其余全部用快照。
+        Object atmSnap = f.atmSnapshot(x, z, theta);
+        double qf = f.netHeatFluxWm2Snap(atmSnap, x, z, theta, tf, aice, hIce, hSnow, pond);
         if (!Double.isFinite(qf)) return 0.0;
         // ★★ 2026-11-28（标准物理重构，A3-④ 直接改对）：**唯一的融化判据**。
         //
@@ -165,13 +182,14 @@ public final class AdvectionDiffusionSolver {
         double ac = Math.max(0.0, Math.min(1.0, aice));
         double hS = Math.max(0.0, hSnow);
         double Rm = Math.max(0.05, hIce) / OceanConstants.K_ICE + hS / OceanConstants.K_SNOW;
-        double q0 = f.netHeatFluxWm2(x, z, theta, tMel, aice, hIce, hS, pond);
+        double q0 = f.netHeatFluxWm2Snap(atmSnap, x, z, theta, tMel, aice, hIce, hS, pond);
         if (Double.isFinite(q0)) {
             double qCondM = (tf - tMel) / Rm;   // 向上为正；tf < T0 ⟹ 为负（热向下进海洋）
             double qMelt = q0 + qCondM;
             if (qMelt > 0.0) {
                 LAST_ICE_SURFACE_TEMP = tMel;
                 LAST_ICE_BASE_FLUX = qCondM * ac;
+                LAST_ICE_SURFACE_NET_FLUX = q0;
                 return -qMelt * ac;             // 负 = 融冰（grid-mean；调用方 dIce < 0）
             }
         }
@@ -188,11 +206,33 @@ public final class AdvectionDiffusionSolver {
         //   南极冬季实测地表可到约 190 K）。改后表面账残差应约 0（探针 ICE13_TS）。
         double lo = 180.0, hi = tMel;
         LAST_TSAT_CALLS++;
+        // ★★ 2026-12-14（性能）：**提前退出**。二分区间 [180, 273] K，24 次把括号压到 5.5e-6 K，
+        //   而冰面通量对 Ts 的灵敏度约 10 W/m²/K ⟹ 1e-3 K 只值 0.01 W/m²（远低于任何记账精度）。
+        //   实测：这一段（24 次 × 每格 NCAT 档 × 每季 41 万子步）是一季最大单项。
+        //
+        // ★★ 2026-12-14（性能）：**Illinois 试位法**（带括号的 regula falsi）替代纯二分。
+        //   二分在 1e-5 K 下要 ~23 次迭代；试位法对这条光滑单调曲线通常 6–8 次就收敛，
+        //   而每次迭代都要算一次完整辐射（实测 `residual` = 一季的 63%）。
+        //   括号始终保留 ⟹ 不会像裸 secant 那样冲出物理区间；失速时用 Illinois 的半步修正。
+        double flo = f.netHeatFluxWm2Snap(atmSnap, x, z, theta, lo, aice, h, hs, pond) + (tf - lo) / R;
+        double fhi = f.netHeatFluxWm2Snap(atmSnap, x, z, theta, hi, aice, h, hs, pond) + (tf - hi) / R;
+        int side = 0;
         for (int it = 0; it < 24; it++) {
-            double mid = 0.5 * (lo + hi);
-            double q = f.netHeatFluxWm2(x, z, theta, mid, aice, h, hs, pond);
-            double fv = q + (tf - mid) / R;
-            if (fv > 0.0) lo = mid; else hi = mid;
+            if (hi - lo < 1.0e-5) break;
+            double xr = (flo * hi - fhi * lo) / (flo - fhi);
+            // 保护：数值退化时退回二分
+            if (!(xr > lo) || !(xr < hi)) xr = 0.5 * (lo + hi);
+            double q = f.netHeatFluxWm2Snap(atmSnap, x, z, theta, xr, aice, h, hs, pond);
+            double fv = q + (tf - xr) / R;
+            if (fv > 0.0) {
+                lo = xr; flo = fv;
+                if (side == 1) fhi *= 0.5;   // Illinois：抑制一侧停滞
+                side = 1;
+            } else {
+                hi = xr; fhi = fv;
+                if (side == -1) flo *= 0.5;
+                side = -1;
+            }
         }
         double ts = 0.5 * (lo + hi);
         if (ts <= 180.0 + 1.0e-6) LAST_TSAT_CLAMP++;
@@ -207,6 +247,9 @@ public final class AdvectionDiffusionSolver {
                     c[0], c[1], c[2], c[3]));
         }
         LAST_ICE_SURFACE_TEMP = ts;
+        if (P28EnergyLedger.ON) {
+            LAST_ICE_SURFACE_NET_FLUX = f.netHeatFluxWm2Snap(atmSnap, x, z, theta, ts, aice, h, hs, pond);
+        }
         LAST_ICE_BASE_FLUX = (tf - ts) / R;   // 正 = 热从海洋穿过冰向上走（海洋失热）
         return LAST_ICE_BASE_FLUX;
     }
@@ -264,6 +307,13 @@ public final class AdvectionDiffusionSolver {
      * ⚠ 需要 {@code ICE_STATE_V2 = true} 才有面积预报量（`transportIce` 的前提）。
      */
     public static boolean ICE_TRANSPORT_ON = true;
+    /**
+     * 开发开关（默认 true；可用 -Deoh.bulkIceThermoStep=false 关闭）：
+     * P28/生产冰步改用新 BulkIceSurfaceStep 新状态算子。
+     * 必须与 P28AnnualMap.BULK_ICE_THERMO_STATE 同开。
+     */
+    public static boolean BULK_ICE_THERMO_STEP_ON =
+            Boolean.parseBoolean(System.getProperty("eoh.bulkIceThermoStep", "true"));
     /**
      * ★ 2026-11-21（#4 步骤③）：水平输运用 1D conservative remap（x/y operator split）。
      * 默认 false ⟹ 旧 upwind donor-cell 逐位不变；ICE_OPEN_X 时暂不启用。
@@ -887,6 +937,8 @@ public final class AdvectionDiffusionSolver {
     public static boolean D3_ICE_ATMOS_ON = false;
     /** 最近一次 iceSurfaceFlux 解出的冰面温度 [K]（诊断/回灌）。 */
     public static double LAST_ICE_SURFACE_TEMP = Double.NaN;
+    /** 冰/雪面净大气热通量 [W/m2，正进入表面]；仅在能量预算开启时填。 */
+    public static double LAST_ICE_SURFACE_NET_FLUX = Double.NaN;
     /**
      * ★ 2026-11-27 立门 / 2026-11-28 晚落地：冰面温度二分**触到下界的次数**与总调用次数。
      *
@@ -1185,6 +1237,8 @@ public final class AdvectionDiffusionSolver {
     /** 按 CFL 把子步数抬到够用（不降低调用方给的下限）。 */
     /** ★ 2026-12-08（诊断臂，默认 false）：打印每季的 CFL 需求与峰值速度。 */
     public static boolean STIFF_DIAG = Boolean.getBoolean("eoh.stiff_diag");
+    /** ATMOPURE 探针计数（-Deoh.atmopure）。 */
+    static int ATMOPURE_N = 0;
     /** 冰 CFL 峰值出现的位置（诊断）。 */
     public static String CFL_IJ = "-";
     public static double CFL_VAL = Double.NaN;
@@ -1477,8 +1531,13 @@ public final class AdvectionDiffusionSolver {
      * 通量边界：表面不再固定 T，而由 Qnet(Ts) = -Kv dT/dz 决定。
      * 外层固定点：解一次 Dirichlet T -> 用 T1 与 Qnet 更新 Ts -> 再解。
      */
-    /** ★ P4 实验（delta）：每季一次的淡水场（只含 P−E+runoff，扣全球均值），供投影施加表面体积通量。
-     *  与 PrognosticSalinity 的 fw 分开算（PS 还含冰析盐）——实验阶段先验证管线。 */
+    /**
+     * ★ P4 标准路线（2026-12-15）：每季一次的 **FW_WATER** 淡水场，扣全球均值，供速度投影施加表面体积通量。
+     * 内容：P−E+runoff − 落在冰上的雪（有效淡水）+ 上一季雪/冰清理水（snowMeltFlux）
+     * + 上一季雪冰热力融水（iceFreshFlux）。海水冰 4 psu 交换（iceSaltFlux）不在这里，仍留在 S 源项。
+     * 本数组同时是 PrognosticSalinity 诊断/表面淡水账的共享副本（P4 §10.1 的 shared preparation）。
+     * 消费后 snowMeltFlux / iceFreshFlux 清零，避免下一季再次记账。
+     */
     public static double[] FW_SURF_SEASON = null;
 
     static void prepareSeasonFreshwater(OceanGrid g, OceanState st, SeaSurfaceForcing f, double theta) {
@@ -1489,12 +1548,18 @@ public final class AdvectionDiffusionSolver {
         for (int j = 1; j < ny - 1; j++)
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
-                double v;
-                if (AtmosWater.hasFlux()) v = AtmosWater.flux(i, j, nx);
-                else v = f.freshwaterFluxKgM2S((int) Math.round(g.xOf(i)), (int) Math.round(g.zOf(j)),
-                        theta, st.t[st.idx(i, j, 0)]);
-                if (Double.isNaN(v)) v = 0.0;
-                FW_SURF_SEASON[j * nx + i] = v;
+                int js = j * nx + i;
+                // 基础淡水：P−E+runoff，SNOW_ON 时扣除落在冰上的雪（effectiveFreshwater 已含）。
+                double v = effectiveFreshwaterKgM2S(f, st, i, j, theta);
+                // SNOW_ON=false 时 effectiveFreshwater 不消费清理淡水；标准 FW_WATER 仍需把这部分带走。
+                if (!SNOW_ON) {
+                    v += st.snowMeltFlux[js];
+                    st.snowMeltFlux[js] = 0.0;
+                }
+                // 雪冰热力融水（0 psu）由独立雪冰状态给出，走淡水投影而不是 S 的盐源。
+                v += st.iceFreshFlux[js];
+                st.iceFreshFlux[js] = 0.0;
+                FW_SURF_SEASON[js] = v;
                 double w = Math.max(0.05, g.cosLat(j));
                 sum += v * w;
                 wsum += w;
@@ -1509,7 +1574,18 @@ public final class AdvectionDiffusionSolver {
     public static Result solveFluxBoundary(OceanGrid g, OceanState st, SeaSurfaceForcing f, double theta,
                                            int maxIter, int outerMax) {
         if (Boolean.getBoolean("f3.utrace")) f3MaxU("entry", st, g);
+        StaticOceanSolver.profStart(4);
         prepareSeasonFreshwater(g, st, f, theta);   // ★ P4 实验：表面体积通量（每季一次）
+        java.util.Arrays.fill(st.bulkIceWaterFlux, 0.0);
+        java.util.Arrays.fill(st.bulkIceSaltFlux, 0.0);
+        java.util.Arrays.fill(st.bulkIceEnthalpyFlux, 0.0);
+        if (BULK_ICE_THERMO_STEP_ON && !st.itd.hasThermoState()) {
+            if (!st.itd.initialized) st.itd.initFromState(st);
+            st.itd.initializeThermoState(
+                    BulkIceThermo.brineFreezingKelvin(OceanConstants.S_ICE_BULK),
+                    BulkIceThermo.T_ZERO_C);
+        }
+        StaticOceanSolver.profStop(4);
         if (Boolean.getBoolean("f3.utrace")) f3MaxU("afterFW", st, g);
         int nx = g.nx, ny = g.ny;
         double _traceIn = STATE_TRACE ? sumT(st) : 0.0;   // A3 诊断臂（默认关）
@@ -1524,6 +1600,7 @@ public final class AdvectionDiffusionSolver {
         //   为什么必须在这一层对账：`iceSaltFlux` 是**逐格季净热力变化**，而冰还会被输运/清理搬走；
         //   两者只要有一处没同源，海盐的源项就与真实的冰量变化脱钩（P21 的 net/abs=0.80 就是这么来的）。
         double[] iceVolSeasonStart = st.iceThickness.clone();
+        java.util.Arrays.fill(st.snowToIceSeason, 0.0);   // 本季雪冰形成计数（与 P28 Stage B 同口径）
         double _clnAtEntry = ICE_DV_CLEANUP;
         if (ICE_LEDGER_DBG) {
             double bulk = 0.0, cat = 0.0;
@@ -1572,11 +1649,15 @@ public final class AdvectionDiffusionSolver {
         int outer = 0;
         for (; outer < outerMax; outer++) {
             // ★ 2026-11-07（R3）：动量来源二选一（R3 = 稳态 3D 动量平衡；关 = v1 热成风）。
+            StaticOceanSolver.profStart(5);
             if (R3Momentum.ON) R3Momentum.applyToState(g, st);
             else BaroclinicFlow.apply(g, st);
+            StaticOceanSolver.profStop(5);
             if (Boolean.getBoolean("f3.utrace")) f3MaxU("afterMomentum", st, g);
             // ★ 2026-11-07 A 方案：三维埃克曼速度 + 投影（只在 on 时；off 逐位不变）。
             if (EKMAN_UPWELL_ON) applyEkmanFlow(g, st, f, theta);
+            // G1: buoyancy-driven overturning from the seasonal WMT streamfunction.
+            WaterMassTransformation.applyG1(g, st, f, theta, 40);
             // ★ 2026-11-02：不再 init(g, st, surfaceT)！那会把整列 T 重置成表层值，
             // 每季把深层结构抹掉一次——3D 解不能用"均匀表层温度"当初始猜测。
             // BiCGSTAB 直接以当前 T 为初值。
@@ -1585,29 +1666,89 @@ public final class AdvectionDiffusionSolver {
             // ★ 2026-11-17（P3 第 5c）：KPP 的面系数必须在有 f 的地方准备。
             //   只在 ON 时调用 ⟹ 默认 OFF 时生产路径完全不变（连一次额外求值都没有）。
             if (KppBoundaryLayer.ON) KppBoundaryLayer.prepareColumnKt(g, st, f, theta);
-            double br;
-            if (PROGNOSTIC_T_ON) {
-                if (Boolean.getBoolean("f3.trace")) f3Scan("beforeT", st, nx, ny);
-                br = PrognosticT.run(g, st, surfaceT, src, SEASON_SECONDS, SUBSTEPS);
-                if (Boolean.getBoolean("f3.trace")) f3Scan("afterT", st, nx, ny);
-                if (STATE_TRACE) stateTrace(-1.0, st);   // 标记：T 步刚结束（默认关）
-            } else if (FREEZE_ACTIVE_ON) {
-                br = BiCGSTABT.solveWithFreezing(g, st, surfaceT, src, Math.min(maxIter, 2000), 1.0e-6);
-            } else {
-                br = BiCGSTABT.solve(g, st, surfaceT, src, Math.min(maxIter, 2000), 1.0e-6);
-            }
-            // ★ 2026-11-09（阶段 2）：删掉"全柱重置"兜底。br>1 K 在冻结钳制下是正常量级，
-            //   不能当数值失败；非有限才记 WARN，绝不重置状态。
-            if (!Double.isFinite(br)) {
-                System.out.println("WARN PROGNOSTIC_T_NONFINITE br=" + br);
+            boolean syncTS = P2_SYNC_T_SURFACE && PHASE2 && PROGNOSTIC_T_ON && !SURFACE_FLUX_COUPLED;
+            double br = 0.0;
+            if (!syncTS) {
+                if (PROGNOSTIC_T_ON) {
+                    if (Boolean.getBoolean("f3.trace")) f3Scan("beforeT", st, nx, ny);
+                    StaticOceanSolver.profStart(6);
+                    br = PrognosticT.run(g, st, surfaceT, src, SEASON_SECONDS, SUBSTEPS);
+                    StaticOceanSolver.profStop(6);
+                    if (Boolean.getBoolean("f3.trace")) f3Scan("afterT", st, nx, ny);
+                    if (STATE_TRACE) stateTrace(-1.0, st);   // 标记：T 步刚结束（默认关）
+                } else if (FREEZE_ACTIVE_ON) {
+                    br = BiCGSTABT.solveWithFreezing(g, st, surfaceT, src, Math.min(maxIter, 2000), 1.0e-6);
+                } else {
+                    br = BiCGSTABT.solve(g, st, surfaceT, src, Math.min(maxIter, 2000), 1.0e-6);
+                }
+                // ★ 2026-11-09（阶段 2）：删掉"全柱重置"兜底。br>1 K 在冻结钳制下是正常量级，
+                //   不能当数值失败；非有限才记 WARN，绝不重置状态。
+                if (!Double.isFinite(br)) {
+                    System.out.println("WARN PROGNOSTIC_T_NONFINITE br=" + br);
+                }
             }
             double dt = SEASON_SECONDS;
             res = 0.0;   // ★ 2026-11-02：原来这一行在表面更新【之后】，且循环里从未再赋值。
+            if (syncTS) {
+                // ★ 2026-12-15（⑥/B）：T 输运与 phase2 表面步按季内时间块交替；
+                //   nChunk=SUBSTEPS（4 季时 92 块 ≈ 每天一块），避免“整季输运完才加表面热”。
+                int nChunk = Math.max(1, Integer.getInteger("eoh.p2chunks", Math.max(1, SUBSTEPS)));
+                double dtChunk = dt / nChunk;
+                boolean snowOnce = Boolean.getBoolean("eoh.p2snowonce");
+                if (snowOnce) {
+                    for (int j = 1; j < ny - 1; j++)
+                        for (int i = 0; i < nx; i++) {
+                            if (!g.isWet(i, j)) continue;
+                            int js = j * nx + i;
+                            if (!st.itd.initialized) st.itd.initFromState(st);
+                            if (!st.fsd.initialized) st.fsd.initFromState(st);
+                            st.fsd.reconcile(st, js);
+                            addPhase2SeasonSnow(g, st, f, theta, i, j, js, dt);
+                        }
+                }
+                for (int ck = 0; ck < nChunk; ck++) {
+                    if (KppBoundaryLayer.ON) KppBoundaryLayer.prepareColumnKt(g, st, f, theta);
+                    for (int j = 0; j < ny; j++)
+                        for (int i = 0; i < nx; i++)
+                            if (g.isWet(i, j)) surfaceT[j * nx + i] = st.t[st.idx(i, j, 0)];
+                    StaticOceanSolver.profStart(6);
+                    // ★ 同步方案：T 不再在输运步里钳到 Tf（否则会凭空加热、把冻结潜热漏掉）；
+                    //   由紧随其后的 phase2 表面步形成/融化冰并处理潜热。
+                    br = PrognosticT.runSkipFreezeClamp(g, st, surfaceT, src, dtChunk, 1);
+                    StaticOceanSolver.profStop(6);
+                    if (!Double.isFinite(br)) {
+                        System.out.println("WARN PROGNOSTIC_T_NONFINITE br=" + br);
+                    }
+                    for (int j = 1; j < ny - 1; j++)
+                        for (int i = 0; i < nx; i++) {
+                            if (!g.isWet(i, j)) continue;
+                            int js = j * nx + i;
+                            StaticOceanSolver.profStart(7);
+                            if (snowOnce) {
+                                phase2SurfaceStepChunkNoSnow(g, st, f, theta, i, j, js,
+                                        Math.max(1.0, st.mixedLayerDepth[js]), dtChunk, ck == 0);
+                            } else {
+                                phase2SurfaceStepChunk(g, st, f, theta, i, j, js,
+                                        Math.max(1.0, st.mixedLayerDepth[js]), dtChunk, ck == 0);
+                            }
+                            StaticOceanSolver.profStop(7);
+                        }
+                }
+                if (STATE_TRACE) stateTrace(-1.0, st);
+            } else {
             for (int j = 1; j < ny - 1; j++)
                 for (int i = 0; i < nx; i++) {
                     if (!g.isWet(i, j)) continue;
                     if (SURFACE_FLUX_COUPLED) continue;   // P2: 表面通量改到混合层块内的耦合步
-                    int q0 = st.idx(i, j, 0), js = j * nx + i; if (phase2SurfaceStep(g, st, f, theta, i, j, js, Math.max(1.0, st.mixedLayerDepth[js]), SEASON_SECONDS)) continue; if (phase1SurfaceStep(g, st, f, theta, i, j, js, Math.max(1.0, st.mixedLayerDepth[js]), SEASON_SECONDS)) continue;
+                    int q0 = st.idx(i, j, 0), js = j * nx + i;
+                    StaticOceanSolver.profStart(7);
+                    boolean hand2 = phase2SurfaceStep(g, st, f, theta, i, j, js, Math.max(1.0, st.mixedLayerDepth[js]), SEASON_SECONDS);
+                    StaticOceanSolver.profStop(7);
+                    if (hand2) continue;
+                    StaticOceanSolver.profStart(8);
+                    boolean hand1 = phase1SurfaceStep(g, st, f, theta, i, j, js, Math.max(1.0, st.mixedLayerDepth[js]), SEASON_SECONDS);
+                    StaticOceanSolver.profStop(8);
+                    if (hand1) continue;
                     double h = Math.max(1.0, st.mixedLayerDepth[js]);
                     double ts = st.t[q0];
                     double ice = Math.max(0.0, Math.min(1.0, st.iceFraction[js]));
@@ -1744,6 +1885,7 @@ public final class AdvectionDiffusionSolver {
                     }
                     st.t[q0] = t0f;
                 }
+            }
             for (int j = 1; j < ny - 1; j++)
                 for (int i = 0; i < nx; i++) {
                     if (!g.isWet(i, j)) continue;
@@ -1924,6 +2066,8 @@ public final class AdvectionDiffusionSolver {
                     double tbarBeforeIce = tbar;
                     double iceStart = SURFACE_FLUX_COUPLED
                             ? iceSeasonStart : Math.max(0.0, st.iceThickness[js]);
+                    double freshStartCell = st.iceFreshThickness[js];
+                    double snowStartCell = st.snowToIceSeason[js];
                     final boolean ib = ICE_BUDGET
                             && Math.abs(Math.toDegrees(g.latAt(j)) - ICE_BUDGET_LAT) < 1.0;
                     final double aStart = st.iceFraction[js];
@@ -1935,6 +2079,7 @@ public final class AdvectionDiffusionSolver {
                         double h0 = st.iceThickness[js];
                         double melted = Math.min(h0, capM);
                         st.iceThickness[js] = h0 - melted;
+                        if (h0 > 0.0) st.iceFreshThickness[js] *= Math.max(0.0, (h0 - melted) / h0);
                         if (ICE_STATE_V2 && st.iceThickness[js] <= 1.0e-9) {
                             st.iceFraction[js] = 0.0;
                             if (SNOW_ON && st.snowThickness[js] > 0.0) {
@@ -1966,7 +2111,9 @@ public final class AdvectionDiffusionSolver {
                     int iceSteps = Math.min(30, Math.max(1, (int) Math.round(dt / 86400.0)));
                     double dtSub = dt / iceSteps;
                     // Stage B： snowfall 是季节尺度源，放在 substep 外只算一次（避免 30x PrecipField）。
-                    if (SNOW_ON && st.iceThickness[js] > 1.0e-6) {
+                    // ★ 2026-12-15：PHASE2 已在 phase2SurfaceStep/ITD.thermoStep 中施加降雪与雪→冰；
+                    //   这个 legacy 第二循环块不能再做一次（否则雪和雪冰双重源，fresh 状态会严重偏高）。
+                    if (!PHASE2 && SNOW_ON && st.iceThickness[js] > 1.0e-6) {
                         double pSnow = f.snowfallMperS((int) Math.round(g.xOf(i)),
                                 (int) Math.round(g.zOf(j)), theta);
                         if (pSnow > 0.0 && Double.isFinite(pSnow)) {
@@ -1985,9 +2132,13 @@ public final class AdvectionDiffusionSolver {
                         if (hs > freeboard) {
                             double excess = hs - freeboard;
                             st.snowThickness[js] -= excess * aV2;
-                            st.iceThickness[js] += excess * aV2
+                            double dVsnow = excess * aV2
                                     * OceanConstants.RHO_SNOW / OceanConstants.RHO_ICE;
-                            DIAG_H_SNOW2ICE += excess * aV2 * OceanConstants.RHO_SNOW / OceanConstants.RHO_ICE;
+                            st.iceThickness[js] += dVsnow;
+                            st.iceFreshThickness[js] += dVsnow;
+                            st.snowToIceSeason[js] += dVsnow;
+                            if (st.itd.initialized) st.itd.addSnowIceVolume(js, dVsnow);
+                            DIAG_H_SNOW2ICE += dVsnow;
                             LAST_SNOW_ICE_KG += excess * aV2 * OceanConstants.RHO_SNOW;
                         }
                     }
@@ -2183,6 +2334,7 @@ public final class AdvectionDiffusionSolver {
                             double snowBefore = st.snowThickness[js];
                             st.iceFraction[js] = aLat * (1.0 - rSide);
                             st.iceThickness[js] = vBefore * (1.0 - rSide);
+                            st.iceFreshThickness[js] *= (1.0 - rSide);
                             st.snowThickness[js] = snowBefore * (1.0 - rSide);
                             LAST_LATERAL_AREA += aLat * rSide;
                             LAST_LATERAL_MELT_KG += (vBefore - st.iceThickness[js])
@@ -2196,6 +2348,7 @@ public final class AdvectionDiffusionSolver {
                             if (st.iceFraction[js] < 1.0e-9) {
                                 st.iceFraction[js] = 0.0;
                                 st.iceThickness[js] = 0.0;
+                                st.iceFreshThickness[js] = 0.0;
                                 st.snowThickness[js] = 0.0;
                             }
                         }
@@ -2207,9 +2360,22 @@ public final class AdvectionDiffusionSolver {
                             i, j, Math.toDegrees(g.latAt(j)), theta, tbarBeforeIce, tf, tbar,
                             iceStart, st.iceThickness[js], hNew));
                     }
-                    // 整季（dt）的盐通量由冰厚变化总量给出
-                    st.iceSaltFlux[js] = -OceanConstants.RHO_ICE
-                            * (st.iceThickness[js] - ((PHASE2 && phase2IceStart.length == nx * ny) ? phase2IceStart[js] : iceStart)) / dt;
+                    // 整季（dt）的海水冰/雪冰交换通量：总冰变化扣除雪冰变化，雪冰变化再扣除本季
+                    // 雪→冰形成量。雪冰形成的盐度是 0，不是海水结冰；不能被 4 psu 的 iceSaltFlux 吸收。
+                    boolean usePhase2Start = PHASE2 && phase2IceStart.length == nx * ny;
+                    double startTotal = usePhase2Start ? phase2IceStart[js] : iceStart;
+                    double startFresh = usePhase2Start ? phase2FreshStart[js] : freshStartCell;
+                    double startSnow = usePhase2Start ? phase2SnowStart[js] : snowStartCell;
+                    double dTotal = st.iceThickness[js] - startTotal;
+                    double dFresh = st.iceFreshThickness[js] - startFresh;
+                    double dSnow = st.snowToIceSeason[js] - startSnow;
+                    if (st.itd.hasThermoState()) {
+                        st.iceSaltFlux[js] = 0.0;
+                        st.iceFreshFlux[js] = 0.0;
+                    } else {
+                        st.iceSaltFlux[js] = -OceanConstants.RHO_ICE * (dTotal - dFresh) / dt;
+                        st.iceFreshFlux[js] = -OceanConstants.RHO_ICE * (dFresh - dSnow) / dt;
+                    }
                     if (ib) {
                         double dNet = st.iceThickness[js] - iceStart;
                         double latentJ = dNet * OceanConstants.RHO_ICE * OceanConstants.L_FUSION;
@@ -2409,8 +2575,17 @@ public final class AdvectionDiffusionSolver {
         //   两者都必须等于「冰-海交换量」；不等 ⟹ 有体积变化没进这条账（输运/清理/二次记账）。
         double _dvRec = 0.0, _dvTrue = 0.0;
         for (int js = 0; js < st.iceThickness.length; js++) {
-            _dvRec += -st.iceSaltFlux[js] * SEASON_SECONDS / OceanConstants.RHO_ICE;
-            _dvRec -= st.iceReturnWater[js] * SEASON_SECONDS / OceanConstants.RHO_ICE;   // P21-b 通道
+            // ★ 2026-12-15：海水冰/雪冰分账后，冰量账按新的源项与清理通道配平。
+            if (st.itd.hasThermoState()) {
+                _dvRec += -(st.bulkIceWaterFlux[js] + st.bulkIceSaltFlux[js])
+                        * SEASON_SECONDS / OceanConstants.RHO_ICE;
+            } else {
+                _dvRec += -st.iceSaltFlux[js] * SEASON_SECONDS / OceanConstants.RHO_ICE;
+                _dvRec += -st.iceFreshFlux[js] * SEASON_SECONDS / OceanConstants.RHO_ICE;
+                _dvRec -= st.iceReturnWater[js] * SEASON_SECONDS / OceanConstants.RHO_ICE;   // P21-b 通道
+                _dvRec -= st.iceReturnFreshWater[js] * SEASON_SECONDS / OceanConstants.RHO_ICE;
+            }
+            _dvRec += st.snowToIceSeason[js];
             _dvTrue += st.iceThickness[js] - iceVolSeasonStart[js];
         }
         LAST_ICE_DV_REC = _dvRec;
@@ -2452,6 +2627,18 @@ public final class AdvectionDiffusionSolver {
      */
     public static boolean CONVECT_ADJUST_ON = Boolean.parseBoolean(
             System.getProperty("eoh.convect", "false"));   // S7: block merge replaced by convectiveMix
+    /**
+     * ★ 2026-12-15（⑥，A/B 发现）：生产 phase2SurfaceStep 的 ML 表面热更新原来把 dT
+     * 加到 hMl 内的**整个层**，当 hMl 切在层中时会多加热（h=50+部分60m 时最多多 43%）。
+     * 打开后按层内 frac 权重施加，和 P28 T 算子/P28 ML 分摊同口径；默认 false 保持旧基线。
+     */
+    public static boolean P2_ML_FRACTION_ON = Boolean.getBoolean("eoh.p2frac");
+    /**
+     * ⑥/B：生产 T 输运与 phase2 表面步改为同季节内按块交替（默认 false 保持旧时序）。
+     * 计划每季拆成 SUBSTEPS 块（4 季时 92 块 ≈ 每天一块），每块先 T 输运再逐格 phase2，
+     * 使表面热不再等整季结束后才加。
+     */
+    public static boolean P2_SYNC_T_SURFACE = Boolean.getBoolean("eoh.p2sync");
     /** 诊断：上一次调用合并过的格点数 / 温度调整量之和 [K]。 */
     public static int LAST_CONV_CELLS = 0;
     public static double LAST_CONV_DT = 0.0;
@@ -2650,6 +2837,7 @@ public final class AdvectionDiffusionSolver {
             double[] a = st.iceFraction.clone();
             double[] v = st.iceThickness.clone();
             double[] s = st.snowThickness.clone();
+            double[] fr = st.iceFreshThickness.clone();
             for (int j = 1; j < ny - 1; j++) {
                 for (int i = 0; i < nx; i++) {
                     if (!g.isWet(i, j)) continue;
@@ -2676,6 +2864,8 @@ public final class AdvectionDiffusionSolver {
                     double vNv = v[qN], vSv = v[qS];
                     double sC = s[js], sE = s[qE], sW = s[qW];
                     double sN = s[qN], sS = s[qS];
+                    double fC = fr[js], fE = fr[qE], fW = fr[qW];
+                    double fN = fr[qN], fS = fr[qS];
                     // ★ 2026-11-20（P3）：x 开边界 —— 边界面用【父】的速度与入流冰，不再周期回卷。
                     if (ICE_OPEN_X && VelocityProjection.OPEN_PARENT != null) {
                         OceanParent par = VelocityProjection.OPEN_PARENT;
@@ -2724,24 +2914,35 @@ public final class AdvectionDiffusionSolver {
                     double FnS = vN > 0 ? sC * vN : sN * vN;
                     double FsS = vS > 0 ? sS * vS : sC * vS;
                     double sNew = sC - dts / g.dx * (FeS - FwS) - dts / g.dy * (FnS - FsS);
-                    if (!Double.isFinite(aNew) || !Double.isFinite(vNew) || !Double.isFinite(sNew)) continue;
+                    double FeF = uE > 0 ? fC * uE : fE * uE;
+                    double FwF = uW > 0 ? fW * uW : fC * uW;
+                    double FnF = vN > 0 ? fC * vN : fN * vN;
+                    double FsF = vS > 0 ? fS * vS : fC * vS;
+                    double fNew = fC - dts / g.dx * (FeF - FwF) - dts / g.dy * (FnF - FsF);
+                    if (!Double.isFinite(aNew) || !Double.isFinite(vNew) || !Double.isFinite(sNew)
+                            || !Double.isFinite(fNew)) continue;
                     // ★ 2026-12-07（守恒对称化，A0-①）：面积归零时，体积与雪**不能静默消失**。
                     //   实测这一行才是丢冰的主项（末端阈值清理只占约 0.1%）。
                     //   与雪同构地并入淡水通量，保证全系统水量守恒。
                     if (aNew < 1.0e-9) {
-                        double dmV = Math.max(0.0, vNew) * OceanConstants.RHO_ICE;
+                        double vCl = Math.max(0.0, vNew);
+                        double vFresh = Math.max(0.0, Math.min(vCl, fNew));
+                        double vSea = Math.max(0.0, vCl - vFresh);
+                        double dmSea = vSea * OceanConstants.RHO_ICE;
+                        double dmFresh = vFresh * OceanConstants.RHO_ICE;
                         double dmS = Math.max(0.0, sNew) * OceanConstants.RHO_SNOW;
-                        if (dmV > 0.0 || dmS > 0.0) {
-                            st.snowMeltFlux[js] += (dmV + dmS) / dt;
-                            CellBudget.addW(CellBudget.W_ICE, js, dmV + dmS);
-                            LAST_ICE_CLEANUP_KG += dmV + dmS;
-                            // ★ 2026-12-11（P21-b）：水由淡水通道还，**盐必须还**（4 psu）。
-                            //   记"水已还、盐未还"的那部分；盐度步按 S_ICE 补盐。雪（dmS）不含盐。
-                            st.iceReturnWater[js] += dmV / dt;
-                            ICE_DV_CLEANUP += dmV / (OceanConstants.RHO_ICE * dt) * dt;
-                            ICE_SALT_CLEANUP_KG += OceanConstants.S_ICE_BULK * dmV;
+                        double dmAll = dmSea + dmFresh + dmS;
+                        if (dmAll > 0.0 && !st.itd.hasThermoState()) {
+                            st.snowMeltFlux[js] += dmAll / dt;
+                            CellBudget.addW(CellBudget.W_ICE, js, dmAll);
+                            LAST_ICE_CLEANUP_KG += dmAll;
+                            // 只有海水冰的淡水通道归还 4 psu 盐；雪冰的淡水通道无盐。
+                            st.iceReturnWater[js] += dmSea / dt;
+                            st.iceReturnFreshWater[js] += dmFresh / dt;
+                            ICE_DV_CLEANUP += (dmSea + dmFresh) / (OceanConstants.RHO_ICE * dt) * dt;
+                            ICE_SALT_CLEANUP_KG += OceanConstants.S_ICE_BULK * dmSea;
                         }
-                        aNew = 0.0; vNew = 0.0; sNew = 0.0;
+                        aNew = 0.0; vNew = 0.0; sNew = 0.0; fNew = 0.0;
                     }
                     if (aNew > 1.0) {
                         aNew = areaAfterRidging(aNew);   // 2026-11-28：无参数几何闭合，唯一路径
@@ -2755,11 +2956,14 @@ public final class AdvectionDiffusionSolver {
                     }
                     if (vNew < 0.0) vNew = 0.0;
                     if (sNew < 0.0) sNew = 0.0;
+                    if (fNew < 0.0) fNew = 0.0;
+                    if (fNew > vNew) fNew = vNew;
                     LAST_ICE_TRANSPORT_MOVED_KG += Math.abs(vNew - vC)
                             * OceanConstants.RHO_ICE;
                     st.iceFraction[js] = aNew;
                     st.iceThickness[js] = vNew;
                     st.snowThickness[js] = sNew;
+                    st.iceFreshThickness[js] = fNew;
                 }
             }
         }
@@ -2769,7 +2973,7 @@ public final class AdvectionDiffusionSolver {
                 if (!g.isWet(i, j)) continue;
                 int js = j * nx + i;
                 if (st.iceFraction[js] <= 1.0e-9 || st.iceThickness[js] <= 1.0e-9) {
-                    if (st.snowThickness[js] > 0.0) {
+                    if (st.snowThickness[js] > 0.0 && !st.itd.hasThermoState()) {
                         st.snowMeltFlux[js] += st.snowThickness[js]
                                 * OceanConstants.RHO_SNOW / dt;
                                 CellBudget.addW(CellBudget.W_ICE, js, st.snowThickness[js] * OceanConstants.RHO_SNOW);
@@ -2781,19 +2985,27 @@ public final class AdvectionDiffusionSolver {
                     //   现在与雪同构地并入淡水通量：总水量守恒。
                     //   注意：这**不会**让 LAST_ICE_TRANSPORT_REL_ERR 变小 —— 那点冰确实离开了冰舱，
                     //   残差仍约 -1e-8，但它现在是**进了海洋**，不是消失。
-                    if (st.iceThickness[js] > 0.0) {
-                        double dmIce = st.iceThickness[js] * OceanConstants.RHO_ICE;
+                    if (st.iceThickness[js] > 0.0 && !st.itd.hasThermoState()) {
+                        double vIce = st.iceThickness[js];
+                        double vFresh = Math.max(0.0, Math.min(vIce, st.iceFreshThickness[js]));
+                        double vSea = Math.max(0.0, vIce - vFresh);
+                        double dmIce = vIce * OceanConstants.RHO_ICE;
+                        double dmSea = vSea * OceanConstants.RHO_ICE;
+                        double dmFresh = vFresh * OceanConstants.RHO_ICE;
+                        st.iceReturnFreshWater[js] += dmFresh / dt;
                         st.snowMeltFlux[js] += dmIce / dt;
                         CellBudget.addW(CellBudget.W_ICE, js, dmIce);
                         LAST_ICE_CLEANUP_KG += dmIce;
                         // ★ 2026-12-11（P21-b）：这里把冰整体倒进**淡水**通道（snowMeltFlux），
                         //   但默认**不还它的 4 psu 盐** ⟹ 海洋少收一笔盐。记体积，供对账/还原。
+                        // ★ 2026-12-15：只有海水冰部分记 4 psu；雪冰是淡水，不计盐。
                         ICE_DV_CLEANUP += dmIce / OceanConstants.RHO_ICE;
-                        ICE_SALT_CLEANUP_KG += OceanConstants.S_ICE_BULK * dmIce;
+                        ICE_SALT_CLEANUP_KG += OceanConstants.S_ICE_BULK * dmSea;
                     }
                     st.iceFraction[js] = 0.0;
                     st.iceThickness[js] = 0.0;
                     st.snowThickness[js] = 0.0;
+                    st.iceFreshThickness[js] = 0.0;
                 }
             }
         }
@@ -2860,7 +3072,13 @@ public final class AdvectionDiffusionSolver {
                 double capM = RHO0 * CP_SEA * h * (st.t[q0] - tf)
                         / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
                 double melted = Math.min(hi, capM);
+                double freshBeforeMelt = st.iceFreshThickness[js];
+                double mSaltBefore = st.itd.hasThermoState()
+                        ? st.itd.thermoTotalIceSaltKgM2(js) : 0.0;
+                double mVolBefore = st.itd.hasThermoState()
+                        ? st.itd.thermoTotalIceVolumeM(js) : 0.0;
                 st.iceThickness[js] = hi - melted;
+                st.iceFreshThickness[js] *= Math.max(0.0, (hi - melted) / hi);
                 // ★ 2026-12-11（P21-b）：本步只改 bulk，而 PHASE2 的真值在 itd.volume[]。
                 //   不同步 ⟹ 下一次 itd.transport 的 syncToState 会把这次融化**静默撤销**
                 //   （淡水/盐通量却已经记了）⟹ 海洋凭空多一份融水、少一份盐。
@@ -2872,10 +3090,23 @@ public final class AdvectionDiffusionSolver {
                 if (ICE_STATE_V2 && st.iceThickness[js] <= 1.0e-9) {
                     st.iceThickness[js] = 0.0;
                     st.iceFraction[js] = 0.0;
+                    st.iceFreshThickness[js] = 0.0;
                 }
                 // ★ 2026-11-14（C1）：融冰淡水必须回到海洋（旧版只改冰厚、不记淡水 = 质量汇）。
-                if (melted > 0.0 && dtSeconds > 0.0)
-                    st.iceSaltFlux[js] += OceanConstants.RHO_ICE * melted / dtSeconds;
+                // ★ 2026-12-15：雪冰独立状态后，融化必须按海水冰/雪冰分开记盐/淡水。
+                if (melted > 0.0 && dtSeconds > 0.0) {
+                    if (st.itd.hasThermoState()) {
+                        double saltOut = mSaltBefore - st.itd.thermoTotalIceSaltKgM2(js);
+                        double massOut = OceanConstants.RHO_ICE
+                                * (mVolBefore - st.itd.thermoTotalIceVolumeM(js));
+                        addBulkIceExchange(st, js, massOut - saltOut, saltOut, dtSeconds);
+                    } else {
+                        double freshMelted = Math.max(0.0, freshBeforeMelt - st.iceFreshThickness[js]);
+                        double seaMelted = Math.max(0.0, melted - freshMelted);
+                        if (seaMelted > 0.0) st.iceSaltFlux[js] += OceanConstants.RHO_ICE * seaMelted / dtSeconds;
+                        if (freshMelted > 0.0) st.iceFreshFlux[js] += OceanConstants.RHO_ICE * freshMelted / dtSeconds;
+                    }
+                }
                 double dT = melted * (OceanConstants.RHO_ICE * OceanConstants.L_FUSION)
                         / (RHO0 * CP_SEA * h);
                 double acc = 0.0;
@@ -3392,7 +3623,11 @@ public final class AdvectionDiffusionSolver {
         for (int j = 1; j < ny - 1; j++) {
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
-                double v = effectiveFreshwaterKgM2S(f, st, i, j, theta);
+                // ★ 2026-12-15（标准 P4）：FLUX_BOUNDARY 路径已有共享 FW_WATER；旧控制臂才退回原地计算。
+                boolean usePrepared = StaticOceanSolver.FLUX_BOUNDARY_ON
+                        && FW_SURF_SEASON != null && FW_SURF_SEASON.length == nx * ny;
+                double v = usePrepared ? FW_SURF_SEASON[g.idx(i, j)]
+                        : effectiveFreshwaterKgM2S(f, st, i, j, theta);
                 // ★ 2026-11-02：结冰/融冰的盐通量并入 3D 盐度求解器的表层淡水收支。
                 iceSum += st.iceSaltFlux[g.idx(i, j)];
                 v += st.iceSaltFlux[g.idx(i, j)];
@@ -3788,13 +4023,2421 @@ public final class AdvectionDiffusionSolver {
      * atmospheric flux stays in the existing ice branch (qAtTf/iceSurfaceFlux),
      * so the two paths do not both cool the water. No new constants.
      */
+
+    // ==================================================================================
+    // P28 步骤 4：**稳态核心步**（混合层改诊断量）
+    // ==================================================================================
+    /**
+     * ★★ P28：一步稳态核心 —— 诊断 h → 稳态 T（Robin 通量边界）→ 稳态 S → 重诊断 h。
+     *
+     * <p>与时间步进路径的区别：
+     * <ul>
+     *   <li>h 不再"预报 + 逐子步混合"，而是**诊断量**（密度跳变判据 {@link #diagnoseMixedLayer}）；</li>
+     *   <li>表面通量以 **Neumann/Robin** 形式进 T 方程（k=0），不再以"ML 温度跳变"施加；</li>
+     *   <li>没有时间步 ⟹ 没有 CFL、没有子步。</li>
+     * </ul>
+     *
+     * @param maxIter BiCGSTAB 迭代上限
+     * @return {T 的残差, S 的残差}
+     */
+    /** P28：最近一次稳态核心给出的**总结冰率** [m/s]（逐格求和前的量，诊断用）。 */
+    public static double LAST_P28_ICE_RATE = 0.0;
+    /** P28 耦合诊断：本季 S 源全球积分非零时，季节稳态 S 无解（季节盐储存项缺失）而跳过。 */
+    public static boolean P28_LAST_S_SKIPPED = false;
+    public static double P28_LAST_S_SOURCE_NET = 0.0, P28_LAST_S_SOURCE_ABS = 0.0;
+    /** P28：每次稳态核心是否更新斜压流（P28 步骤 5b）。 */
+    public static boolean P28_UPDATE_MOMENTUM = true;
+    /** P28：T 是否使用与 S 同型的季节储存（默认开；-Deoh.p28.tseasonal=false 可做 A/B）。 */
+    public static boolean P28_T_SEASONAL_ON = Boolean.parseBoolean(
+            System.getProperty("eoh.p28.tseasonal", "true"));
+    /** P28 ⑤ S-only A/B：同 T/速度/冰源场下，用生产 PrognosticSalinity.run 做时间步进参考。 */
+    public static boolean P28_S_AB_ON = Boolean.getBoolean("eoh.p28.sab");
+    public static double P28_LAST_S_AB_MAX = 0.0, P28_LAST_S_AB_RMS = 0.0, P28_LAST_S_AB_MEAN = 0.0;
+    /** P28：稳态核心被调用的次数。 */
+    public static int P28_LAST_OUTER = 0;
+    /** P28：T 稳态求解最近一次的迭代数与退出原因（诊断）。 */
+    public static int P28_LAST_T_ITERS = 0;
+    public static String P28_LAST_T_EXIT = "-";
+    /** P28 C1/C2 守恒账：最近一季冰量账（面积加权，m³）与输运水量误差。 */
+    public static double P28_LAST_INTERIOR_FRAZIL_VOL = 0.0;
+    public static double P28_LAST_ICE_LEDGER_REC = 0.0, P28_LAST_ICE_LEDGER_TRUE = 0.0;
+    public static double P28_LAST_ICE_LEDGER_GAP = 0.0;
+    public static double P28_LAST_ICE_VOL_BEFORE = 0.0, P28_LAST_ICE_VOL_AFTER = 0.0;
+    public static double P28_LAST_SNOW_VOL_BEFORE = 0.0, P28_LAST_SNOW_VOL_AFTER = 0.0;
+    public static double P28_LAST_SNOW2ICE_VOL = 0.0;
+    public static double P28_LAST_TRANSPORT_REL_ERR = 0.0;
+
+    /** P28：外层（真 Newton/Picard）最大迭代数与收敛判据。 */
+    public static int P28_NEWTON_MAX = 12;
+    public static double P28_NEWTON_TOL_K = 1.0e-3;
+    /**
+     * P28 自洽审计（-Deoh.p28.audit=true，默认关）：只记录，不改变任何物理/迭代。
+     * 把最后一次 T 稳态解使用的闭合场（q/gq、iceMask、h、Tf(S)）与季末实际场对比，
+     * 并统计 belowTf；用于证明当前 Stage A→B→C 是否真的闭合。
+     */
+    public static boolean P28_SELF_AUDIT = Boolean.getBoolean("eoh.p28.audit");
+    public static double P28_LAST_SELF_Q_RMS = 0.0, P28_LAST_SELF_Q_MAX = 0.0, P28_LAST_SELF_Q_REF = 0.0;
+    public static double P28_LAST_SELF_GQ_RMS = 0.0, P28_LAST_SELF_GQ_MAX = 0.0;
+    public static double P28_LAST_SELF_H_RMS = 0.0, P28_LAST_SELF_H_MAX = 0.0;
+    public static double P28_LAST_SELF_TF_MAX = 0.0, P28_LAST_SELF_S_MAX = 0.0, P28_LAST_SELF_S_RMS = 0.0;
+    public static int P28_LAST_SELF_ICE_TO_ICE = 0, P28_LAST_SELF_ICE_TO_OPEN = 0;
+    public static int P28_LAST_SELF_BELOW_TF = 0, P28_LAST_SELF_BELOW_SURF = 0, P28_LAST_SELF_BELOW_INT = 0;
+    public static double P28_LAST_SELF_BELOW_MIN = 0.0;
+    /**
+     * P28 1 自洽闭环（-Deoh.p28.sc=true，默认关）：季末隐式闭合迭代，
+     * T/S/冰/ABL 都从同一季初快照重放；不使用 KT/ML mix/conv/post 时间步进对齐项。
+     */
+    public static boolean P28_SELF_CONSISTENT = Boolean.getBoolean("eoh.p28.sc");
+    public static int P28_SC_MAX = Integer.getInteger("eoh.p28.scmax", 8);
+    public static double P28_SC_TOL_T = Double.parseDouble(System.getProperty("eoh.p28.sctol", "1.0e-4"));
+    public static double P28_SC_TOL_S = Double.parseDouble(System.getProperty("eoh.p28.sctols", "1.0e-7"));
+    public static double P28_SC_TOL_ICE = Double.parseDouble(System.getProperty("eoh.p28.sctolice", "1.0e-6"));
+    public static double P28_SC_TOL_H = Double.parseDouble(System.getProperty("eoh.p28.sctolh", "1.0e-3"));
+    /** 年映射用：季节步跳过 DenseOverflow/表面冰点重钳（它们是 T/S 稳态解之后的 post-step）。 */
+    public static boolean P28_SKIP_TS_POST = Boolean.getBoolean("eoh.p28.skippost");
+    public static double P28_SC_TOL_ABL = Double.parseDouble(System.getProperty("eoh.p28.sctolabl", "1.0e-4"));
+    /** h 为诊断量时 T↔h 的 Picard 阻尼（0<α≤1；只改收敛路径，不改不动点）。 */
+    public static double P28_SC_H_RELAX = Double.parseDouble(System.getProperty("eoh.p28.hrelax", "0.5"));
+    public static boolean P28_SC_DEBUG = Boolean.getBoolean("eoh.p28.scdebug");
+    /** 闭合迭代中 ABL 状态更新阻尼（1=不阻尼；只影响路径）。 */
+    public static double P28_SC_ABL_RELAX = Double.parseDouble(System.getProperty("eoh.p28.ablrelax", "0.5"));
+    public static int P28_LAST_SC_ITERS = 0;
+    public static int P28_LAST_SC_CONVERGED = 0;
+    public static double P28_LAST_SC_DT = 0.0, P28_LAST_SC_DS = 0.0, P28_LAST_SC_DICE = 0.0;
+    public static double P28_LAST_SC_DH = 0.0, P28_LAST_SC_DABL = 0.0;
+    public static double P28_LAST_SC_KTH = 0.0;
+    public static int P28_LAST_T_OUTER = 0;
+    public static double P28_LAST_T_OUTER_DT = 0.0;
+    /** ⑥ 结构对齐实验：P28 用生产的 Kraus–Turner 混合层演化替代密度跳变诊断 h。 */
+    public static boolean P28_KT_MLD = Boolean.getBoolean("eoh.p28.kt");
+    /**
+     * 诊断臂（默认关）：为半光滑 Newton 的冻结分支 Jacobian 记录/重放 KT 混合层活动集。
+     * RECORD 时记录每季每格的 kb / db 符号 / K 符号 / 最终钳制分支；REPLAY 时按记录分支求值，
+     * 仅用于有限差分方向导数（不改变生产状态路径；关闭时逐位不变）。
+     */
+    public static boolean P28_HBRANCH_RECORD = false;
+    public static boolean P28_HBRANCH_REPLAY = false;
+    private static int[] P28_HB_KB, P28_HB_DB, P28_HB_KPOS, P28_HB_FINAL, P28_HB_OBL;
+    private static int P28_HB_CELLS = 0, P28_HB_SEASON = 0;
+    /**
+     * 季节级 h 外层拆分诊断：hSeq 是 4 个季节的固定混合层深度序列（4*n2），
+     * 季节 s 的 T/冰/Stage C 都用 hSeq[s]（Stage C 用 hSeq[s+1] 对应生产顺序），
+     * KT 输出写入 P28_HSEQ_NEXT[s] 且不影响当季 y 方程。默认关。
+     */
+    public static boolean P28_HSEQ_ON = false;
+    public static double[] P28_HSEQ_ALL = null;
+    public static double[] P28_HSEQ_NEXT = null;
+    public static int P28_HSEQ_SEASON = 0;
+    /**
+     * 季节级整块（h/冰/ITD/FSD/thermo/ABL）外层拆分诊断：
+     * seasonStates[4] 是四季季初的打包状态（只取 blocked 段），nextStates[si] 收季末输出。
+     * 内层 T/S/wAtm 的每个季节只使用外部 blocked 场，Stage B 后的输出不进入 Stage C。默认关。
+     */
+    public static boolean P28_SEASONBLOCK_ON = false;
+    public static double[][] P28_SEASONBLOCK_ALL = null;
+    public static double[][] P28_SEASONBLOCK_NEXT = null;
+    public static int P28_SEASONBLOCK_SEASON = 0;
+    /** 仅抓取四季季节末状态（不覆盖、不改物理），用于外层四季块初值。 */
+    public static boolean P28_SBCAPTURE_ON = false;
+    public static double[][] P28_SBCAPTURE_NEXT = null;
+    public static int P28_SBCAPTURE_SEASON = 0;
+    /** T 冻结活动集外层拆分：四季每季一个全深度 fixedCell 掩码（boolean[n]）。 */
+    public static boolean P28_TMASK_OUTER_ON = false;
+    public static boolean[][] P28_TMASK_OUTER_IN = null;
+    public static boolean[][] P28_TMASK_OUTER_OUT = null;
+    public static int P28_TMASK_OUTER_SLOT = 0;
+    /** 只抓取正常年映射的四季 T 冻结活动集掩码。 */
+    public static boolean P28_TMASK_CAPTURE_ON = false;
+    public static boolean[][] P28_TMASK_CAPTURE_NEXT = null;
+    public static int P28_TMASK_CAPTURE_SLOT = 0;
+    /**
+     * Stage B→Stage C 通量场季节外层：每季 7 个通量场（iceSaltFlux/iceReturnWater/
+     * iceReturnFreshWater/bulkIceWaterFlux/bulkIceSaltFlux/bulkIceEnthalpyFlux/snowToIceSeason）。
+     * 这些场不在 packPrognostic 中，若不外层化，内层 y 会通过 Stage B 输出影响 Stage C S 源。
+     */
+    public static boolean P28_SEASONFLUX_ON = false;
+    public static double[][] P28_SEASONFLUX_ALL = null;
+    public static double[][] P28_SEASONFLUX_NEXT = null;
+    public static int P28_SEASONFLUX_SLOT = 0;
+    public static boolean P28_SEASONFLUX_CAPTURE_ON = false;
+    public static double[][] P28_SEASONFLUX_CAPTURE_NEXT = null;
+    public static int P28_SEASONFLUX_CAPTURE_SLOT = 0;
+    public static final int P28_SEASONFLUX_COUNT = 7;
+    /**
+     * 显式 season T 残差层（新 RSLS solver 专用；默认 false，生产/默认年映射路径不进入）。
+     * 开启后 steadyCoreStepCoupled 不做 season T 线性求解/active 循环，而是用调用方提供的
+     * T（st.t）和 activeMask，计算 F=A*T-b 以及 qExtra/qLat/fixed/interiorFrazil 后继续
+     * Stage B/C；残差/自由残差/Tf 写入下面的输出数组。
+     */
+    public static boolean P28_EXPLICIT_T_ON = false;
+    public static double[] P28_EXPLICIT_T_PREV = null;
+    public static boolean[] P28_EXPLICIT_FIXED_IN = null;
+    public static double[] P28_EXPLICIT_RES_OUT = null;
+    public static double[] P28_EXPLICIT_FREE_RES_OUT = null;
+    public static double[] P28_EXPLICIT_TF_OUT = null;
+    public static boolean[] P28_EXPLICIT_ICE_OUT = null;
+    /** 新 RSLS solver 的 per-season 预条件快照（T 残差评估时刻的 OceanState 与 gq）。 */
+    public static OceanState P28_EXPLICIT_STATE_OUT = null;
+    public static double[] P28_EXPLICIT_GQ_OUT = null;
+    public static double[] P28_EXPLICIT_T_CURRENT = null;
+    /** 一致性诊断：正常 season T 求解结束后（Stage B 之前）逐季捕获 st.t。 */
+    public static double[][] P28_T_AFTER_SOLVE_NEXT = null;
+    /** 一致性诊断：逐季捕获季节 T 储存参考 tStart（上一季 Stage B/C 之后的 T）。 */
+    public static double[][] P28_TSTART_CAPTURE_NEXT = null;
+    /** 显式 T 分支是否把 iceMask 当作强制 surface active；默认 false，与当前 P28 season 路径传 null 的口径一致。 */
+    public static boolean P28_EXPLICIT_ICE_FORCE = false;
+    /** 一致性诊断：逐季捕获 T 求解使用的 q/gq/src。 */
+    public static double[][] P28_Q_CAPTURE_NEXT = null;
+    public static double[][] P28_GQ_CAPTURE_NEXT = null;
+    public static double[][] P28_SRC_CAPTURE_NEXT = null;
+
+    public static double[] packSeasonFlux(OceanState st) {
+        int n2 = st.iceSaltFlux.length;
+        double[] out = new double[P28_SEASONFLUX_COUNT * n2];
+        System.arraycopy(st.iceSaltFlux, 0, out, 0, n2);
+        System.arraycopy(st.iceReturnWater, 0, out, n2, n2);
+        System.arraycopy(st.iceReturnFreshWater, 0, out, 2 * n2, n2);
+        System.arraycopy(st.bulkIceWaterFlux, 0, out, 3 * n2, n2);
+        System.arraycopy(st.bulkIceSaltFlux, 0, out, 4 * n2, n2);
+        System.arraycopy(st.bulkIceEnthalpyFlux, 0, out, 5 * n2, n2);
+        System.arraycopy(st.snowToIceSeason, 0, out, 6 * n2, n2);
+        return out;
+    }
+
+    public static void unpackSeasonFlux(double[] v, OceanState st) {
+        int n2 = st.iceSaltFlux.length;
+        if (v == null || v.length != P28_SEASONFLUX_COUNT * n2) return;
+        System.arraycopy(v, 0, st.iceSaltFlux, 0, n2);
+        System.arraycopy(v, n2, st.iceReturnWater, 0, n2);
+        System.arraycopy(v, 2 * n2, st.iceReturnFreshWater, 0, n2);
+        System.arraycopy(v, 3 * n2, st.bulkIceWaterFlux, 0, n2);
+        System.arraycopy(v, 4 * n2, st.bulkIceSaltFlux, 0, n2);
+        System.arraycopy(v, 5 * n2, st.bulkIceEnthalpyFlux, 0, n2);
+        System.arraycopy(v, 6 * n2, st.snowToIceSeason, 0, n2);
+    }
+    // ---- 诊断臂：通用存在性/阈值分支磁带（只服务半光滑 Newton 的冻结分支方向导数） ----
+    public static final int BT_ICEMASK = 0, BT_SNOW_SKIP = 1, BT_HAS_ICE = 2,
+            BT_TS_AREA = 3, BT_TS_PRESENT = 4, BT_TS_MW_EPS = 5, BT_TS_HADMW = 6,
+            BT_PHASE_ENTRY = 7, BT_PHASE_MW = 8, BT_PHASE_SNOW = 9, BT_PHASE_QNET_POS = 10,
+            BT_PHASE_QNET_NEG = 11, BT_PHASE_QMELT_POS = 12, BT_IHS_ENTRY = 13,
+            BT_IHS_SNOW = 14, BT_IHS_LAYER = 15, BT_IHS_LAYER_WRITE = 16, BT_IHS_REJECT = 17,
+            BT_MW_HEAT_PRESENT = 18, BT_MW_HEAT_GRIDPOS = 19, BT_MW_HEAT_ETRY = 20,
+            BT_SURF_ENTRY = 21, BT_SURF_LAYER = 22, BT_SURF_HASSNOW = 23,
+            BT_SURF_HASWATER = 24, BT_SURF_QNET_POS = 25, BT_SURF_QNET_NEG = 26,
+            BT_SURF_QMELT_POS = 27, BT_SURF_CONV = 28,
+            BT_TEXT_BREAK = 29, BT_UNUSED_NZ = 30, BT_UNUSED_POS = 31,
+            BT_FLUSH_ENTRY = 32, BT_BRINE_ENTRY = 33, BT_DRAIN_LAYER = 34,
+            BT_DRAIN_AREA = 35, BT_TS_MW_CLEAN = 36, BT_PHASE_SNOW_PRESENT = 37,
+    BT_STEADY_CAT = 38, BT_S_LOOP_BREAK = 39, BT_KIND_COUNT = 40;
+    private static java.util.HashMap<Long,Integer> P28_BT_MAP;
+    private static double[] P28_TR_ICE, P28_TR_SNOW, P28_TR_MW, P28_TR_E;
+    private static int P28_TR_N = 0;
+    private static double[] P28_TR_T, P28_TR_S;
+    public static int P28_CTX_SEASON = 0, P28_CTX_STEP = 0, P28_CTX_JS = 0, P28_CTX_C = 0, P28_CTX_SUB = 0,
+            P28_CTX_TITER = 0;
+    public static java.util.HashMap<Integer,int[]> P28_TMASK_MAP;
+    public static java.util.HashMap<Integer,double[]> P28_TVEC_MAP;
+    public static java.util.HashMap<Integer,double[]> P28_TRES_MAP;
+    public static java.util.HashMap<Integer,Double> P28_TLIM_MAP;
+    private static int P28_CTX_MAP_SEASON = 0;
+    public static final int OBS_ER_OK = 0, OBS_ENTH_DONE = 1, OBS_QC_FINITE = 2,
+            OBS_LAST_CONV = 3, OBS_UNUSED_NZ = 4, OBS_UNUSED_POS = 5,
+            OBS_FLUSH_ENTRY = 6, OBS_BRINE_ENTRY = 7, OBS_DRAIN_LAYER = 8,
+            OBS_SURF_ENTRY = 9, OBS_SURF_HASSNOW = 10, OBS_SURF_HASWATER = 11,
+            OBS_SURF_QNET_POS = 12, OBS_SURF_QMELT_POS = 13, OBS_PHASE_SNOW = 14,
+            OBS_MELTWATER_ENTRY = 15, OBS_MELTWATER_SNOW = 16, OBS_LAYER_VOL = 17,
+            OBS_COUNT = 18;
+    private static int[][] P28_OBS;
+    private static int[] P28_OBS_POS;
+    public static int[] P28_OBS_CNT;
+    /** 只观察不强制：记录基准分支，重放时若与当前状态 computed 不同就打印（诊断）。 */
+    public static boolean observeBranch(int kind, boolean cond) {
+        if (!P28_HBRANCH_RECORD && !P28_HBRANCH_REPLAY) return cond;
+        if (P28_OBS_POS == null) P28_OBS_POS = new int[OBS_COUNT];
+        if (P28_OBS == null) P28_OBS = new int[OBS_COUNT][];
+        int pos = P28_OBS_POS[kind]++;
+        if (P28_HBRANCH_RECORD) {
+            int[] a = P28_OBS[kind];
+            if (a == null) { a = new int[1024]; P28_OBS[kind] = a; }
+            else if (pos >= a.length) { a = java.util.Arrays.copyOf(a, a.length * 2); P28_OBS[kind] = a; }
+            a[pos] = cond ? 1 : 0;
+            return cond;
+        }
+        if (P28_OBS_CNT == null) P28_OBS_CNT = new int[OBS_COUNT];
+        int[] a = P28_OBS[kind];
+        if (a != null && pos < a.length && (a[pos] != 0) != cond) {
+            P28_OBS_CNT[kind]++;
+            if (P28_OBS_CNT[kind] <= 3)
+                System.out.println("P28OBS_MISMATCH kind=" + kind + " pos=" + pos + " s=" + P28_CTX_SEASON
+                        + " step=" + P28_CTX_STEP + " js=" + P28_CTX_JS + " c=" + P28_CTX_C
+                        + " sub=" + P28_CTX_SUB + " base=" + (a[pos] != 0) + " cur=" + cond);
+        }
+        return cond;
+    }
+    /** 记录/重放一个布尔分支；关闭诊断臂时原样返回。 */
+    public static boolean branchTape(int kind, boolean cond) {
+        if (!P28_HBRANCH_RECORD && !P28_HBRANCH_REPLAY) return cond;
+        long key = (((((((long) P28_CTX_SEASON * 64L + P28_CTX_STEP) * 4096L + P28_CTX_JS) * 8L
+                + P28_CTX_C) * 512L + P28_CTX_SUB) * 32L + P28_CTX_TITER) * BT_KIND_COUNT) + kind;
+        if (P28_HBRANCH_RECORD) {
+            P28_BT_MAP.put(key, cond ? 1 : 0);
+            return cond;
+        }
+        Integer v = P28_BT_MAP.get(key);
+        if (v == null) return cond;   // replay path differed at an untaped branch: keep current branch
+        return v != 0;
+    }
+    /** 重置活动集重放季节计数（每次年映射调用前）。 */
+    public static void resetHBranchTape() {
+        P28_HB_SEASON = 0;
+        P28_CTX_MAP_SEASON = 0;
+        P28_OBS_POS = new int[OBS_COUNT];
+        P28_OBS_CNT = new int[OBS_COUNT];
+        if (P28_HBRANCH_RECORD) {
+            P28_HB_KB = null; P28_HB_DB = null; P28_HB_KPOS = null; P28_HB_FINAL = null; P28_HB_OBL = null;
+            P28_BT_MAP = new java.util.HashMap<>();
+            P28_TMASK_MAP = new java.util.HashMap<>();
+            P28_TVEC_MAP = new java.util.HashMap<>();
+            P28_TRES_MAP = new java.util.HashMap<>();
+            P28_TLIM_MAP = new java.util.HashMap<>();
+            P28_OBS = new int[OBS_COUNT][];
+            P28_TR_ICE = null; P28_TR_SNOW = null; P28_TR_MW = null; P28_TR_E = null;
+            P28_TR_T = null; P28_TR_S = null;
+        }
+    }
+    /** ⑥ 结构对齐实验：P28 Stage B 也推进开阔水列的边界层（生产 phase2 每列都推进）。 */
+
+    /**
+     * ★ 2026-12-15（⑥）：与生产 solveFluxBoundary 第二循环同一套 Kraus–Turner 混合层 h 更新。
+     * 只更新 st.mixedLayerDepth，不在 P28 的稳态 T 步里另做 T/S 混合（那是下一步的结构对齐项）；
+     * 调用点：P28 steadyCoreStepCoupled 每季一次。
+     */
+    public static void updateMixedLayerKT(OceanGrid g, OceanState st, SeaSurfaceForcing f,
+                                          double theta, double dt) {
+        int nx = g.nx, ny = g.ny, nz = g.nz;
+        int hbCells = nx * ny;
+        int hbSeason = -1;
+        boolean hbRec = P28_HBRANCH_RECORD, hbRep = P28_HBRANCH_REPLAY;
+        if (hbRec || hbRep) {
+            hbSeason = P28_HB_SEASON & 3;
+            if (hbRec) {
+                if (P28_HB_KB == null || P28_HB_KB.length < 4 * hbCells) {
+                    P28_HB_KB = new int[4 * hbCells]; P28_HB_DB = new int[4 * hbCells];
+                    P28_HB_KPOS = new int[4 * hbCells]; P28_HB_FINAL = new int[4 * hbCells];
+                    P28_HB_OBL = new int[4 * hbCells];
+                }
+                P28_HB_CELLS = hbCells;
+            }
+            if (!hbRec || hbSeason >= 4) { /* no-op */ }
+            P28_HB_SEASON++;
+        }
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int q0 = st.idx(i, j, 0);
+                int js = j * nx + i;
+                int hbIdx = (hbSeason >= 0 && hbRep) ? hbSeason * hbCells + js : -1;
+                int hbPos = hbSeason >= 0 ? hbSeason * hbCells + js : -1;
+                double ts = st.t[q0];
+                double ice = st.iceFraction[js];
+                double q = f.netHeatFluxWm2((int) Math.round(g.xOf(i)),
+                        (int) Math.round(g.zOf(j)), theta, ts, ice);
+                double h = Math.max(1.0, st.mixedLayerDepth[js]);
+                double tx = f.windStressX((int) Math.round(g.xOf(i)),
+                        (int) Math.round(g.zOf(j)), theta);
+                double tz = f.windStressZ((int) Math.round(g.xOf(i)),
+                        (int) Math.round(g.zOf(j)), theta);
+                double ustar = Math.sqrt(Math.hypot(tx, tz) / 1025.0);
+                double zc = 0.0;
+                int kb = nz - 1;
+                if (hbIdx >= 0) {
+                    kb = P28_HB_KB[hbIdx];
+                } else {
+                    for (int k = 0; k < nz; k++) {
+                        double zk = zc + 0.5 * g.dz[k];
+                        if (zk > h) { kb = k; break; }
+                        zc += g.dz[k];
+                    }
+                    if (hbRec && hbSeason >= 0) {
+                        int wi = hbSeason * hbCells + js;
+                        P28_HB_KB[wi] = kb;
+                    }
+                }
+                double tbMl = st.t[st.idx(i, j, kb)];
+                double sbMl = st.s[st.idx(i, j, kb)];
+                double ssMl = st.s[q0];
+                double db = WorldContract.GRAVITY
+                        * (Thermohaline.ALPHA * (ts - tbMl)
+                         - Thermohaline.BETA * (ssMl - sbMl));
+                double rho0 = 1027.8 * (1.0 - Thermohaline.ALPHA * (st.t[q0] - 285.0)
+                        + Thermohaline.BETA * (st.s[q0] - 35.0));
+                double hLimit;
+                if (KppBoundaryLayer.ON) {
+                    int hbMode = hbSeason < 0 ? 0 : (hbRep ? 2 : 1);
+                    hLimit = Math.max(1.0, KppBoundaryLayer.oblDepthTaped(g, st, i, j,
+                            P28_HB_OBL, hbPos, hbMode));
+                } else {
+                    hLimit = Math.max(1.0, jumpDepthM(g, st, i, j, rho0, g.wetLayers[g.idx(i, j)]));
+                }
+                double qsw0h = f.shortwaveWm2((int) Math.round(g.xOf(i)),
+                        (int) Math.round(g.zOf(j)), theta, ts);
+                double qeff = q - qsw0h + qswLayer(qsw0h, g.dz, 0);
+                double B = WorldContract.GRAVITY * Thermohaline.ALPHA * qeff / (RHO0 * CP_SEA);
+                double K;
+                double hEnt;
+                boolean dbNonPos = db <= 1.0e-9;
+                if (hbIdx >= 0) dbNonPos = P28_HB_DB[hbIdx] == 0;
+                else if (hbRec && hbSeason >= 0) P28_HB_DB[hbSeason * hbCells + js] = dbNonPos ? 0 : 1;
+                if (dbNonPos) {
+                    K = 0.0;
+                    hEnt = Math.max(h, hLimit);
+                } else {
+                    K = (2.5 * ustar * ustar * ustar - 0.5 * B * h) / db;
+                    boolean kPos = K > 0.0;
+                    if (hbIdx >= 0) kPos = P28_HB_KPOS[hbIdx] != 0;
+                    else if (hbRec && hbSeason >= 0) P28_HB_KPOS[hbSeason * hbCells + js] = kPos ? 1 : 0;
+                    if (kPos) K *= Math.max(0.0, 1.0 - h / hLimit);
+                    double h2 = h * h + 2.0 * K * dt;
+                    hEnt = Math.sqrt(Math.max(g.dz[0] * g.dz[0], h2));
+                }
+                double colDepth = g.columnDepthM(i, j);
+                double hNew;
+                if (hbIdx >= 0) {
+                    int br = P28_HB_FINAL[hbIdx];
+                    if (br == 0) hNew = g.dz[0];
+                    else if (br == 1) hNew = hEnt;
+                    else if (br == 2) hNew = hLimit;
+                    else if (br == 3) hNew = ML_H_CAP_M;
+                    else hNew = colDepth;
+                } else {
+                    double baseH;
+                    int br;
+                    if (hEnt <= hLimit) {
+                        if (hEnt >= g.dz[0]) { baseH = hEnt; br = 1; }
+                        else { baseH = g.dz[0]; br = 0; }
+                    } else {
+                        if (hLimit >= g.dz[0]) { baseH = hLimit; br = 2; }
+                        else { baseH = g.dz[0]; br = 0; }
+                    }
+                    hNew = baseH;
+                    if (ML_H_CAP_M > 0.0 && hNew > ML_H_CAP_M) { hNew = ML_H_CAP_M; br = 3; }
+                    if (hNew > colDepth) { hNew = colDepth; br = 4; }
+                    if (hbRec && hbSeason >= 0) P28_HB_FINAL[hbSeason * hbCells + js] = br;
+                }
+                if (!ML_FREEZE) st.mixedLayerDepth[js] = hNew;
+            }
+    }
+
+    /**
+     * ★ 2026-12-15（⑥）：与生产 solveFluxBoundary 第二循环相同的 ML T/S 保守平均。
+     * 只在 h 已更新之后调用；按 ML_REWRITE_CONSERVATIVE 的层内 frac 写回，保证柱内热/盐守恒。
+     */
+    static void mixMixedLayerToH(OceanGrid g, OceanState st) {
+        int nx = g.nx, ny = g.ny, nz = g.nz;
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int js = j * nx + i;
+                double h = Math.max(g.dz[0], Math.min(st.mixedLayerDepth[js], g.columnDepthM(i, j)));
+                double dep = 0.0, tsum = 0.0, ssum = 0.0, wsum = 0.0;
+                for (int k = 0; k < nz && dep < h; k++) {
+                    double w = Math.min(g.dz[k], h - dep);
+                    int q = st.idx(i, j, k);
+                    tsum += st.t[q] * w;
+                    ssum += st.s[q] * w;
+                    wsum += w;
+                    dep += g.dz[k];
+                }
+                if (wsum <= 0.0) continue;
+                double tbar = tsum / wsum;
+                double sbar = ssum / wsum;
+                dep = 0.0;
+                for (int k = 0; k < nz && dep < h; k++) {
+                    double w = Math.min(g.dz[k], h - dep);
+                    double frac = g.dz[k] > 0.0 ? w / g.dz[k] : 1.0;
+                    int q = st.idx(i, j, k);
+                    if (ML_REWRITE_CONSERVATIVE) {
+                        st.t[q] += frac * (tbar - st.t[q]);
+                        st.s[q] += frac * (sbar - st.s[q]);
+                    } else {
+                        st.t[q] = tbar;
+                        st.s[q] = sbar;
+                    }
+                    dep += g.dz[k];
+                }
+            }
+    }
+
+    /**
+     * ⑥ 受控 T-only 诊断：一季内只推进生产的 T 输运 + phase2 表面步（不做动量/S/冰输运/h 更新）。
+     * 和 P28 Stage A 的 seasonal T 求解在同一初值、同 h/同 forcing 下做单季 A/B。
+     */
+    public static void productionTSurfaceOneSeason(OceanGrid g, OceanState st, SeaSurfaceForcing f,
+                                                   double theta, double dt) {
+        int nx = g.nx, ny = g.ny;
+        double[] surfaceT = new double[nx * ny];
+        for (int j = 0; j < ny; j++)
+            for (int i = 0; i < nx; i++)
+                if (g.isWet(i, j)) surfaceT[j * nx + i] = st.t[st.idx(i, j, 0)];
+        double[] src = shortwaveSource(g, st, f, theta);
+        PrognosticT.run(g, st, surfaceT, src, dt, SUBSTEPS);
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int js = j * nx + i;
+                phase2SurfaceStep(g, st, f, theta, i, j, js,
+                        Math.max(1.0, st.mixedLayerDepth[js]), dt);
+            }
+    }
+
+    /** ⑥/B 受控诊断：同季按块交替 T 输运与 phase2 表面步（同步方案的单季 T-only 版）。 */
+    public static void productionTSurfaceOneSeasonSync(OceanGrid g, OceanState st, SeaSurfaceForcing f,
+                                                       double theta, double dt) {
+        int nx = g.nx, ny = g.ny;
+        double[] surfaceT = new double[nx * ny];
+        for (int j = 0; j < ny; j++)
+            for (int i = 0; i < nx; i++)
+                if (g.isWet(i, j)) surfaceT[j * nx + i] = st.t[st.idx(i, j, 0)];
+        double[] src = shortwaveSource(g, st, f, theta);
+        int nChunk = Math.max(1, SUBSTEPS);
+        double dtChunk = dt / nChunk;
+        for (int ck = 0; ck < nChunk; ck++) {
+            for (int j = 0; j < ny; j++)
+                for (int i = 0; i < nx; i++)
+                    if (g.isWet(i, j)) surfaceT[j * nx + i] = st.t[st.idx(i, j, 0)];
+            PrognosticT.runSkipFreezeClamp(g, st, surfaceT, src, dtChunk, 1);
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int js = j * nx + i;
+                    phase2SurfaceStepChunk(g, st, f, theta, i, j, js,
+                            Math.max(1.0, st.mixedLayerDepth[js]), dtChunk, ck == 0);
+                }
+        }
+    }
+
+    public static double[] steadyCoreStep(OceanGrid g, OceanState st, SeaSurfaceForcing f,
+                                          double theta, int maxIter) {
+        int nx = g.nx, ny = g.ny;
+        double rT = 0, rS = 0;
+        for (int outer = 0; outer < P28_NEWTON_MAX; outer++) {
+            // 用【当前解】重新线性化（这是"真 Newton"与之前"一步旧点线性化"的区别）
+            diagnoseMixedLayer(g, st);
+            double[] q = new double[nx * ny], gq = new double[nx * ny], tfCol = new double[nx * ny];
+            double[] iceRate = new double[nx * ny];
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int js = j * nx + i;
+                    double ts = st.t[st.idx(i, j, 0)];
+                    q[js] = openWaterSurfaceFluxWm2(g, st, f, theta, i, j, js, ts);
+                    gq[js] = 0.5 * (openWaterSurfaceFluxWm2(g, st, f, theta, i, j, js, ts + 1.0)
+                                  - openWaterSurfaceFluxWm2(g, st, f, theta, i, j, js, ts - 1.0));
+                    tfCol[js] = FreezingPoint.kelvin(st.s[st.idx(i, j, 0)]);
+                }
+            double[] tOld = st.t.clone();
+            double[] src = shortwaveSource(g, st, f, theta);
+            rT = BiCGSTABT.solveFluxBCFreeze(g, st, src, q, gq, tfCol, null, maxIter, 1.0e-8);
+            P28_LAST_T_ITERS = BiCGSTABT.LAST_ITERS;
+            P28_LAST_T_EXIT = BiCGSTABT.LAST_EXIT;
+            double dT = 0.0;
+            for (int k = 0; k < tOld.length; k++) dT = Math.max(dT, Math.abs(st.t[k] - tOld[k]));
+            if (P28_UPDATE_MOMENTUM) {
+                if (R3Momentum.ON) R3Momentum.applyToState(g, st);
+                else BaroclinicFlow.apply(g, st);
+                applyEkmanFlow(g, st, f, theta);
+                VelocityProjection.project(g, st, 3000);
+            }
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int js = j * nx + i;
+                    if (Math.abs(st.t[st.idx(i, j, 0)] - tfCol[js]) > 1.0e-6) continue;
+                    double qf = openWaterSurfaceFluxWm2(g, st, f, theta, i, j, js, tfCol[js]);
+                    iceRate[js] = Math.max(0.0, -qf) / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
+                }
+            double iceSum = 0.0;
+            for (double v : iceRate) iceSum += v;
+            LAST_P28_ICE_RATE = iceSum;
+            rS = BiCGSTABT.solveSteadyS(g, st, null, maxIter, 1.0e-9);
+            diagnoseMixedLayer(g, st);
+            P28_LAST_OUTER++;
+            if (dT < P28_NEWTON_TOL_K) break;
+        }
+        return new double[]{rT, rS};
+    }
+
+    // ==================================================================================
+    // P28 完整耦合版（2026-12-14 夜续）：稳态 T/S + 季节冰热力学
+    // ==================================================================================
+    /**
+     * ★★ P28 完整耦合（第一版）：已有冰列强制 T_s=Tf（Dirichlet），其余列用 Robin + 双向活动集；
+     * Stage A 收敛 T/S/动量，Stage B 用同一个 qExtra 通量推进一季冰热力学并记冰盐/淡水通量。
+     *
+     * <p>Stage B 的冰量变化来自两路：
+     * <ol>
+     *   <li>海洋/开阔水面的相变潜热 Q_lat = Q_extra − (1−a)·Q_ow(Tf)（正=结冰）；</li>
+     *   <li>现有 ITD 的大气热力步 {@code thermoStep}（冰面通量/雪/融池）。</li>
+     * </ol>
+     * 两者都只改变冰，不回写 T；T 的稳态解由 Dirichlet 边界给出。
+     *
+     * <p>⚠ 第一版：暂不接海冰输运、侧向融化、雪的一季累积与 S 源项；
+     *    这些放在下一步（见工作目录/中期/P28-⑤稳态T算子与冻结约束-2026-12-14.md）。
+     */
+    /**
+     * P28 自洽闭环的季初快照：冰/雪/FSD/交换通量载体 + ABL（可选）。
+     * 每次闭合外迭代从同一快照重放冰/ABL，防止把时间推进多次。
+     */
+    private static final class P28IceSnapshot {
+        final double[][] itdArea, itdVolume, itdSnow, itdFresh;
+        final boolean itdInitialized;
+        final BulkIceState[] itdThermo;
+        final boolean itdThermoActive;
+        final double[][] fsdArea;
+        final double[] fsdDiameter;
+        final boolean fsdInitialized;
+        final double[] iceFraction, iceThickness, snowThickness, iceFreshThickness;
+        final double[] meltPondArea, meltPondDepth, iceSurfaceTemp, iceU, iceV;
+        final double[] iceSaltFlux, snowMeltFlux, iceFreshFlux, snowToIceSeason;
+        final double[] iceReturnWater, iceReturnFreshWater;
+        final double[] bulkIceWaterFlux, bulkIceSaltFlux, bulkIceEnthalpyFlux;
+        final Object ablSnapshot;
+        final boolean hasAbl;
+
+        private P28IceSnapshot(OceanState st, SeaSurfaceForcing f) {
+            itdArea = copy2(st.itd.area);
+            itdVolume = copy2(st.itd.volume);
+            itdSnow = copy2(st.itd.snow);
+            itdFresh = copy2(st.itd.fresh);
+            itdInitialized = st.itd.initialized;
+            itdThermoActive = st.itd.hasThermoState();
+            itdThermo = itdThermoActive ? st.itd.snapshotThermoState() : null;
+            fsdArea = copy2(st.fsd.area);
+            fsdDiameter = st.fsd.diameter.clone();
+            fsdInitialized = st.fsd.initialized;
+            iceFraction = st.iceFraction.clone();
+            iceThickness = st.iceThickness.clone();
+            snowThickness = st.snowThickness.clone();
+            iceFreshThickness = st.iceFreshThickness.clone();
+            meltPondArea = st.meltPondArea.clone();
+            meltPondDepth = st.meltPondDepth.clone();
+            iceSurfaceTemp = st.iceSurfaceTemp.clone();
+            iceU = st.iceU.clone();
+            iceV = st.iceV.clone();
+            iceSaltFlux = st.iceSaltFlux.clone();
+            snowMeltFlux = st.snowMeltFlux.clone();
+            iceFreshFlux = st.iceFreshFlux.clone();
+            snowToIceSeason = st.snowToIceSeason.clone();
+            iceReturnWater = st.iceReturnWater.clone();
+            iceReturnFreshWater = st.iceReturnFreshWater.clone();
+            bulkIceWaterFlux = st.bulkIceWaterFlux.clone();
+            bulkIceSaltFlux = st.bulkIceSaltFlux.clone();
+            bulkIceEnthalpyFlux = st.bulkIceEnthalpyFlux.clone();
+            ablSnapshot = f == null ? null : f.snapshotBoundaryLayer();
+            hasAbl = f != null;
+        }
+
+        static P28IceSnapshot capture(OceanState st) { return new P28IceSnapshot(st, null); }
+
+        static P28IceSnapshot captureWithAbl(OceanState st, SeaSurfaceForcing f) {
+            return new P28IceSnapshot(st, f);
+        }
+
+        void restore(OceanState st, SeaSurfaceForcing f) {
+            copyTo(itdArea, st.itd.area);
+            copyTo(itdVolume, st.itd.volume);
+            copyTo(itdSnow, st.itd.snow);
+            copyTo(itdFresh, st.itd.fresh);
+            st.itd.initialized = itdInitialized;
+            if (itdThermo != null) st.itd.restoreThermoState(itdThermo);
+            copyTo(fsdArea, st.fsd.area);
+            System.arraycopy(fsdDiameter, 0, st.fsd.diameter, 0, fsdDiameter.length);
+            st.fsd.initialized = fsdInitialized;
+            System.arraycopy(iceFraction, 0, st.iceFraction, 0, iceFraction.length);
+            System.arraycopy(iceThickness, 0, st.iceThickness, 0, iceThickness.length);
+            System.arraycopy(snowThickness, 0, st.snowThickness, 0, snowThickness.length);
+            System.arraycopy(iceFreshThickness, 0, st.iceFreshThickness, 0, iceFreshThickness.length);
+            System.arraycopy(meltPondArea, 0, st.meltPondArea, 0, meltPondArea.length);
+            System.arraycopy(meltPondDepth, 0, st.meltPondDepth, 0, meltPondDepth.length);
+            System.arraycopy(iceSurfaceTemp, 0, st.iceSurfaceTemp, 0, iceSurfaceTemp.length);
+            System.arraycopy(iceU, 0, st.iceU, 0, iceU.length);
+            System.arraycopy(iceV, 0, st.iceV, 0, iceV.length);
+            System.arraycopy(iceSaltFlux, 0, st.iceSaltFlux, 0, iceSaltFlux.length);
+            System.arraycopy(snowMeltFlux, 0, st.snowMeltFlux, 0, snowMeltFlux.length);
+            System.arraycopy(iceFreshFlux, 0, st.iceFreshFlux, 0, iceFreshFlux.length);
+            System.arraycopy(snowToIceSeason, 0, st.snowToIceSeason, 0, snowToIceSeason.length);
+            System.arraycopy(iceReturnWater, 0, st.iceReturnWater, 0, iceReturnWater.length);
+            System.arraycopy(iceReturnFreshWater, 0, st.iceReturnFreshWater, 0, iceReturnFreshWater.length);
+            System.arraycopy(bulkIceWaterFlux, 0, st.bulkIceWaterFlux, 0, bulkIceWaterFlux.length);
+            System.arraycopy(bulkIceSaltFlux, 0, st.bulkIceSaltFlux, 0, bulkIceSaltFlux.length);
+            System.arraycopy(bulkIceEnthalpyFlux, 0, st.bulkIceEnthalpyFlux, 0, bulkIceEnthalpyFlux.length);
+            if (f != null && hasAbl) f.restoreBoundaryLayer(ablSnapshot);
+        }
+
+        /** 季末状态相对本快照的冰场最大变化（只作闭合收敛判据，不含通量载体）。 */
+        double maxIceDifference(OceanState st) {
+            double m = 0.0;
+            m = Math.max(m, maxDiff(iceFraction, st.iceFraction));
+            m = Math.max(m, maxDiff(iceThickness, st.iceThickness));
+            m = Math.max(m, maxDiff(snowThickness, st.snowThickness));
+            m = Math.max(m, maxDiff(iceFreshThickness, st.iceFreshThickness));
+            m = Math.max(m, maxDiff2(itdArea, st.itd.area));
+            m = Math.max(m, maxDiff2(itdVolume, st.itd.volume));
+            m = Math.max(m, maxDiff2(itdSnow, st.itd.snow));
+            m = Math.max(m, maxDiff2(itdFresh, st.itd.fresh));
+            m = Math.max(m, maxDiff2(fsdArea, st.fsd.area));
+            return m;
+        }
+
+        private static double[][] copy2(double[][] a) {
+            double[][] out = new double[a.length][];
+            for (int c = 0; c < a.length; c++) out[c] = a[c].clone();
+            return out;
+        }
+
+        private static void copyTo(double[][] src, double[][] dst) {
+            for (int c = 0; c < src.length; c++)
+                if (src[c].length == dst[c].length)
+                    System.arraycopy(src[c], 0, dst[c], 0, src[c].length);
+        }
+
+        private static double maxDiff(double[] a, double[] b) {
+            double m = 0.0;
+            int n = Math.min(a.length, b.length);
+            for (int i = 0; i < n; i++) m = Math.max(m, Math.abs(a[i] - b[i]));
+            return m;
+        }
+
+        private static double maxDiff2(double[][] a, double[][] b) {
+            double m = 0.0;
+            for (int c = 0; c < Math.min(a.length, b.length); c++)
+                m = Math.max(m, maxDiff(a[c], b[c]));
+            return m;
+        }
+    }
+
+    public static double[] steadyCoreStepCoupled(OceanGrid g, OceanState st, SeaSurfaceForcing f,
+                                                 double theta, int maxIter) {
+        return steadyCoreStepCoupled(g, st, f, theta, maxIter, null, null);
+    }
+
+    static double[] steadyCoreStepCoupled(OceanGrid g, OceanState st, SeaSurfaceForcing f,
+            double theta, int maxIter, IceOceanFluxCoupling.MeltBranch[] capture,
+            IceOceanFluxCoupling.MeltBranch[] linearize) {
+        BiCGSTABT.traceSeason(theta);
+        int nx = g.nx, ny = g.ny;
+        boolean prof = Boolean.getBoolean("eoh.p28.prof");
+        if (P28_HBRANCH_RECORD || P28_HBRANCH_REPLAY) {
+            P28_CTX_SEASON = P28_CTX_MAP_SEASON & 3;
+            P28_CTX_MAP_SEASON++;
+        } else {
+            P28_CTX_SEASON = 0;
+        }
+        if (!st.itd.initialized) st.itd.initFromState(st);
+        else st.itd.syncToState(st);
+        if (!st.fsd.initialized) st.fsd.initFromState(st);
+        if (BULK_ICE_THERMO_STEP_ON && !st.itd.hasThermoState()) {
+            st.itd.initializeThermoState(
+                    BulkIceThermo.brineFreezingKelvin(OceanConstants.S_ICE_BULK),
+                    BulkIceThermo.T_ZERO_C);
+        }
+        // 2026-12-14（口径对齐）：生产季节循环在 solveFluxBoundary 之前依次做
+        //   AtmosWater.advance → BarotropicSolver.update → 清 vBaroclinic/w → fillDryGhosts
+        //   → SteadyFreeSurfaceSolver.solve；P28 之前跳过这些，同口径对照必然不同。
+        SeaSurfaceForcing fp = new PeriodicSeaSurfaceForcing(f);
+        long tProf0 = prof ? System.nanoTime() : 0L;
+        AtmosWater.advance(g, st, fp, theta, SEASON_SECONDS);
+        long tProf1 = prof ? System.nanoTime() : 0L;
+        BarotropicSolver.update(g, st, fp, theta);
+        long tProf2 = prof ? System.nanoTime() : 0L;
+        java.util.Arrays.fill(st.vBaroclinic, 0.0);
+        java.util.Arrays.fill(st.w, 0.0);
+        st.fillDryGhosts();
+        SteadyFreeSurfaceSolver.solve(g, st, fp, theta);
+        long tProf3 = prof ? System.nanoTime() : 0L;
+        // 本季淡水投影（P−E + runoff），让动量投影与稳态 S 用同一个 freshwater 场。
+        prepareSeasonFreshwater(g, st, fp, theta);
+        long tProf4 = prof ? System.nanoTime() : 0L;
+        if (prof) System.out.println(String.format(java.util.Locale.ROOT,
+                "P28PROF pre season=%d atmos_ms=%.0f baro_ms=%.0f fs_ms=%.0f fw_ms=%.0f",
+                P28_CTX_SEASON, (tProf1 - tProf0) / 1e6, (tProf2 - tProf1) / 1e6,
+                (tProf3 - tProf2) / 1e6, (tProf4 - tProf3) / 1e6));
+        boolean[] iceMask = new boolean[nx * ny];
+        // 允许自洽闭环运行（round 47：固定的季初快照重放 + qCond Picard）。
+        P28IceSnapshot baseSnap = null;
+        double[] sStartBase = null;
+        double[] hBase = null;
+        if (P28_SELF_CONSISTENT) {
+            baseSnap = P28IceSnapshot.captureWithAbl(st, fp);
+            if (baseSnap.ablSnapshot == null) {
+                throw new IllegalStateException("P28_SELF_CONSISTENT 需要 SeaSurfaceForcing 支持 ABL 快照/恢复");
+            }
+            sStartBase = st.s.clone();
+            hBase = st.mixedLayerDepth.clone();
+        }
+        double rT = 0.0, rS = 0.0;
+        double[] qExtra = new double[nx * ny];
+        double[] qLat = new double[nx * ny];
+        double[] qExtraLast = new double[nx * ny];
+        double[] qLatLast = new double[nx * ny];
+        double[] interiorFrazil = new double[nx * ny];
+        boolean[] fixed = new boolean[nx * ny];
+        double[] tStart = P28_EXPLICIT_T_ON
+                ? (P28_EXPLICIT_T_PREV != null ? P28_EXPLICIT_T_PREV.clone() : st.t.clone())
+                : st.t.clone();   // 季节 T 储存的 T_prev（与 S 的 sStart 同型）
+        double[] auditQ = null, auditGq = null, auditTf = null, auditH = null;
+        double[] auditSStart = null;
+        int nSc = P28_SELF_CONSISTENT ? Math.max(1, P28_SC_MAX) : 1;
+        P28_LAST_SC_ITERS = 0;
+        P28_LAST_SC_CONVERGED = 0;
+        double[] qCondPicard = new double[nx * ny];
+        Object scAblPrevOut = null;
+        double dQCondSc = 0.0;
+        double[] ledgerSeasonStart = (P28EnergyLedger.ON && P28_SELF_CONSISTENT)
+                ? P28EnergyLedger.snapshotTotals() : null;
+        double[] scTPrev = null, scSPrev = null, scHPrev = null;
+        P28IceSnapshot prevIce = null;
+        Object scAblPrev = null;
+        if (P28_SELF_CONSISTENT) {
+            scTPrev = st.t.clone();
+            scSPrev = st.s.clone();
+            scHPrev = st.mixedLayerDepth.clone();
+            prevIce = P28IceSnapshot.capture(st);
+        }
+        for (int sc = 0; sc < nSc; sc++) {
+            dQCondSc = 0.0;
+            if (ledgerSeasonStart != null && sc > 0) P28EnergyLedger.restoreTotals(ledgerSeasonStart);
+            if (P28_SELF_CONSISTENT && sc > 0) {
+                // 固定点迭代：每轮都从同一季初 T/S/冰/ABL/h 快照重放；
+                // 冰底通量猜测量由上一轮 Stage B 的实际逐子步通量提供。
+                baseSnap.restore(st, fp);
+                System.arraycopy(tStart, 0, st.t, 0, tStart.length);
+                System.arraycopy(sStartBase, 0, st.s, 0, sStartBase.length);
+                if (P28_KT_MLD && hBase != null) {
+                    System.arraycopy(hBase, 0, st.mixedLayerDepth, 0, hBase.length);
+                }
+            }
+            java.util.Arrays.fill(iceMask, false);
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int js = j * nx + i;
+                    P28_CTX_STEP = 0; P28_CTX_JS = js; P28_CTX_C = 0; P28_CTX_SUB = 0;
+                    if (branchTape(BT_ICEMASK, st.itd.totalVolume(js) > 1.0e-12)) iceMask[js] = true;
+                }
+            double[] iceOceanFluxWm2 = new double[nx * ny];
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int js = j * nx + i;
+                    if (!iceMask[js]) continue;
+                    double tfIce = FreezingPoint.kelvin(st.s[st.idx(i, j, 0)]);
+                    P28_CTX_STEP = 0; P28_CTX_JS = js; P28_CTX_C = 0; P28_CTX_SUB = 0; P28_CTX_TITER = 0;
+                    double qc = (P28_SELF_CONSISTENT && sc > 0 && Double.isFinite(qCondPicard[js]))
+                            ? qCondPicard[js]
+                            : st.itd.steadyOceanHeatFluxWm2(st, fp, theta, i, j, js, tfIce);
+                    if (!Double.isFinite(qc)) {
+                        throw new IllegalStateException("P28 flux coupling: non-finite ice-ocean heat flux js=" + js);
+                    }
+                HeatTrace basalTrace=HEAT_TRACE.get();
+                if (basalTrace!=null && P28_EXPLICIT_T_ON && basalTrace.reference!=null
+                        && basalTrace.replaceSeason==((int)Math.round(2*theta/Math.PI)&3)
+                        && (basalTrace.replace&8)!=0 && js==basalTrace.column)
+                    qc=basalTrace.reference.stage[basalTrace.replaceSeason][10][js];
+                iceOceanFluxWm2[js] = qc;
+                if (P28_EXPLICIT_T_ON && P28SeasonTRslsSolver.MELT_AUDIT.get()!=null)
+                    P28SeasonTRslsSolver.MELT_AUDIT.get()[3][P28_SEASONBLOCK_SEASON][js]=qc;
+            }
+            // 修复：WMT 的 vF/速度增量不能在 T outer loop 里逐轮累积；默认每轮从季初基准速度重来。
+            // 可用 -Deoh.p28.wmtfresh=false 做旧行为 A/B（仅诊断）。
+            boolean wmtFresh = Boolean.parseBoolean(
+                    System.getProperty("eoh.p28.wmtfresh", "true"));
+            double[] uSnap = null, vSnap = null, wSnap = null, uBSnap = null, vBSnap = null;
+            double[] uFSnap = null, vFSnap = null, wFSnap = null;
+            double[] uEFSnap = null, vEFSnap = null, wEFSnap = null, psiSnap = null;
+            if (wmtFresh) {
+                uSnap = st.u.clone(); vSnap = st.v.clone(); wSnap = st.w.clone();
+                uBSnap = st.uBaroclinic.clone(); vBSnap = st.vBaroclinic.clone();
+                uFSnap = st.uF.clone(); vFSnap = st.vF.clone(); wFSnap = st.wF.clone();
+                uEFSnap = st.uEF.clone(); vEFSnap = st.vEF.clone(); wEFSnap = st.wEF.clone();
+                psiSnap = st.psi.clone();
+            }
+            double[] qFinal = null, srcFinal = null, gqFinal = null, tLinFinal = null;
+            double[] qOpenFinal = null, gqOpenFinal = null, iceMeltFinal = null;
+            int tOuterMax = P28_EXPLICIT_T_ON ? 1 : P28_NEWTON_MAX;
+            for (int outer = 0; outer < tOuterMax; outer++) {
+            long to0 = prof ? System.nanoTime() : 0L;
+            if (wmtFresh) {
+                System.arraycopy(uSnap, 0, st.u, 0, uSnap.length);
+                System.arraycopy(vSnap, 0, st.v, 0, vSnap.length);
+                System.arraycopy(wSnap, 0, st.w, 0, wSnap.length);
+                System.arraycopy(uBSnap, 0, st.uBaroclinic, 0, uBSnap.length);
+                System.arraycopy(vBSnap, 0, st.vBaroclinic, 0, vBSnap.length);
+                System.arraycopy(uFSnap, 0, st.uF, 0, uFSnap.length);
+                System.arraycopy(vFSnap, 0, st.vF, 0, vFSnap.length);
+                System.arraycopy(wFSnap, 0, st.wF, 0, wFSnap.length);
+                System.arraycopy(uEFSnap, 0, st.uEF, 0, uEFSnap.length);
+                System.arraycopy(vEFSnap, 0, st.vEF, 0, vEFSnap.length);
+                System.arraycopy(wEFSnap, 0, st.wEF, 0, wEFSnap.length);
+                System.arraycopy(psiSnap, 0, st.psi, 0, psiSnap.length);
+            }
+            if (P28_EXPLICIT_T_ON && P28_EXPLICIT_T_CURRENT != null) {
+                System.arraycopy(P28_EXPLICIT_T_CURRENT, 0, st.t, 0,
+                        Math.min(st.t.length, P28_EXPLICIT_T_CURRENT.length));
+            }
+            // 与生产 solveFluxBoundary 的同位素顺序：先动量（R3/热成风 + EKMAN 开关），再 T。
+            // 注意：BaroclinicFlow.apply 自己会做 VelocityProjection.project（PROJECT_ON=true）；
+            // 之前 P28 无条件 applyEkmanFlow+project 与生产默认 EKMAN_UPWELL_ON=false 不一致。
+            if (P28_UPDATE_MOMENTUM && !Boolean.getBoolean("eoh.p28.nomomentum")) {
+                if (!Boolean.getBoolean("eoh.p28.novel")) {
+                    if (R3Momentum.ON) R3Momentum.applyToState(g, st);
+                    else BaroclinicFlow.apply(g, st);
+                    if (EKMAN_UPWELL_ON) applyEkmanFlow(g, st, fp, theta);
+                }
+                if (!Boolean.getBoolean("eoh.p28.nowmt"))
+                    WaterMassTransformation.applyG1(g, st, fp, theta, 40);
+            }
+            long to1 = prof ? System.nanoTime() : 0L;
+            if (!P28_KT_MLD && !P28_SELF_CONSISTENT) diagnoseMixedLayer(g, st);
+            double[] q = new double[nx * ny], gq = new double[nx * ny], tfCol = new double[nx * ny];
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int js = j * nx + i;
+                    double ts = st.t[st.idx(i, j, 0)];
+                    q[js] = openWaterSurfaceFluxWm2(g, st, fp, theta, i, j, js, ts);
+                    gq[js] = 0.5 * (openWaterSurfaceFluxWm2(g, st, fp, theta, i, j, js, ts + 1.0)
+                                  - openWaterSurfaceFluxWm2(g, st, fp, theta, i, j, js, ts - 1.0));
+                    tfCol[js] = FreezingPoint.kelvin(st.s[st.idx(i, j, 0)]);
+                }
+            double[] qOpenPure = q.clone();
+            double[] gqOpenPure = gq.clone();
+            double[] iceMeltNow = new double[nx * ny];
+            if (!Boolean.getBoolean("eoh.p28.noicecouple")) {
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int js = j * nx + i;
+                    if (!iceMask[js]) continue;
+                    int q0 = st.idx(i, j, 0);
+                    double ts = st.t[q0];
+                    double tf = tfCol[js];
+                    double hMix = Math.max(g.dz[0], Math.min(st.mixedLayerDepth[js], g.columnDepthM(i, j)));
+                    double eIce = OceanConstants.RHO_ICE * OceanConstants.L_FUSION
+                            * Math.max(0.0, st.itd.totalVolume(js));
+                    IceOceanFluxCoupling.Result res = IceOceanFluxCoupling.couple(
+                            ts, tf, hMix, SEASON_SECONDS, eIce);
+                    double limit = eIce / SEASON_SECONDS;
+                    IceOceanFluxCoupling.MeltBranch branch = linearize == null
+                            ? IceOceanFluxCoupling.MeltBranch.select(res, limit) : linearize[js];
+                    if (capture != null) capture[js] = branch;
+                    double heat = linearize == null ? -res.usedMeltWm2 : branch.heat(res, limit);
+                    if (P28_EXPLICIT_T_ON && P28SeasonTRslsSolver.MELT_AUDIT.get()!=null) {
+                        double[][][] diag=P28SeasonTRslsSolver.MELT_AUDIT.get();
+                        diag[0][P28_SEASONBLOCK_SEASON][js]=heat;
+                        diag[1][P28_SEASONBLOCK_SEASON][js]=ts-tf;
+                        diag[2][P28_SEASONBLOCK_SEASON][js]=eIce/SEASON_SECONDS;
+                    }
+                    if (branch != IceOceanFluxCoupling.MeltBranch.OFF) {
+                        double c = RHO0 * OceanConstants.C_OCEAN * hMix / SEASON_SECONDS;
+                        q[js] += heat;
+                        if (branch == IceOceanFluxCoupling.MeltBranch.DEMAND) gq[js] += -c;
+                        iceMeltNow[js] = -res.usedMeltWm2;
+                    }
+                }
+            }
+            if (P28_SELF_AUDIT) {
+                auditQ = q; auditGq = gq; auditTf = tfCol; auditH = st.mixedLayerDepth.clone();
+            }
+            long to2 = prof ? System.nanoTime() : 0L;
+            double[] tOld = st.t.clone();
+            tLinFinal = tOld;
+            double[] src = shortwaveSource(g, st, fp, theta);
+            P28_CTX_STEP = 0; P28_CTX_JS = 0; P28_CTX_C = 0; P28_CTX_SUB = 0; P28_CTX_TITER = outer;
+            double tSolveTol = Double.parseDouble(
+                    System.getProperty("eoh.p28.tsolve.tol", "1.0e-8"));
+            if (P28_EXPLICIT_T_ON) {
+                int n3e = nx * ny * g.nz;
+                boolean[] active = new boolean[n3e];
+                if (P28_EXPLICIT_FIXED_IN != null)
+                    System.arraycopy(P28_EXPLICIT_FIXED_IN, 0, active, 0,
+                            Math.min(active.length, P28_EXPLICIT_FIXED_IN.length));
+                if (P28_EXPLICIT_ICE_FORCE) {
+                    for (int j = 1; j < ny - 1; j++)
+                        for (int i = 0; i < nx; i++) {
+                            if (!g.isWet(i, j)) continue;
+                            int js = j * nx + i;
+                            if (iceMask[js]) active[st.idx(i, j, 0)] = true;
+                        }
+                }
+                if (P28_EXPLICIT_ICE_OUT != null) {
+                    if (P28_EXPLICIT_ICE_FORCE)
+                        System.arraycopy(iceMask, 0, P28_EXPLICIT_ICE_OUT, 0,
+                                Math.min(iceMask.length, P28_EXPLICIT_ICE_OUT.length));
+                    else
+                        java.util.Arrays.fill(P28_EXPLICIT_ICE_OUT, false);
+                }
+                if (P28_EXPLICIT_STATE_OUT != null) {
+                    OceanState snap = P28_EXPLICIT_STATE_OUT;
+                    System.arraycopy(st.t, 0, snap.t, 0, st.t.length);
+                    System.arraycopy(st.s, 0, snap.s, 0, st.s.length);
+                    System.arraycopy(st.mixedLayerDepth, 0, snap.mixedLayerDepth, 0,
+                            st.mixedLayerDepth.length);
+                    System.arraycopy(st.u, 0, snap.u, 0, st.u.length);
+                    System.arraycopy(st.v, 0, snap.v, 0, st.v.length);
+                    System.arraycopy(st.w, 0, snap.w, 0, st.w.length);
+                    System.arraycopy(st.uF, 0, snap.uF, 0, st.uF.length);
+                    System.arraycopy(st.vF, 0, snap.vF, 0, st.vF.length);
+                    System.arraycopy(st.wF, 0, snap.wF, 0, st.wF.length);
+                    System.arraycopy(st.uEF, 0, snap.uEF, 0, st.uEF.length);
+                    System.arraycopy(st.vEF, 0, snap.vEF, 0, st.vEF.length);
+                    System.arraycopy(st.wEF, 0, snap.wEF, 0, st.wEF.length);
+                    System.arraycopy(st.iceSaltFlux, 0, snap.iceSaltFlux, 0,
+                            st.iceSaltFlux.length);
+                    System.arraycopy(st.bulkIceWaterFlux, 0, snap.bulkIceWaterFlux, 0,
+                            st.bulkIceWaterFlux.length);
+                }
+                if (P28_EXPLICIT_GQ_OUT != null)
+                    System.arraycopy(gq, 0, P28_EXPLICIT_GQ_OUT, 0,
+                            Math.min(gq.length, P28_EXPLICIT_GQ_OUT.length));
+                BiCGSTABT.evaluateExplicitSeasonT(g, st, src, q, gq, tfCol,
+                        active, tStart, SEASON_SECONDS, iceOceanFluxWm2,
+                        qExtra, qLat, fixed, interiorFrazil,
+                        P28_EXPLICIT_RES_OUT, P28_EXPLICIT_FREE_RES_OUT,
+                        P28_EXPLICIT_TF_OUT);
+                rT = 0.0;
+                P28_LAST_T_ITERS = 0;
+                P28_LAST_T_EXIT = "explicit";
+            } else if (P28_T_SEASONAL_ON) {
+                // 注意（审计 H1）：P28 季节路径当前传 null，不把 iceMask 作为强制 fixed 传给 T solver；
+                // iceMask 仅用于本季 q/gq 的冰-海耦合与 Stage B。若要改为强制冰面 fixed，需先确认物理口径并重钉基线。
+                rT = BiCGSTABT.solveSeasonalTFreezeAllFlux(g, st, src, q, gq, tfCol, null,
+                        tStart, qExtra, qLat, fixed, interiorFrazil, iceOceanFluxWm2,
+                        SEASON_SECONDS, maxIter, tSolveTol);
+            } else {
+                rT = BiCGSTABT.solveFluxBCFreezeAll(g, st, src, q, gq, tfCol, iceMask,
+                        qExtra, qLat, fixed, interiorFrazil, SEASON_SECONDS, maxIter, tSolveTol);
+            }
+            P28_LAST_T_ITERS = BiCGSTABT.LAST_ITERS;
+            P28_LAST_T_EXIT = BiCGSTABT.LAST_EXIT;
+            long to3 = prof ? System.nanoTime() : 0L;
+            System.arraycopy(qExtra, 0, qExtraLast, 0, qExtra.length);
+            System.arraycopy(qLat, 0, qLatLast, 0, qLat.length);
+            qFinal = q;
+            qOpenFinal = qOpenPure;
+            gqOpenFinal = gqOpenPure;
+            iceMeltFinal = iceMeltNow;
+            srcFinal = src;
+            gqFinal = gq;
+            if (!P28_KT_MLD && !P28_SELF_CONSISTENT) diagnoseMixedLayer(g, st);
+            double dT = 0.0;
+            for (int k = 0; k < tOld.length; k++) dT = Math.max(dT, Math.abs(st.t[k] - tOld[k]));
+            P28_LAST_T_OUTER = outer + 1;
+            P28_LAST_T_OUTER_DT = dT;
+            P28_LAST_OUTER++;
+            if (prof) System.out.println(String.format(java.util.Locale.ROOT,
+                    "P28PROF outer season=%d outer=%d mom_ms=%.0f qprep_ms=%.0f T_ms=%.0f dT=%.3e rT=%.3e tIt=%d tExit=%s",
+                    P28_CTX_SEASON, outer, (to1 - to0) / 1e6, (to2 - to1) / 1e6,
+                    (to3 - to2) / 1e6, dT, rT, P28_LAST_T_ITERS, P28_LAST_T_EXIT));
+            if (P28_EXPLICIT_T_ON) break;
+            if (branchTape(BT_TEXT_BREAK, dT < P28_NEWTON_TOL_K)) break;
+        }
+        if (probeFreezeMode()==2) {
+            // Only the top-layer share of the mixed-layer flux belongs to this constraint.
+            for (int p=0;p<fixed.length;p++) if (fixed[p]) {
+                double h=Math.max(g.dz[0],Math.min(st.mixedLayerDepth[p],g.columnDepthM(p%nx,p/nx)));
+                qLatLast[p]=qExtraLast[p]-(qExtraLast[p]-qLatLast[p])*g.dz[0]/h;
+            }
+        }
+        HeatTrace ht=HEAT_TRACE.get();
+        if (ht!=null) {
+            int s=(int)Math.round(2*theta/Math.PI)&3, js=ht.column;
+            ht.t[s]=st.t.clone(); ht.prev[s]=tStart.clone();
+            ht.freeze[s]=new double[nx*ny][7];
+            for (int p=0;p<nx*ny;p++) {
+                ht.freeze[s][p][5]=qFinal[p]+iceOceanFluxWm2[p];
+                ht.freeze[s][p][6]=qLatLast[p];
+            }
+            ht.heat[s]=new double[]{qExtraLast[js],qLatLast[js],qFinal[js],iceOceanFluxWm2[js],
+                    st.t[js],tStart[js],st.mixedLayerDepth[js],fixed[js]?1:0,
+                    srcFinal[js]*RHO0*CP_SEA*g.dz[0],0,0,0,0,0,0,0,0};
+        }
+        if (P28_T_AFTER_SOLVE_NEXT != null) {
+            int capSlot = P28_SEASONBLOCK_ON ? P28_SEASONBLOCK_SEASON : 0;
+            if (capSlot >= 0 && capSlot < P28_T_AFTER_SOLVE_NEXT.length
+                    && P28_T_AFTER_SOLVE_NEXT[capSlot] != null) {
+                System.arraycopy(st.t, 0, P28_T_AFTER_SOLVE_NEXT[capSlot], 0,
+                        Math.min(st.t.length, P28_T_AFTER_SOLVE_NEXT[capSlot].length));
+            }
+        }
+        if (P28_TSTART_CAPTURE_NEXT != null) {
+            int capSlot = P28_SEASONBLOCK_ON ? P28_SEASONBLOCK_SEASON : 0;
+            if (capSlot >= 0 && capSlot < P28_TSTART_CAPTURE_NEXT.length
+                    && P28_TSTART_CAPTURE_NEXT[capSlot] != null) {
+                System.arraycopy(tStart, 0, P28_TSTART_CAPTURE_NEXT[capSlot], 0,
+                        Math.min(tStart.length, P28_TSTART_CAPTURE_NEXT[capSlot].length));
+            }
+        }
+        if (P28_Q_CAPTURE_NEXT != null) {
+            int capSlot = P28_SEASONBLOCK_ON ? P28_SEASONBLOCK_SEASON : 0;
+            if (capSlot >= 0 && capSlot < P28_Q_CAPTURE_NEXT.length
+                    && P28_Q_CAPTURE_NEXT[capSlot] != null && qFinal != null)
+                System.arraycopy(qFinal, 0, P28_Q_CAPTURE_NEXT[capSlot], 0,
+                        Math.min(qFinal.length, P28_Q_CAPTURE_NEXT[capSlot].length));
+        }
+        if (P28_GQ_CAPTURE_NEXT != null) {
+            int capSlot = P28_SEASONBLOCK_ON ? P28_SEASONBLOCK_SEASON : 0;
+            if (capSlot >= 0 && capSlot < P28_GQ_CAPTURE_NEXT.length
+                    && P28_GQ_CAPTURE_NEXT[capSlot] != null && gqFinal != null)
+                System.arraycopy(gqFinal, 0, P28_GQ_CAPTURE_NEXT[capSlot], 0,
+                        Math.min(gqFinal.length, P28_GQ_CAPTURE_NEXT[capSlot].length));
+        }
+        if (P28_SRC_CAPTURE_NEXT != null) {
+            int capSlot = P28_SEASONBLOCK_ON ? P28_SEASONBLOCK_SEASON : 0;
+            if (capSlot >= 0 && capSlot < P28_SRC_CAPTURE_NEXT.length
+                    && P28_SRC_CAPTURE_NEXT[capSlot] != null && srcFinal != null)
+                System.arraycopy(srcFinal, 0, P28_SRC_CAPTURE_NEXT[capSlot], 0,
+                        Math.min(srcFinal.length, P28_SRC_CAPTURE_NEXT[capSlot].length));
+        }
+        if (P28EnergyLedger.ON && P28_T_SEASONAL_ON && qFinal != null) {
+            BiCGSTABT.budgetSeasonalT(g, st, srcFinal, qFinal, gqFinal, tStart, tLinFinal,
+                    BiCGSTABT.LAST_FIXED_CELL_MASK, SEASON_SECONDS, iceOceanFluxWm2, qExtraLast);
+        }
+        // 诊断（P28EnergyLedger）：累计本季稳态 T 使用的面热通量与穿透短波。
+        if (P28EnergyLedger.ON) {
+            double qOpenW = 0.0, qExtraW = 0.0, qLatW = 0.0, qSwW = 0.0, qEffW = 0.0, qCondW = 0.0;
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int js = j * nx + i;
+                    double ar = g.cellAreaM2(j);
+                    int q0L = st.idx(i, j, 0);
+                    double dTlin = st.t[q0L] - tLinFinal[q0L];
+                    double qOpenNow = qOpenFinal[js] + gqOpenFinal[js] * dTlin;
+                    double qCondNow = iceOceanFluxWm2[js];
+                    if (fixed[js]) {
+                        qOpenW += qOpenNow * ar;
+                        qCondW += qCondNow * ar;
+                        qExtraW += qExtraLast[js] * ar;
+                        qLatW += qLat[js] * ar;
+                        qEffW += qExtraLast[js] * ar;
+                    } else {
+                        double qFreeNow = qFinal[js] + gqFinal[js] * dTlin + qCondNow;
+                        qOpenW += qOpenNow * ar;
+                        qCondW += qCondNow * ar;
+                        qEffW += qFreeNow * ar;
+                        qLatW += (qFreeNow - qOpenNow - qCondNow) * ar;
+                    }
+                    int wl = Math.min(g.nz, g.wetLayers[g.idx(i, j)]);
+                    for (int k = 1; k < wl; k++)
+                        qSwW += srcFinal[st.idx(i, j, k)] * RHO0 * CP_SEA * g.dz[k] * ar;
+                    // 开阔水部分的表面辐射/湍流分项（与 openWaterSurfaceFluxFull 同口径）。
+                    int xw = (int) Math.round(g.xOf(i));
+                    int zw = (int) Math.round(g.zOf(j));
+                    double ts0 = st.t[st.idx(i, j, 0)];
+                    double[] cc = fp.surfaceFluxComponents(xw, zw, theta, ts0, 0.0, 0.0, 0.0, 0.0);
+                    if (cc != null) {
+                        double a = Math.max(0.0, Math.min(1.0, st.itd.totalArea(js)));
+                        double qsw0 = fp.shortwaveWm2(xw, zw, theta, ts0);
+                        double swSurf = cc[0] - qsw0 + qswLayer(qsw0, g.dz, 0);
+                        double e = (1.0 - a) * ar * SEASON_SECONDS;
+                        P28EnergyLedger.addOpenComponents(swSurf * e, -cc[1] * e, -cc[2] * e, -cc[3] * e);
+                    }
+                }
+            P28EnergyLedger.addSeason(qOpenW, qExtraW, qLatW, qSwW, qEffW, SEASON_SECONDS);
+            P28EnergyLedger.addIceOceanCond(qCondW * SEASON_SECONDS);
+        }
+        // Stage B：用最后一轮稳态 T 给出的 Q_extra / Q_lat 推进一季冰热力学。
+        // 自洽闭环：每次外迭代必须从季初冰/ABL 快照重放，不能把上一轮推进过的冰再推一次。
+        if (P28_SELF_CONSISTENT) {
+            scAblPrev = fp.snapshotBoundaryLayer();
+            baseSnap.restore(st, fp);
+            if (P28_KT_MLD && hBase != null)
+                System.arraycopy(hBase, 0, st.mixedLayerDepth, 0, hBase.length);
+        }
+        double saltSeasonStart = totalSaltKg(g, st);
+        long tb0 = prof ? System.nanoTime() : 0L;
+        double[] iceMeltUsedWm2 = new double[nx * ny];
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int js = j * nx + i;
+                if (!iceMask[js]) continue;
+                int q0 = st.idx(i, j, 0);
+                double ts = st.t[q0];
+                double tf = FreezingPoint.kelvin(st.s[q0]);
+                double hMix = Math.max(g.dz[0], Math.min(st.mixedLayerDepth[js], g.columnDepthM(i, j)));
+                double eIce = OceanConstants.RHO_ICE * OceanConstants.L_FUSION
+                        * Math.max(0.0, st.itd.totalVolume(js));
+                IceOceanFluxCoupling.Result res = IceOceanFluxCoupling.couple(
+                        ts, tf, hMix, SEASON_SECONDS, eIce);
+                iceMeltUsedWm2[js] = res.usedMeltWm2;
+            }
+        if (ht!=null) {
+            int s=(int)Math.round(2*theta/Math.PI)&3;
+            ht.stage[s]=new double[][]{st.s.clone(),st.mixedLayerDepth.clone(),st.iceThickness.clone(),
+                    qExtraLast.clone(),qLatLast.clone(),iceMeltUsedWm2.clone(),interiorFrazil.clone(),
+                    st.vF.clone(),st.vEF.clone(),tLinFinal.clone(),iceOceanFluxWm2.clone()};
+            ht.outer[s]=P28_LAST_T_OUTER; ht.change[s]=P28_LAST_T_OUTER_DT;
+            if (P28_EXPLICIT_T_ON && ht.reference!=null && s==ht.replaceSeason) {
+                double[][] ref=ht.reference.stage[s];
+                if ((ht.replace&1)!=0) { qExtraLast=ref[3].clone(); qLatLast=ref[4].clone(); }
+                if ((ht.replace&2)!=0) iceMeltUsedWm2=ref[5].clone();
+                if ((ht.replace&4)!=0) interiorFrazil=ref[6].clone();
+            }
+        }
+        if (!Boolean.getBoolean("eoh.p28.skipstageb")) {
+            advanceIceSeason(g, st, fp, theta, SEASON_SECONDS, qExtraLast, qLatLast, fixed,
+                    iceMeltUsedWm2, interiorFrazil);
+            if (ht!=null && st.itd.actualOceanFluxWm2!=null)
+                ht.heat[(int)Math.round(2*theta/Math.PI)&3][15]=st.itd.actualOceanFluxWm2[ht.column]/SEASON_SECONDS;
+        }
+        long tb1 = prof ? System.nanoTime() : 0L;
+        if (P28_SELF_CONSISTENT) {
+            double[] actQ = st.itd.actualOceanFluxWm2;
+            if (actQ != null) {
+                for (int js = 0; js < qCondPicard.length; js++) {
+                    double qNew = actQ[js] / SEASON_SECONDS;
+                    dQCondSc = Math.max(dQCondSc, Math.abs(qNew - qCondPicard[js]));
+                    qCondPicard[js] = qNew;
+                }
+            }
+        }
+        if (P28_KT_MLD && !P28_SELF_CONSISTENT) {
+            // ★ 2026-12-15（⑥）：生产同序——先 T/表面，再用更新后的 T/S/冰做一次 KT h 更新；
+            //   下一季 T 解与 Stage C S 源使用这个 h。
+            updateMixedLayerKT(g, st, fp, theta, SEASON_SECONDS);
+            if (P28_HSEQ_ON && P28_HSEQ_ALL != null && P28_HSEQ_NEXT != null) {
+                int n2h = nx * ny;
+                System.arraycopy(st.mixedLayerDepth, 0, P28_HSEQ_NEXT,
+                        P28_HSEQ_SEASON * n2h, n2h);
+                int nextS = (P28_HSEQ_SEASON + 1) & 3;
+                System.arraycopy(P28_HSEQ_ALL, nextS * n2h,
+                        st.mixedLayerDepth, 0, n2h);
+            }
+            if (P28_SEASONBLOCK_ON && P28_SEASONBLOCK_ALL != null
+                    && P28_SEASONBLOCK_NEXT != null) {
+                int si = P28_SEASONBLOCK_SEASON;
+                double[] snap = P28AnnualMap.packState(st, g, fp, theta);
+                System.arraycopy(snap, 0, P28_SEASONBLOCK_NEXT[si], 0,
+                        Math.min(snap.length, P28_SEASONBLOCK_NEXT[si].length));
+                int nextS = (si + 1) & 3;
+                double[] tmp = P28_SEASONBLOCK_ALL[nextS].clone();
+                int n3h = g.nx * g.ny * g.nz;
+                int n2h = g.nx * g.ny;
+                SaltTrace depthTrace=P28_EXPLICIT_T_ON ? SALT_TRACE.get() : null;
+                if (depthTrace!=null && depthTrace.useGeneratedDepthAt==si)
+                    System.arraycopy(st.mixedLayerDepth,0,tmp,2*n3h+n2h,n2h);
+                System.arraycopy(st.t, 0, tmp, 0, n3h);
+                System.arraycopy(st.s, 0, tmp, n3h, n3h);
+                System.arraycopy(st.wAtm, 0, tmp, 2 * n3h, n2h);
+                P28AnnualMap.unpackState(tmp, st, g, fp, theta);
+            }
+            if (P28_SBCAPTURE_ON && P28_SBCAPTURE_NEXT != null) {
+                int siCap = P28_SBCAPTURE_SEASON;
+                double[] snapCap = P28AnnualMap.packState(st, g, fp, theta);
+                System.arraycopy(snapCap, 0, P28_SBCAPTURE_NEXT[siCap], 0,
+                        Math.min(snapCap.length, P28_SBCAPTURE_NEXT[siCap].length));
+            }
+            if (P28_SEASONFLUX_ON) {
+                int siF = P28_SEASONFLUX_SLOT;
+                double[] pf = packSeasonFlux(st);
+                if (P28_SEASONFLUX_NEXT != null) {
+                    if (P28_SEASONFLUX_NEXT[siF] == null
+                            || P28_SEASONFLUX_NEXT[siF].length != pf.length)
+                        P28_SEASONFLUX_NEXT[siF] = pf.clone();
+                    else System.arraycopy(pf, 0, P28_SEASONFLUX_NEXT[siF], 0, pf.length);
+                }
+                if (P28_SEASONFLUX_ALL != null && P28_SEASONFLUX_ALL[siF] != null)
+                    unpackSeasonFlux(P28_SEASONFLUX_ALL[siF], st);
+            }
+            if (P28_SEASONFLUX_CAPTURE_ON && P28_SEASONFLUX_CAPTURE_NEXT != null) {
+                int siFc = P28_SEASONFLUX_CAPTURE_SLOT;
+                double[] pf = packSeasonFlux(st);
+                if (P28_SEASONFLUX_CAPTURE_NEXT[siFc] == null
+                        || P28_SEASONFLUX_CAPTURE_NEXT[siFc].length != pf.length)
+                    P28_SEASONFLUX_CAPTURE_NEXT[siFc] = pf.clone();
+                else System.arraycopy(pf, 0, P28_SEASONFLUX_CAPTURE_NEXT[siFc], 0, pf.length);
+            }
+        }
+        // ★★ Stage C（带季节储存的隐式 S）：自洽闭环里必须每个外迭代重解 S，
+        //   且储存参考永远取季初 sStartBase；不能把上一轮闭合的 S 当成季节初。
+        auditSStart = st.s.clone();   // 最后一次 T 求解看到的 S；审计用它算 S/Tf 闭合差
+        double[] sStartForC = P28_SELF_CONSISTENT ? sStartBase : auditSStart;
+        SaltTrace auditSalt=P28_EXPLICIT_T_ON ? SALT_TRACE.get() : null;
+        int auditSlot=P28_SEASONBLOCK_SEASON;
+        if (auditSalt!=null) {
+            auditSalt.input[auditSlot]=packSeasonFlux(st);
+            auditSalt.depth[auditSlot]=st.mixedLayerDepth.clone();
+            auditSalt.before[auditSlot]=sStartForC.clone();
+        }
+        rS = solveSteadySalinitySeason(g, st, fp, theta, maxIter, sStartForC);
+        if (auditSalt!=null) auditSalt.raw[auditSlot]=st.s.clone();
+        conserveSeasonSalt(g, st, saltSeasonStart);
+        if (auditSalt!=null) auditSalt.corrected[auditSlot]=st.s.clone();
+        long tb2 = prof ? System.nanoTime() : 0L;
+        if (prof) System.out.println(String.format(java.util.Locale.ROOT,
+                "P28PROF stage season=%d sc=%d ice_ms=%.0f S_ms=%.0f rS=%.3e",
+                P28_CTX_SEASON, sc, (tb1 - tb0) / 1e6, (tb2 - tb1) / 1e6, rS));
+        if (P28_SELF_CONSISTENT) {
+            double dTsc = 0.0, dSsc = 0.0;
+            for (int q = 0; q < st.t.length; q++)
+                dTsc = Math.max(dTsc, Math.abs(st.t[q] - scTPrev[q]));
+            for (int q = 0; q < st.s.length; q++)
+                dSsc = Math.max(dSsc, Math.abs(st.s[q] - scSPrev[q]));
+            if (!P28_KT_MLD && !P28_SELF_CONSISTENT) diagnoseMixedLayer(g, st);
+            double dHsc = 0.0;
+            for (int q = 0; q < st.mixedLayerDepth.length; q++)
+                dHsc = Math.max(dHsc, Math.abs(st.mixedLayerDepth[q] - scHPrev[q]));
+            // T↔诊断 h 的 Picard 可能 2-cycle；阻尼只影响迭代路径，收敛点仍是 h=diag(T,S)。
+            if (!P28_KT_MLD && !P28_SELF_CONSISTENT && P28_SC_H_RELAX < 1.0) {
+                for (int q = 0; q < st.mixedLayerDepth.length; q++)
+                    st.mixedLayerDepth[q] = scHPrev[q]
+                            + P28_SC_H_RELAX * (st.mixedLayerDepth[q] - scHPrev[q]);
+            }
+            double dIceSc = prevIce.maxIceDifference(st);
+            double dAblSc = (scAblPrevOut != null)
+                    ? fp.boundaryLayerMaxThetaChange(scAblPrevOut)
+                    : fp.boundaryLayerMaxThetaChange(scAblPrev);
+            P28_LAST_SC_DT = dTsc;
+            P28_LAST_SC_DS = dSsc;
+            P28_LAST_SC_DICE = dIceSc;
+            P28_LAST_SC_DH = dHsc;
+            P28_LAST_SC_DABL = dAblSc;
+            P28_LAST_SC_ITERS = sc + 1;
+            if (P28_SC_DEBUG) {
+                double qMaxDbg = 0.0;
+                for (double qq : qCondPicard) qMaxDbg = Math.max(qMaxDbg, Math.abs(qq));
+                double dTbaseDbg = 0.0;
+                for (int q = 0; q < st.t.length; q++)
+                    dTbaseDbg = Math.max(dTbaseDbg, Math.abs(st.t[q] - tStart[q]));
+                double dPbDbg = 0.0;
+                for (int q = 0; q < st.t.length; q++)
+                    dPbDbg = Math.max(dPbDbg, Math.abs(scTPrev[q] - tStart[q]));
+                System.out.println(String.format(java.util.Locale.ROOT,
+                        "P28SC sc=%d dT=%.3e dTbase=%.3e dPb=%.3e dS=%.3e dIce=%.3e dH=%.3e dAbl=%.3e dQ=%.3e qMax=%.3e tOuter=%d",
+                        sc + 1, dTsc, dTbaseDbg, dPbDbg, dSsc, dIceSc, dHsc, dAblSc, dQCondSc, qMaxDbg, P28_LAST_T_OUTER));
+            }
+            if (dTsc < P28_SC_TOL_T && dSsc < P28_SC_TOL_S && dIceSc < P28_SC_TOL_ICE
+                    && dHsc < P28_SC_TOL_H && dAblSc < P28_SC_TOL_ABL) {
+                P28_LAST_SC_CONVERGED = 1;
+                break;
+            }
+            // 下一轮迭代的比较基准必须是本轮输出，而不是季初状态；
+            // 否则固定点永远在跟“季初→季末季节变化”比较，不可能收敛。
+            scTPrev = st.t.clone();
+            scSPrev = st.s.clone();
+            scHPrev = st.mixedLayerDepth.clone();
+            prevIce = P28IceSnapshot.capture(st);
+            scAblPrevOut = fp.snapshotBoundaryLayer();
+            if (P28_SC_DEBUG && sc == 0) {
+                double dAfter = 0.0;
+                for (int q = 0; q < st.t.length; q++)
+                    dAfter = Math.max(dAfter, Math.abs(st.t[q] - scTPrev[q]));
+                System.out.println("P28SC_AFTER sc=1 dAfter=" + dAfter);
+            }
+            if (P28_SC_ABL_RELAX < 1.0) fp.relaxBoundaryLayer(scAblPrev, P28_SC_ABL_RELAX);
+        }
+        }
+        // 生产对齐的 post-step：DenseOverflow 与表面冰点重钳会在 T/S 稳态解之后
+        // 改变 T/S，不进入稳态残差。自洽闭环先排除它们；旧路径保留。
+        if (!P28_SELF_CONSISTENT && !P28_SKIP_TS_POST) {
+            double hBeforePost = P28EnergyLedger.ON ? P28EnergyLedger.oceanPotentialHeatJ(g, st) : 0.0;
+            DenseOverflow.apply(g, st, SEASON_SECONDS);
+            if (P28EnergyLedger.ON) {
+                P28EnergyLedger.addDiagPostDenseDHeat(P28EnergyLedger.oceanPotentialHeatJ(g, st) - hBeforePost);
+            }
+            if (FREEZE_SURFACE_ON) {
+                for (int j = 1; j < ny - 1; j++)
+                    for (int i = 0; i < nx; i++) {
+                        if (!g.isWet(i, j)) continue;
+                        int q0 = st.idx(i, j, 0);
+                        double tf = FreezingPoint.kelvin(st.s[q0]);
+                        if (st.t[q0] < tf) {
+                            if (P28EnergyLedger.ON) {
+                                P28EnergyLedger.addDiagPostFreezeHeat(
+                                        RHO0 * CP_SEA * g.dz[0] * (tf - st.t[q0]) * g.cellAreaM2(j));
+                            }
+                            st.t[q0] = tf;
+                        }
+                    }
+            }
+        }
+        if (P28_SELF_AUDIT) {
+            double qUse2 = 0.0, qD2 = 0.0, qDMax = 0.0;
+            double gqD2 = 0.0, gqDMax = 0.0;
+            double tfMax = 0.0, sMax = 0.0, sD2 = 0.0;
+            double hD2 = 0.0, hMax = 0.0;
+            int nCol = 0, nLay = 0;
+            int iceToIce = 0, iceToOpen = 0;
+            int below = 0, belowSurf = 0, belowInt = 0;
+            double belowMin = 0.0;
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int js = j * nx + i;
+                    int q0 = st.idx(i, j, 0);
+                    nCol++;
+                    if (auditQ != null) {
+                        double ts = st.t[q0];
+                        double qNow = openWaterSurfaceFluxWm2(g, st, fp, theta, i, j, js, ts);
+                        double gqNow = 0.5 * (openWaterSurfaceFluxWm2(g, st, fp, theta, i, j, js, ts + 1.0)
+                                - openWaterSurfaceFluxWm2(g, st, fp, theta, i, j, js, ts - 1.0));
+                        double tfNow = FreezingPoint.kelvin(st.s[q0]);
+                        double dq = qNow - auditQ[js];
+                        qUse2 += auditQ[js] * auditQ[js];
+                        qD2 += dq * dq;
+                        qDMax = Math.max(qDMax, Math.abs(dq));
+                        double dgq = gqNow - auditGq[js];
+                        gqD2 += dgq * dgq;
+                        gqDMax = Math.max(gqDMax, Math.abs(dgq));
+                        tfMax = Math.max(tfMax, Math.abs(tfNow - auditTf[js]));
+                        if (auditH != null) {
+                            double dh = st.mixedLayerDepth[js] - auditH[js];
+                            hD2 += dh * dh;
+                            hMax = Math.max(hMax, Math.abs(dh));
+                        }
+                    }
+                    boolean usedIce = iceMask[js];
+                    boolean finalIce = st.itd.totalVolume(js) > 1.0e-12;
+                    if (usedIce && !finalIce) iceToOpen++;
+                    if (!usedIce && finalIce) iceToIce++;
+                    int wl = Math.min(g.nz, g.wetLayers[g.idx(i, j)]);
+                    for (int k = 0; k < wl; k++) {
+                        int q = st.idx(i, j, k);
+                        nLay++;
+                        double ds = st.s[q] - auditSStart[q];
+                        sMax = Math.max(sMax, Math.abs(ds));
+                        sD2 += ds * ds;
+                        double margin = st.t[q] - FreezingPoint.kelvin(st.s[q]);
+                        if (margin < -1.0e-6) {
+                            below++;
+                            if (k == 0) belowSurf++; else belowInt++;
+                            belowMin = Math.min(belowMin, margin);
+                        }
+                    }
+                }
+            P28_LAST_SELF_Q_RMS = nCol > 0 ? Math.sqrt(qD2 / nCol) : 0.0;
+            P28_LAST_SELF_Q_MAX = qDMax;
+            P28_LAST_SELF_Q_REF = nCol > 0 ? Math.sqrt(qUse2 / nCol) : 0.0;
+            P28_LAST_SELF_GQ_RMS = nCol > 0 ? Math.sqrt(gqD2 / nCol) : 0.0;
+            P28_LAST_SELF_GQ_MAX = gqDMax;
+            P28_LAST_SELF_H_RMS = nCol > 0 ? Math.sqrt(hD2 / nCol) : 0.0;
+            P28_LAST_SELF_H_MAX = hMax;
+            P28_LAST_SELF_TF_MAX = tfMax;
+            P28_LAST_SELF_S_MAX = sMax;
+            P28_LAST_SELF_S_RMS = nLay > 0 ? Math.sqrt(sD2 / nLay) : 0.0;
+            P28_LAST_SELF_ICE_TO_ICE = iceToIce;
+            P28_LAST_SELF_ICE_TO_OPEN = iceToOpen;
+            P28_LAST_SELF_BELOW_TF = below;
+            P28_LAST_SELF_BELOW_SURF = belowSurf;
+            P28_LAST_SELF_BELOW_INT = belowInt;
+            P28_LAST_SELF_BELOW_MIN = belowMin;
+        }
+        if (P28_SELF_CONSISTENT) {
+            // h 现在是预后季节状态：季内闭合把 h 当输入；季末用 KT 推进到下一季，
+            // 不再要求 h_used == h_diag。h 的周期/稳态闭合由年映射（⑦）负责。
+            double[] hBeforeKt = st.mixedLayerDepth.clone();
+            updateMixedLayerKT(g, st, fp, theta, SEASON_SECONDS);
+            double kth = 0.0;
+            for (int q = 0; q < st.mixedLayerDepth.length; q++)
+                kth = Math.max(kth, Math.abs(st.mixedLayerDepth[q] - hBeforeKt[q]));
+            P28_LAST_SC_KTH = kth;
+        }
+        return new double[]{rT, rS};
+    }
+
+    /** Unblocked annual replay: sample pre-ice T and the actual substep flux budget. */
+    public static final class HeatTrace {
+        public final int column;
+        // Per wet column: deep latent, new ice energy, actual sea heat, surface latent, new ice energy, imposed surface flux, surface qLat.
+        public final double[][][] freeze=new double[4][][];
+        public final double[][][] stage=new double[4][][];
+        public final double[][][] cat=new double[4][IceThicknessDistribution.NCAT][];
+        public final double[][][] abl=new double[4][traceSteps()][];
+        public final double[][][] meltLoss=new double[4][traceSteps()][];
+        public final double[][][][] phase=new double[4][traceSteps()][IceThicknessDistribution.NCAT][];
+        double[] currentPhase;
+        int step;
+        public final int[] outer=new int[4];
+        public final double[] change=new double[4];
+        // Explicit diagnostic counterfactual only. Never used by Newton or annual acceptance.
+        public HeatTrace reference;
+        public int replaceSeason=-1, replace;
+        public int phaseHold, heldSteps;
+        public int carrySeason=-1;
+        public int balanceEvent=-1;
+        public final double[][] formation=new double[4][4]; // interior latent, ice dE, surface latent, ice dE
+        public final double[][] t=new double[4][], prev=new double[4][], heat=new double[4][];
+        public HeatTrace(int column) { this.column=column; }
+    }
+    private static final ThreadLocal<Integer> FREEZE_MODE=new ThreadLocal<>();
+    public static int probeFreezeMode() { Integer mode=FREEZE_MODE.get(); return mode==null ? 0 : mode; }
+    public static void probeFreezeMode(int mode) {
+        if (mode<0 || mode>2) throw new IllegalArgumentException("freeze audit mode");
+        if (mode==0) FREEZE_MODE.remove(); else FREEZE_MODE.set(mode);
+    }
+    private static final ThreadLocal<Boolean> MELT_CARRY=new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> SOLID_BALANCE=new ThreadLocal<>();
+    public static void probeSolidBalance(boolean enabled) {
+        if (enabled) SOLID_BALANCE.set(true); else SOLID_BALANCE.remove();
+    }
+    public static void probeMeltCarry(boolean enabled) {
+        if (enabled) MELT_CARRY.set(true); else MELT_CARRY.remove();
+    }
+
+    // Snow returning as liquid draws its negative enthalpy from the ocean; stored
+    // liquid transfers only its existing enthalpy. Do not charge solid latent heat twice.
+    public static void depositMeltCarry(OceanGrid g,OceanState st,int js,IceThicknessDistribution.MeltCarry out,double dt) {
+        depositMeltCarry(g,st,js,out,dt,out.enthalpyJ);
+    }
+    public static void depositMeltCarry(OceanGrid g,OceanState st,int js,IceThicknessDistribution.MeltCarry out,double dt,double energy) {
+        if (!(dt>0) || !Double.isFinite(out.waterKg()+energy)) throw new IllegalArgumentException("carry budget");
+        int i=js%g.nx,j=js/g.nx;
+        double h=Math.max(g.dz[0],Math.min(st.mixedLayerDepth[js],g.columnDepthM(i,j)));
+        double dT=energy/(RHO0*CP_SEA*h);
+        double top=0;
+        for (int k=0;k<Math.min(g.nz,g.wetLayers[g.idx(i,j)]);k++) {
+            double overlap=Math.max(0,Math.min(g.dz[k],h-top));
+            if (overlap>0) st.t[st.idx(i,j,k)]+=dT*(overlap/g.dz[k]);
+            top+=g.dz[k];
+        }
+        addBulkIceExchange(st,js,out.waterKg(),0,dt);
+        st.bulkIceEnthalpyFlux[js]+=energy/dt;
+        if (P28EnergyLedger.ON) {
+            double heat=energy*g.cellAreaM2(j);
+            P28EnergyLedger.addOceanFreshwaterHeat(heat);
+            P28EnergyLedger.T_SRC_J+=heat; P28EnergyLedger.T_STORAGE_FREE_J+=heat;
+        }
+    }
+
+    private static final ThreadLocal<Integer> THIRD_STEPS=new ThreadLocal<>();
+    private static final ThreadLocal<Integer> THIRD_ABL_STRIDE=new ThreadLocal<>();
+    private static int traceSteps() { return THIRD_STEPS.get()==null ? 30 : THIRD_STEPS.get(); }
+    public static void probeThirdSteps(int steps) {
+        probeThirdSteps(steps,steps);
+    }
+    public static void probeThirdSteps(int steps,int ablCalls) {
+        if (steps==0 && ablCalls==0) { THIRD_STEPS.remove(); THIRD_ABL_STRIDE.remove(); return; }
+        if (ablCalls<=0 || steps%ablCalls!=0 || P28EnergyLedger.ON && ablCalls!=steps)
+            throw new IllegalArgumentException("ABL cadence requires integer groups without energy ledger");
+        if (steps<30 || steps>480 || P28_HBRANCH_RECORD || P28_HBRANCH_REPLAY)
+            throw new IllegalArgumentException("invalid third-season refinement");
+        THIRD_STEPS.set(steps);
+        THIRD_ABL_STRIDE.set(steps/ablCalls);
+    }
+    private static final ThreadLocal<HeatTrace> HEAT_TRACE=new ThreadLocal<>();
+    static HeatTrace currentHeatTrace() { return HEAT_TRACE.get(); }
+    public static void traceHeat(HeatTrace h) {
+        if (h==null) HEAT_TRACE.remove(); else HEAT_TRACE.set(h);
+    }
+
+    /** Stage C observations; optional single-season depth counterfactual, explicit probe only. */
+    public static final class SaltTrace {
+        public int useGeneratedDepthAt=-1;
+        public final double[][][] waterParts=new double[4][][]; // frazil, surface, thermodynamics, lateral, transport
+        public final double[][] preTransport=new double[4][];
+        public final double[][] input, depth, before, raw, corrected, source;
+        public final double[] lastChange=new double[4];
+        public final int[] iterations=new int[4];
+        public SaltTrace() {
+            input=new double[4][]; depth=new double[4][]; before=new double[4][];
+            raw=new double[4][]; corrected=new double[4][]; source=new double[4][];
+        }
+    }
+    private static final ThreadLocal<SaltTrace> SALT_TRACE=new ThreadLocal<>();
+    public static void traceSalt(SaltTrace t) {
+        if (t==null) SALT_TRACE.remove(); else SALT_TRACE.set(t);
+    }
+
+    /**
+     * P28 Stage C：带季节储存的隐式盐度步（供稳态核/自洽闭环复用）。
+     * sStart 是季节初 S（储存项参考），st.s 作为初值/Krylov 初猜；不调用方持有的 sStart 可变性。
+     */
+    private static double solveSteadySalinitySeason(OceanGrid g, OceanState st, SeaSurfaceForcing fp,
+                                                    double theta, int maxIter, double[] sStart) {
+        int nx = g.nx, ny = g.ny;
+        double rS = 0.0;
+        double[] sSrc = new double[nx * ny * g.nz];
+        double[] sOld = st.s.clone();
+        P28_LAST_S_AB_MAX = 0.0; P28_LAST_S_AB_RMS = 0.0; P28_LAST_S_AB_MEAN = 0.0;
+        double[] sRefForAB = null;
+        if (P28_S_AB_ON) {
+            double[] packed = AnnualMap.pack(st);
+            OceanState ref = new OceanState(g);
+            AnnualMap.unpack(packed, ref);
+            System.arraycopy(st.iceReturnWater, 0, ref.iceReturnWater, 0, st.iceReturnWater.length);
+            System.arraycopy(st.iceFreshFlux, 0, ref.iceFreshFlux, 0, st.iceFreshFlux.length);
+            System.arraycopy(st.iceReturnFreshWater, 0, ref.iceReturnFreshWater, 0, st.iceReturnFreshWater.length);
+            System.arraycopy(st.snowToIceSeason, 0, ref.snowToIceSeason, 0, st.snowToIceSeason.length);
+            PrognosticSalinity.run(g, ref, fp, theta, SEASON_SECONDS, AdvectionDiffusionSolver.SUBSTEPS);
+            sRefForAB = ref.s;
+        }
+        P28_LAST_S_SKIPPED = false;
+        P28_LAST_S_SOURCE_NET = 0.0;
+        P28_LAST_S_SOURCE_ABS = 0.0;
+        for (int sIt = 0; sIt < 8; sIt++) {
+            fillSteadySalinitySources(g, st, sSrc);
+            double net = 0.0, abs = 0.0;
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    double ar = g.cellAreaM2(j);
+                    for (int k = 0; k < Math.min(g.nz, g.wetLayers[g.idx(i, j)]); k++) {
+                        double v = sSrc[st.idx(i, j, k)] * g.dz[k] * ar;
+                        net += v; abs += Math.abs(v);
+                    }
+                }
+            P28_LAST_S_SOURCE_NET = net;
+            P28_LAST_S_SOURCE_ABS = abs;
+            rS = BiCGSTABT.solveSeasonalSFlux(g, st, sStart, sSrc, SEASON_SECONDS, maxIter, 1.0e-12);
+            double dS = 0.0;
+            for (int q = 0; q < st.s.length; q++) dS = Math.max(dS, Math.abs(st.s[q] - sOld[q]));
+            System.arraycopy(st.s, 0, sOld, 0, st.s.length);
+            P28_CTX_TITER = sIt;
+            SaltTrace trace=P28_EXPLICIT_T_ON ? SALT_TRACE.get() : null;
+            if (trace!=null) {
+                int slot=P28_SEASONBLOCK_SEASON;
+                trace.lastChange[slot]=dS; trace.iterations[slot]=sIt+1; trace.source[slot]=sSrc.clone();
+            }
+            if (branchTape(BT_S_LOOP_BREAK, dS < 1.0e-7)) break;
+        }
+        if (sRefForAB != null) {
+            double mx = 0.0, sAbs = 0.0, sDiff = 0.0, s2 = 0.0, vol = 0.0;
+            for (int j = 1; j < ny - 1; j++) {
+                double ar = g.cellAreaM2(j);
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int wl = Math.min(g.nz, g.wetLayers[g.idx(i, j)]);
+                    for (int k = 0; k < wl; k++) {
+                        int q = st.idx(i, j, k);
+                        double d = st.s[q] - sRefForAB[q];
+                        mx = Math.max(mx, Math.abs(d));
+                        double dv = ar * g.dz[k];
+                        sAbs += Math.abs(d) * dv;
+                        sDiff += d * dv;
+                        s2 += d * d * dv;
+                        vol += dv;
+                    }
+                }
+            }
+            P28_LAST_S_AB_MAX = mx;
+            P28_LAST_S_AB_MEAN = vol > 0.0 ? sDiff / vol : 0.0;
+            P28_LAST_S_AB_RMS = vol > 0.0 ? Math.sqrt(s2 / vol) : 0.0;
+        }
+        // 生产 PrognosticSalinity 在盐度步末消费并清零 iceReturnWater；P28 同样处理。
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++)
+                if (g.isWet(i, j)) {
+                    st.iceReturnWater[j * nx + i] = 0.0;
+                    st.iceReturnFreshWater[j * nx + i] = 0.0;
+                }
+        return rS;
+    }
+
+    /**
+     * ★★ P28 Stage B（第一版）：一季的冰热力学（不含输运/雪累积/侧向融化）。
+     *
+     * <p>对每列每日步：
+     * <ul>
+     *   <li>Q_lat = Q_extra − (1−a)·Q_ow(Tf)（W/m²，正=结冰/冰生长）；</li>
+     *   <li>Q_lat>0：加冰体积（先 frazil 面积律，满盖后加厚）；Q_lat<0：融冰；</li>
+     *   <li>再调用现有 {@code thermoStep} 处理冰面/大气热力（含融池/雪）；</li>
+     *   <li>最后同步 bulk 冰量；整季结束后写 {@code iceSaltFlux}（kg/m²/s）。</li>
+     * </ul>
+     */
+    private static void accumulateDiagOpenTurb(OceanGrid g, OceanState st, SeaSurfaceForcing f,
+                                               double theta, int i, int j, int js, double dtSub) {
+        if (!P28EnergyLedger.ON) return;
+        int xw = (int) Math.round(g.xOf(i));
+        int zw = (int) Math.round(g.zOf(j));
+        double aTot = Math.max(0.0, Math.min(1.0, st.itd.totalArea(js)));
+        double ts0 = st.t[st.idx(i, j, 0)];
+        double[] cc = f.surfaceFluxComponents(xw, zw, theta, ts0, 0.0, 0.0, 0.0, 0.0);
+        if (cc != null) {
+            P28EnergyLedger.addDiagOpenTurbSubstep(-(cc[2] + cc[3]) * (1.0 - aTot)
+                    * g.cellAreaM2(j) * dtSub);
+        }
+    }
+
+    static void advanceIceSeason(OceanGrid g, OceanState st, SeaSurfaceForcing f, double theta,
+                                 double seasonSeconds, double[] qExtraWm2, double[] qLatWm2,
+                                 boolean[] iceMask,
+                                 double[] iceMeltUsedWm2,
+                                 double[] interiorFrazilM) {
+        int nx = g.nx, ny = g.ny;
+        SaltTrace audit=P28_EXPLICIT_T_ON ? SALT_TRACE.get() : null;
+        HeatTrace ht=HEAT_TRACE.get();
+        double[][] parts=null;
+        if (audit!=null) audit.waterParts[P28_SEASONBLOCK_SEASON]=parts=new double[5][nx*ny];
+        P28_CTX_TITER = 0;
+        if (Boolean.getBoolean("eoh.p28.trace")
+                && (P28_HBRANCH_RECORD || P28_HBRANCH_REPLAY)) {
+            double tSum = 0, sSum = 0, iceV = 0, mwV = 0;
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int js = j * nx + i;
+                    for (int k = 0; k < g.nz; k++) {
+                        tSum += st.t[st.idx(i, j, k)];
+                        sSum += st.s[st.idx(i, j, k)];
+                    }
+                    iceV += st.itd.totalVolume(js);
+                    if (st.itd.hasThermoState())
+                        for (int c = 0; c < 5; c++) mwV += st.itd.thermo[c * (nx * ny) + js].meltWaterVolumeM;
+                }
+            System.out.println(String.format(java.util.Locale.ROOT,
+                    "P28TRACEPRE %s s=%d Tsum=%.12e Ssum=%.12e ice=%.12e mw=%.12e",
+                    P28_HBRANCH_REPLAY ? "R" : "B", P28_CTX_SEASON, tSum, sSum, iceV, mwV));
+            int trLenP = 4 * 31 * nx * ny;
+            if (P28_HBRANCH_RECORD && (P28_TR_ICE == null || P28_TR_N < trLenP)) {
+                P28_TR_N = trLenP;
+                P28_TR_ICE = new double[trLenP]; P28_TR_SNOW = new double[trLenP];
+                P28_TR_MW = new double[trLenP]; P28_TR_E = new double[trLenP];
+            }
+            int trLenTS = 4 * nx * ny * g.nz;
+            if (P28_HBRANCH_RECORD && (P28_TR_T == null || P28_TR_T.length < trLenTS)) {
+                P28_TR_T = new double[trLenTS]; P28_TR_S = new double[trLenTS];
+            }
+            double maxDT = 0, maxDS = 0; int wiT = -1, wiS = -1;
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int js = j * nx + i;
+                    for (int k = 0; k < g.nz; k++) {
+                        int qi = P28_CTX_SEASON * nx * ny * g.nz + st.idx(i, j, k);
+                        if (P28_HBRANCH_RECORD && qi < trLenTS) {
+                            P28_TR_T[qi] = st.t[st.idx(i, j, k)];
+                            P28_TR_S[qi] = st.s[st.idx(i, j, k)];
+                        } else if (qi < trLenTS) {
+                            double dtv = Math.abs(st.t[st.idx(i, j, k)] - P28_TR_T[qi]);
+                            double dsv = Math.abs(st.s[st.idx(i, j, k)] - P28_TR_S[qi]);
+                            if (dtv > maxDT) { maxDT = dtv; wiT = qi; }
+                            if (dsv > maxDS) { maxDS = dsv; wiS = qi; }
+                        }
+                    }
+                    double mwc = 0, ec = 0;
+                    if (st.itd.hasThermoState()) {
+                        ec = st.itd.thermoTotalIceEnergyJm2(js);
+                        for (int c = 0; c < 5; c++)
+                            mwc += st.itd.thermo[c * (nx * ny) + js].meltWaterVolumeM;
+                    }
+                    int ti = (P28_CTX_SEASON * 31 + 30) * nx * ny + js;
+                    if (P28_HBRANCH_RECORD) {
+                        if (ti < P28_TR_N) {
+                            P28_TR_ICE[ti] = st.itd.totalVolume(js);
+                            P28_TR_SNOW[ti] = st.itd.totalSnow(js);
+                            P28_TR_MW[ti] = mwc;
+                            P28_TR_E[ti] = ec;
+                        }
+                    } else if (ti < P28_TR_N) {
+                        double di = st.itd.totalVolume(js) - P28_TR_ICE[ti];
+                        double ds = st.itd.totalSnow(js) - P28_TR_SNOW[ti];
+                        double dm = mwc - P28_TR_MW[ti];
+                        double de = ec - P28_TR_E[ti];
+                        if (Math.abs(di) > 1.0e-8 || Math.abs(ds) > 1.0e-8
+                                || Math.abs(dm) > 1.0e-8 || Math.abs(de) > 1.0e1) {
+                            System.out.println(String.format(java.util.Locale.ROOT,
+                                    "P28TRACEPRECELL s=%d js=%d dIce=%.6e dSnow=%.6e dMw=%.6e dE=%.6e",
+                                    P28_CTX_SEASON, js, di, ds, dm, de));
+                        }
+                    }
+                }
+            if (!P28_HBRANCH_RECORD)
+                System.out.println(String.format(java.util.Locale.ROOT,
+                        "P28TRACEPREMAX s=%d maxDT=%.6e idx=%d maxDS=%.6e idx=%d",
+                        P28_CTX_SEASON, maxDT, wiT, maxDS, wiS));
+        }
+        if (!st.itd.initialized) st.itd.initFromState(st);
+        else st.itd.syncToState(st);
+        if (BULK_ICE_THERMO_STEP_ON && !st.itd.hasThermoState()) {
+            st.itd.initializeThermoState(
+                    BulkIceThermo.brineFreezingKelvin(OceanConstants.S_ICE_BULK),
+                    BulkIceThermo.T_ZERO_C);
+        }
+        if (!st.fsd.initialized) st.fsd.initFromState(st);
+        // 新冰-海通量账是“本季”量：季初清零，季末由新算子填充；避免跨季累加。
+        java.util.Arrays.fill(st.bulkIceWaterFlux, 0.0);
+        java.util.Arrays.fill(st.bulkIceSaltFlux, 0.0);
+        java.util.Arrays.fill(st.bulkIceEnthalpyFlux, 0.0);
+        // 与 solveFluxBoundary 入口一致：逐格暂存冰面温度/底热通量每季归位，保证纯函数性。
+        LAST_ICE_SURFACE_TEMP = Double.NaN;
+        LAST_ICE_BASE_FLUX = 0.0;
+        st.itd.resetActualOceanFlux(nx * ny);
+        double[] iceStart = new double[nx * ny];
+        double[] snowStart = new double[nx * ny];
+        double[] freshStart = new double[nx * ny];
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++)
+                if (g.isWet(i, j)) {
+                    int js = j * nx + i;
+                    iceStart[js] = st.iceThickness[js];
+                    snowStart[js] = st.snowThickness[js];
+                    freshStart[js] = st.iceFreshThickness[js];
+                    st.snowToIceSeason[js] = 0.0;
+                }
+        double snowIceKg0 = LAST_SNOW_ICE_KG;
+        // ★★ P28 全深度冻结：T 稳态求解内部过冷释放的潜热折算成 frazil 体积，
+        //   在 iceStart 之后加入 ITD，使其进入本季 iceSaltFlux/输运/融化记账。
+        P28_LAST_INTERIOR_FRAZIL_VOL = 0.0;
+        int freezeMode=probeFreezeMode();
+        if (freezeMode!=0 && (!st.itd.hasThermoState() || P28EnergyLedger.ON))
+            throw new IllegalStateException("freeze probe needs thermal ice and separate audit ledger");
+        double newIceHeat=freezeMode==0 ? OceanConstants.L_FUSION
+                : -BulkIceThermo.iceSpecificEnthalpyJkg(0,OceanConstants.T_FREEZE);
+        if (interiorFrazilM != null) {
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int js = j * nx + i;
+                    double dv = interiorFrazilM[js];
+                    if (dv > 0.0 && Double.isFinite(dv)) {
+                        double constraintHeat=OceanConstants.RHO_ICE*OceanConstants.L_FUSION*dv;
+                        if (freezeMode!=0) dv=constraintHeat/(OceanConstants.RHO_ICE*newIceHeat);
+                        P28EnergyLedger.addIceFrazilLatent(-OceanConstants.RHO_ICE
+                                * OceanConstants.L_FUSION * dv * g.cellAreaM2(j));
+                        double tV0 = st.itd.thermoTotalIceVolumeM(js);
+                        double e0=ht==null ? 0 : st.itd.thermoTotalIceEnergyJm2(js);
+                        double[] heatRow=ht==null ? null : ht.freeze[(int)Math.round(2*theta/Math.PI)&3][js];
+                        addRawIceVolume(st.itd, js, dv);
+                        if (heatRow!=null) heatRow[1]+=st.itd.thermoTotalIceEnergyJm2(js)-e0;
+                        if (ht!=null && js==ht.column && st.itd.hasThermoState()) {
+                            double[] row=ht.formation[(int)Math.round(2*theta/Math.PI)&3];
+                            row[0]+=constraintHeat;
+                            row[1]+=st.itd.thermoTotalIceEnergyJm2(js)-e0;
+                        }
+                        st.itd.syncCell(st, js);
+                        if (st.itd.hasThermoState()) {
+                        double dV = st.itd.thermoTotalIceVolumeM(js) - tV0;
+                            if (parts!=null) parts[0][js]-=OceanConstants.RHO_ICE*dV;
+                            addBulkIceExchange(st, js, -OceanConstants.RHO_ICE * dV, 0.0,
+                                    seasonSeconds);
+                        }
+                        P28_LAST_INTERIOR_FRAZIL_VOL += dv;
+                        // 内区冻结的潜热释放：把 rho_ice*L*dv 的热量注入该列混合层（按 ML 内层厚权重分摊），
+                        // 使冰相变潜热亏损与海洋得热守恒；并记入独立账本项。
+                        double heatPerAreaJ = OceanConstants.RHO_ICE * OceanConstants.L_FUSION * dv;
+                        if (heatRow!=null) heatRow[0]+=constraintHeat;
+                        // The fixed T row already supplies constraintHeat in the discrete balance.
+                        if (freezeMode!=0) continue;
+                        double hMlF = Math.max(g.dz[0], Math.min(st.mixedLayerDepth[js], g.columnDepthM(i, j)));
+                        double dTfraz = heatPerAreaJ / (RHO0 * CP_SEA * hMlF);
+                        double depF = 0.0;
+                        int wlF = Math.min(g.nz, g.wetLayers[g.idx(i, j)]);
+                        for (int kF = 0; kF < wlF; kF++) {
+                            double fracF = Math.max(0.0, Math.min(g.dz[kF], hMlF - depF)) / g.dz[kF];
+                            depF += fracF * g.dz[kF];
+                            if (fracF > 0.0 && Double.isFinite(dTfraz)) {
+                                double prior=st.t[st.idx(i,j,kF)];
+                                st.t[st.idx(i, j, kF)] += dTfraz * fracF;
+                                if (heatRow!=null) heatRow[2]+=(st.t[st.idx(i,j,kF)]-prior)*RHO0*CP_SEA*g.dz[kF];
+                            }
+                        }
+                        if (P28EnergyLedger.ON) {
+                            double heatJ = heatPerAreaJ * g.cellAreaM2(j);
+                            P28EnergyLedger.addOceanFrazilHeat(heatJ);
+                            if (iceMask != null && iceMask[js]) {
+                                P28EnergyLedger.addOceanFrazilHeatFixedSurf(heatJ);
+                            } else {
+                                P28EnergyLedger.addOceanFrazilHeatFreeSurf(heatJ);
+                            }
+                            // 该潜热发生在 T 稳态求解的 Stage B 之后；在账本中同时记入海洋内部源项与
+                            // 自由格储能，保证 budget 的总储能与 dOcean 一致（tProcSum−tStoreFree 不变）。
+                            P28EnergyLedger.T_SRC_J += heatJ;
+                            P28EnergyLedger.T_STORAGE_FREE_J += heatJ;
+                        }
+                    }
+                }
+        }
+        // ★★ C2：降雪一季一次（与生产 phase2SurfaceStep 同一做法：大档接雪，面积加权格平均）。
+        if (SNOW_ON) {
+            for (int j = 1; j < ny - 1; j++)
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int js = j * nx + i;
+                    P28_CTX_STEP = 30; P28_CTX_JS = js; P28_CTX_C = 0; P28_CTX_SUB = 0;
+                    if (!branchTape(BT_SNOW_SKIP, st.itd.totalVolume(js) > 1.0e-9)) continue;
+                    double pSnow = f.snowfallMperS((int) Math.round(g.xOf(i)),
+                            (int) Math.round(g.zOf(j)), theta);
+                    if (!(pSnow > 0.0) || !Double.isFinite(pSnow)) continue;
+                    int cTop = 0;
+                    for (int c = 0; c < IceThicknessDistribution.NCAT; c++)
+                        if (st.itd.area[c][js] > st.itd.area[cTop][js]) cTop = c;
+                    double aTop = st.itd.area[cTop][js];
+                    double ds = pSnow * seasonSeconds * OceanConstants.RHO_FRESH
+                            / OceanConstants.RHO_SNOW;
+                    double snowT = BulkIceThermo.T_ZERO_C;
+                    double[] air = f.airState((int) Math.round(g.xOf(i)),
+                            (int) Math.round(g.zOf(j)), theta);
+                    if (air != null && Double.isFinite(air[0]))
+                        snowT = Math.min(BulkIceThermo.T_ZERO_C, air[0]);
+                    st.itd.addSnowfall(js, ds * aTop, snowT);
+                    LAST_SNOWFALL_KG += pSnow * seasonSeconds * OceanConstants.RHO_FRESH * aTop;
+                }
+        }
+        int steps = Math.min(30, Math.max(1, (int) Math.round(seasonSeconds / 86400.0)));
+        int ablStride=1;
+        if (THIRD_STEPS.get()!=null && ((int)Math.round(2*theta/Math.PI)&3)==2) {
+            steps=THIRD_STEPS.get();
+            ablStride=THIRD_ABL_STRIDE.get();
+            if (ablStride!=1 && P28EnergyLedger.ON) throw new IllegalStateException("incompatible ABL ledger");
+        }
+        double dtSub = seasonSeconds / steps;
+        double rhoL = OceanConstants.RHO_ICE * OceanConstants.L_FUSION;
+        for (int step = 0; step < steps; step++) {
+            // Diagnostic sample-and-hold: advance ABL at the end of each substep group.
+            boolean updateAbl=(step+1)%ablStride==0;
+            for (int j = 1; j < ny - 1; j++) {
+                for (int i = 0; i < nx; i++) {
+                    if (!g.isWet(i, j)) continue;
+                    int js = j * nx + i;
+                    P28_CTX_STEP = step; P28_CTX_JS = js; P28_CTX_C = 0; P28_CTX_SUB = 0;
+                    boolean hasIce = branchTape(BT_HAS_ICE, st.itd.totalVolume(js) > 1.0e-12
+                            || (iceMask != null && iceMask[js]));
+                    if (!hasIce) {
+                        if (!updateAbl) continue;
+                        int q0w = st.idx(i, j, 0);
+                        double tsAblw = st.t[q0w];
+                        f.solveSteadyBoundaryLayer((int) Math.round(g.xOf(i)), (int) Math.round(g.zOf(j)),
+                                theta, tsAblw, com.EyeOfHarmonyBuffer.sim.atmos.PrecipField.qSat(tsAblw));
+                        if (P28EnergyLedger.ON
+                                && com.EyeOfHarmonyBuffer.sim.atmos.AtmosphereBoundaryLayer1D.LAST_ENERGY_VALID) {
+                            P28EnergyLedger.addAblStep(g.cellAreaM2(j) * dtSub,
+                                    com.EyeOfHarmonyBuffer.sim.atmos.AtmosphereBoundaryLayer1D.LAST_SURFACE_WM2,
+                                    com.EyeOfHarmonyBuffer.sim.atmos.AtmosphereBoundaryLayer1D.LAST_TOP_K_WM2,
+                                    com.EyeOfHarmonyBuffer.sim.atmos.AtmosphereBoundaryLayer1D.LAST_TOP_RAD_WM2,
+                                    com.EyeOfHarmonyBuffer.sim.atmos.AtmosphereBoundaryLayer1D.LAST_TOP_ENTRAIN_WM2,
+                                    com.EyeOfHarmonyBuffer.sim.atmos.AtmosphereBoundaryLayer1D.LAST_STORAGE_WM2);
+                            accumulateDiagOpenTurb(g, st, f, theta, i, j, js, dtSub);
+                        }
+                        continue;
+                    }
+                    int q0 = st.idx(i, j, 0);
+                    double tf = FreezingPoint.kelvin(st.s[q0]);
+                    boolean fixedCol = iceMask != null && iceMask[js];
+                    double iceMeltUsed = (iceMeltUsedWm2 == null) ? 0.0 : iceMeltUsedWm2[js];
+                    boolean applyQlat = fixedCol || iceMeltUsed > 0.0;
+                    if (applyQlat) {
+                        double a = Math.max(0.0, Math.min(1.0, st.itd.totalArea(js)));
+                        double qOwFull = openWaterSurfaceFluxFullWm2(g, st, f, theta, i, j, js, tf);
+                        double qOpen = (1.0 - a) * qOwFull;
+                        double qExtra = qExtraWm2 == null ? 0.0 : qExtraWm2[js];
+                        double qLat;
+                        if (fixedCol) {
+                            qLat = qLatWm2 != null ? qLatWm2[js] : (qExtra - qOpen);
+                        } else {
+                            qLat = -iceMeltUsed;
+                        }
+                        double dV = freezeMode==2 && qLat>0 ? qLat*dtSub/(OceanConstants.RHO_ICE*newIceHeat)
+                                : qLat * dtSub / rhoL;
+                        if (dV < 0.0) {
+                            double avail = st.itd.totalVolume(js);
+                            if (avail <= 1.0e-12) {
+                                qLat = 0.0;
+                                dV = 0.0;
+                            } else if (-dV > avail) {
+                                dV = -avail;
+                                qLat = dV * rhoL / dtSub;
+                            }
+                        }
+                        if (ht!=null && js==ht.column) {
+                            double[] row=ht.heat[(int)Math.round(2*theta/Math.PI)&3];
+                            row[9]+=qOpen/steps; row[10]+=a/steps; row[11]+=qLat/steps; row[12]++;
+                            if (a>=1-1e-10) row[16]+=qLat/steps;
+                        }
+                        P28EnergyLedger.addLatUsed(qLat * dtSub * g.cellAreaM2(j));
+                        double qLatVolBefore = P28EnergyLedger.ON ? st.itd.totalVolume(js) : 0.0;
+                        double qSaltBefore = st.itd.hasThermoState()
+                                ? st.itd.thermoTotalIceSaltKgM2(js) : 0.0;
+                        double qIceVolBefore = st.itd.hasThermoState()
+                                ? st.itd.thermoTotalIceVolumeM(js) : 0.0;
+                        double[] loss=null;
+                        if (ht!=null && ht.column==js && dV<0 && st.itd.hasThermoState()) {
+                            loss=new double[12];
+                            for (int c=0;c<IceThicknessDistribution.NCAT;c++) {
+                                BulkIceState b=st.itd.thermoState(c,js);
+                                loss[0]+=b.totalMassKgM2(); loss[1]+=b.totalInternalEnergyJm2();
+                                loss[2]+=b.meltWaterMassKgM2(); loss[3]+=b.snowVolumeM*OceanConstants.RHO_SNOW;
+                            }
+                        }
+                        IceThicknessDistribution.MeltCarry carry=null;
+                        if (dV > 0.0) {
+                            double e0=ht==null ? 0 : st.itd.thermoTotalIceEnergyJm2(js);
+                            addRawIceVolume(st.itd, js, dV);
+                            if (ht!=null) {
+                                double[] col=ht.freeze[(int)Math.round(2*theta/Math.PI)&3][js];
+                                col[3]+=qLat*dtSub; col[4]+=st.itd.thermoTotalIceEnergyJm2(js)-e0;
+                            }
+                            if (ht!=null && js==ht.column && st.itd.hasThermoState()) {
+                                double[] row=ht.formation[(int)Math.round(2*theta/Math.PI)&3];
+                                row[2]+=qLat*dtSub;
+                                row[3]+=st.itd.thermoTotalIceEnergyJm2(js)-e0;
+                            }
+                        } else if (dV < 0.0) {
+                            boolean isolate=ht!=null && ht.carrySeason==P28_SEASONBLOCK_SEASON
+                                    && ht.column==js && P28_EXPLICIT_T_ON;
+                            if (st.itd.hasThermoState() && (isolate || Boolean.TRUE.equals(MELT_CARRY.get()))) {
+                                carry=st.itd.meltWithCarry(js,-dV);
+                                boolean balance=Boolean.TRUE.equals(SOLID_BALANCE.get()) || (isolate && ht.balanceEvent==step);
+                                double energy=balance ? carry.oceanHeat(qLat*dtSub) : carry.enthalpyJ;
+                                double[] t0=loss==null ? null : st.t.clone();
+                                depositMeltCarry(g,st,js,carry,seasonSeconds,energy);
+                                if (loss!=null) {
+                                    loss[8]=carry.solidJ; loss[9]=carry.enthalpyJ; loss[10]=energy;
+                                    for (int k=0;k<Math.min(g.nz,g.wetLayers[g.idx(i,j)]);k++) {
+                                        int qk=st.idx(i,j,k);
+                                        loss[11]+=(st.t[qk]-t0[qk])*RHO0*CP_SEA*g.dz[k];
+                                    }
+                                }
+                            } else st.itd.meltVolume(js, -dV);
+                        }
+                        if (st.itd.hasThermoState()) {
+                            double saltOut = qSaltBefore - st.itd.thermoTotalIceSaltKgM2(js);
+                            double massOut = OceanConstants.RHO_ICE
+                                    * (qIceVolBefore - st.itd.thermoTotalIceVolumeM(js));
+                            double extra=carry==null ? 0 : carry.waterKg();
+                            if (parts!=null) parts[1][js]+=massOut-saltOut+extra;
+                            if (loss!=null) {
+                                for (int c=0;c<IceThicknessDistribution.NCAT;c++) {
+                                    BulkIceState b=st.itd.thermoState(c,js);
+                                    loss[0]-=b.totalMassKgM2(); loss[1]-=b.totalInternalEnergyJm2();
+                                    loss[2]-=b.meltWaterMassKgM2(); loss[3]-=b.snowVolumeM*OceanConstants.RHO_SNOW;
+                                }
+                                loss[4]=massOut+extra; loss[5]=saltOut; loss[6]=qLat*dtSub; loss[7]=loss[0]-loss[4];
+                                ht.meltLoss[(int)Math.round(2*theta/Math.PI)&3][step]=loss;
+                            }
+                            addBulkIceExchange(st, js, massOut - saltOut, saltOut, seasonSeconds);
+                        }
+                        if (P28EnergyLedger.ON) {
+                            double qLatVolAfter = st.itd.totalVolume(js);
+                            P28EnergyLedger.addIceQlatLatent(-rhoL * (qLatVolAfter - qLatVolBefore)
+                                    * g.cellAreaM2(j));
+                        }
+                    }
+                    // 冰面/大气热力：默认仍走旧 thermoStep；开发开关打开时走新 BulkIceSurfaceStep 算子。
+                    double priorWater=parts==null ? 0 : st.bulkIceWaterFlux[js];
+                    if (BULK_ICE_THERMO_STEP_ON) {
+                        if (ht!=null && js==ht.column) ht.step=step;
+                        BulkIceSurfaceStep.Result tsNew = st.itd.thermoSurfaceStep(
+                                st, f, theta, dtSub, tf, i, j, js, seasonSeconds);
+                        if (tsNew != null) {
+                            LAST_ICE_SURFACE_TEMP = Double.isFinite(st.itd.lastAreaWeightedSurfaceTempK)
+                                    ? st.itd.lastAreaWeightedSurfaceTempK : tsNew.tSfK;
+                            if (D3_ICE_ATMOS_ON) st.iceSurfaceTemp[js] = tsNew.tSfK;
+                        }
+                    } else {
+                        st.itd.thermoStep(st, f, theta, dtSub, tf, i, j, js);
+                    }
+                    if (parts!=null) parts[2][js]+=(st.bulkIceWaterFlux[js]-priorWater)*seasonSeconds;
+                    st.itd.syncCell(st, js);
+                    st.fsd.reconcile(st, js);
+                    // ★★ C2：侧向融化（与 phase2 同一 FSD 公式 + 同一开放水温度边）
+                    double dTedge = Math.max(0.0, st.t[q0] - tf);
+                    double delta = Math.sqrt(OceanConstants.K_WATER * dtSub
+                            / (OceanConstants.RHO_REF * OceanConstants.C_OCEAN));
+                    double qEdge = delta > 0.0 ? OceanConstants.K_WATER * dTedge / delta : 0.0;
+                    double loss = st.fsd.lateralMelt(js, qEdge, dtSub);
+                    if (loss > 0.0) {
+                        double snowBeforeLat = st.itd.totalSnow(js);
+                        double iceBeforeLat = P28EnergyLedger.ON ? st.itd.totalVolume(js) : 0.0;
+                        double latSaltBefore = st.itd.hasThermoState()
+                                ? st.itd.thermoTotalIceSaltKgM2(js) : 0.0;
+                        double latVolBefore = st.itd.hasThermoState()
+                                ? st.itd.thermoTotalIceVolumeM(js) : 0.0;
+                        st.itd.applyLateralLoss(js, loss);
+                        st.itd.syncCell(st, js);
+                        if (st.itd.hasThermoState()) {
+                            double saltOut = latSaltBefore - st.itd.thermoTotalIceSaltKgM2(js);
+                            double massOut = OceanConstants.RHO_ICE
+                                    * (latVolBefore - st.itd.thermoTotalIceVolumeM(js));
+                            if (parts!=null) parts[3][js]+=massOut-saltOut;
+                            addBulkIceExchange(st, js, massOut - saltOut, saltOut, seasonSeconds);
+                        }
+                        if (P28EnergyLedger.ON) {
+                            double iceAfterLat = st.itd.totalVolume(js);
+                            P28EnergyLedger.addIceLateralLatent(-rhoL * (iceAfterLat - iceBeforeLat)
+                                    * g.cellAreaM2(j));
+                        }
+                        // ★ 2026-12-15：侧向融化带走的雪必须回到淡水通道（标准 FW_WATER 的下一季输入）。
+                        double snowLost = Math.max(0.0, snowBeforeLat - st.itd.totalSnow(js));
+                        if (snowLost > 0.0) st.snowMeltFlux[js] += snowLost * OceanConstants.RHO_SNOW / dtSub;
+                    }
+                    if (!updateAbl) continue;
+                    // 边界层记忆：与 phase2 同一调用；统一路径按开阔水/冰面积加权的表面 T/q。
+                    double tsIce = Double.isFinite(LAST_ICE_SURFACE_TEMP) ? LAST_ICE_SURFACE_TEMP : tf;
+                    double aEff = Math.max(0.0, Math.min(1.0, st.itd.totalArea(js)));
+                    double tsSst = st.t[q0];
+                    double tsAbl = (1.0 - aEff) * tsSst + aEff * tsIce;
+                    double qsIce = Double.isFinite(st.itd.lastAreaWeightedSurfaceQsat)
+                            ? st.itd.lastAreaWeightedSurfaceQsat
+                            : com.EyeOfHarmonyBuffer.sim.atmos.PrecipField.qSat(tsIce);
+                    double qSatSst = com.EyeOfHarmonyBuffer.sim.atmos.PrecipField.qSat(tsSst);
+                    double qsAbl = (1.0 - aEff) * qSatSst + aEff * qsIce;
+                    // 使 ABL 单一有效比湿的截断潜热与 P28 开阔水/冰面分项截断潜热之和一致：
+                    // qsEff = q0 + [(1-a)*max(0,qSat(SST)-q0) + a*max(0,qsIce-q0)]，
+                    // 其中 q0 取 ABL 当前最低层比湿（与 atmo() 同源）。
+                    double[] airNow = f.airState((int) Math.round(g.xOf(i)),
+                            (int) Math.round(g.zOf(j)), theta);
+                    if (airNow != null && airNow.length > 1 && Double.isFinite(airNow[1]) && airNow[1] > 0.0) {
+                        double q0Abl = airNow[1];
+                        double qLatEquiv;
+                        double[] ca = st.itd.lastCatAreaFraction;
+                        double[] cq = st.itd.lastCatSurfaceQsat;
+                        if (ca != null && cq != null && ca.length >= IceThicknessDistribution.NCAT) {
+                            double iceQ = 0.0;
+                            for (int c = 0; c < IceThicknessDistribution.NCAT; c++) {
+                                if (ca[c] > 0.0 && Double.isFinite(cq[c])) {
+                                    iceQ += ca[c] * Math.max(0.0, cq[c] - q0Abl);
+                                }
+                            }
+                            qLatEquiv = (1.0 - aEff) * Math.max(0.0, qSatSst - q0Abl) + iceQ;
+                        } else {
+                            qLatEquiv = (1.0 - aEff) * Math.max(0.0, qSatSst - q0Abl)
+                                    + aEff * Math.max(0.0, qsIce - q0Abl);
+                        }
+                        qsAbl = q0Abl + qLatEquiv;
+                    }
+                    f.solveSteadyBoundaryLayer((int) Math.round(g.xOf(i)), (int) Math.round(g.zOf(j)),
+                            theta, tsAbl, qsAbl);
+                    if (ht!=null && js==ht.column) {
+                        int si=(int)Math.round(2*theta/Math.PI)&3;
+                        int xx=(int)Math.round(g.xOf(i)), zz=(int)Math.round(g.zOf(j));
+                        double[] profile=f.packBoundaryLayerProfile(xx,zz,theta);
+                        if (profile!=null) {
+                            double[] record=java.util.Arrays.copyOf(profile,profile.length+2);
+                            record[profile.length]=tsAbl; record[profile.length+1]=qsAbl;
+                            ht.abl[si][step]=record;
+                            if (P28_EXPLICIT_T_ON && ht.reference!=null && ht.replace==16
+                                    && si+1==ht.replaceSeason && step==steps-1)
+                                f.unpackBoundaryLayerProfile(xx,zz,theta,java.util.Arrays.copyOf(ht.reference.abl[si][step],profile.length));
+                        }
+                    }
+                    if (P28EnergyLedger.ON
+                            && com.EyeOfHarmonyBuffer.sim.atmos.AtmosphereBoundaryLayer1D.LAST_ENERGY_VALID) {
+                        P28EnergyLedger.addAblStep(g.cellAreaM2(j) * dtSub,
+                                com.EyeOfHarmonyBuffer.sim.atmos.AtmosphereBoundaryLayer1D.LAST_SURFACE_WM2,
+                                com.EyeOfHarmonyBuffer.sim.atmos.AtmosphereBoundaryLayer1D.LAST_TOP_K_WM2,
+                                com.EyeOfHarmonyBuffer.sim.atmos.AtmosphereBoundaryLayer1D.LAST_TOP_RAD_WM2,
+                                com.EyeOfHarmonyBuffer.sim.atmos.AtmosphereBoundaryLayer1D.LAST_TOP_ENTRAIN_WM2,
+                                com.EyeOfHarmonyBuffer.sim.atmos.AtmosphereBoundaryLayer1D.LAST_STORAGE_WM2);
+                        accumulateDiagOpenTurb(g, st, f, theta, i, j, js, dtSub);
+                    }
+                }
+            }
+            if (Boolean.getBoolean("eoh.p28.trace")
+                    && (P28_HBRANCH_RECORD || P28_HBRANCH_REPLAY)) {
+                double iceTot = 0, snowTot = 0, mwTot = 0, eTot = 0;
+                int trLen = 4 * 31 * nx * ny;
+                if (P28_HBRANCH_RECORD && (P28_TR_ICE == null || P28_TR_N < trLen)) {
+                    P28_TR_N = trLen;
+                    P28_TR_ICE = new double[trLen]; P28_TR_SNOW = new double[trLen];
+                    P28_TR_MW = new double[trLen]; P28_TR_E = new double[trLen];
+                }
+                for (int j = 1; j < ny - 1; j++)
+                    for (int i = 0; i < nx; i++) {
+                        if (!g.isWet(i, j)) continue;
+                        int js = j * nx + i;
+                        iceTot += st.itd.totalVolume(js);
+                        snowTot += st.itd.totalSnow(js);
+                        double mwCell = 0, eCell = 0;
+                        if (st.itd.hasThermoState()) {
+                            eTot += st.itd.thermoTotalIceEnergyJm2(js);
+                            eCell = st.itd.thermoTotalIceEnergyJm2(js);
+                            for (int c = 0; c < 5; c++) {
+                                BulkIceState bs = st.itd.thermo[c * (nx * ny) + js];
+                                mwTot += bs.meltWaterVolumeM;
+                                mwCell += bs.meltWaterVolumeM;
+                            }
+                        }
+                        int ti = (P28_CTX_SEASON * 31 + step) * nx * ny + js;
+                        if (P28_HBRANCH_RECORD) {
+                            if (ti < P28_TR_N) {
+                                P28_TR_ICE[ti] = st.itd.totalVolume(js);
+                                P28_TR_SNOW[ti] = st.itd.totalSnow(js);
+                                P28_TR_MW[ti] = mwCell;
+                                P28_TR_E[ti] = eCell;
+                            }
+                        } else if (ti < P28_TR_N) {
+                            double di = st.itd.totalVolume(js) - P28_TR_ICE[ti];
+                            double ds = st.itd.totalSnow(js) - P28_TR_SNOW[ti];
+                            double dm = mwCell - P28_TR_MW[ti];
+                            double de = eCell - P28_TR_E[ti];
+                            if (Math.abs(di) > 1.0e-7 || Math.abs(ds) > 1.0e-7
+                                    || Math.abs(dm) > 1.0e-7 || Math.abs(de) > 1.0e2) {
+                                System.out.println(String.format(java.util.Locale.ROOT,
+                                        "P28TRACECELL s=%d step=%d js=%d dIce=%.6e dSnow=%.6e dMw=%.6e dE=%.6e",
+                                        P28_CTX_SEASON, step, js, di, ds, dm, de));
+                            }
+                        }
+                    }
+                System.out.println(String.format(java.util.Locale.ROOT,
+                        "P28TRACE %s s=%d step=%d ice=%.12e snow=%.12e mw=%.12e e=%.12e",
+                        P28_HBRANCH_REPLAY ? "R" : "B", P28_CTX_SEASON, step, iceTot, snowTot, mwTot, eTot));
+            }
+        }
+        double dt = seasonSeconds;
+        // ★★ C1（2026-12-14）：热力冰厚变化 → iceSaltFlux 必须在海冰输运之前算，
+        //   与生产 solveFluxBoundary:2253 同一时序（输运不是热力相变，不能混进冰盐源）。
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int js = j * nx + i;
+                double dTotal = st.iceThickness[js] - iceStart[js];
+                double dFresh = st.iceFreshThickness[js] - freshStart[js];
+                double dSnow = st.snowToIceSeason[js];
+                // 海水冰交换：排除雪冰形成（总冰和雪冰同时增加）及雪冰融失（只减少雪冰）。
+                if (st.itd.hasThermoState()) {
+                    // 新路径由算子返回的 bulkIceWaterFlux/bulkIceSaltFlux 记账，旧 4 psu 公式停用。
+                    st.iceSaltFlux[js] = 0.0;
+                    st.iceFreshFlux[js] = 0.0;
+                } else {
+                    st.iceSaltFlux[js] = -OceanConstants.RHO_ICE * (dTotal - dFresh) / dt;
+                    // 雪冰海洋融失：dFresh − dSnow 只剩下雪冰融化；正号=淡水进入海洋。
+                    st.iceFreshFlux[js] = -OceanConstants.RHO_ICE * (dFresh - dSnow) / dt;
+                }
+                if (st.iceThickness[js] <= 1.0e-12) {
+                    st.iceFraction[js] = 0.0;
+                    st.iceThickness[js] = 0.0;
+                }
+            }
+        // ★★ C1：接入生产已有的海冰输运（面积/体积/雪三通道，守恒水/盐由 transport 内部记账）。
+        if (parts!=null) {
+            audit.preTransport[P28_SEASONBLOCK_SEASON]=st.iceThickness.clone();
+            System.arraycopy(st.bulkIceWaterFlux,0,parts[4],0,nx*ny);
+        }
+        if (ICE_TRANSPORT_ON && ICE_STATE_V2) {
+            if (PHASE2) st.itd.reconcileToBulk(st);
+            if (PHASE2) st.itd.transport(st, f, theta, dt);
+            else transportIce(g, st, f, theta, dt);
+        }
+        if (parts!=null) for (int js=0;js<nx*ny;js++)
+            parts[4][js]=(st.bulkIceWaterFlux[js]-parts[4][js])*seasonSeconds;
+        // ★★ C1/C2 守恒账（与生产 ICESALT 同口径，面积加权 m³）：
+        //   rec = 热力 iceSaltFlux + 清理通道 iceReturnWater 对应的冰量；
+        //   true = 实际冰体积变化（含输运/清冰/snow2ice）；两者应闭合。
+        double rec = 0.0, tru = 0.0, iv0 = 0.0, iv1 = 0.0, sv0 = 0.0, sv1 = 0.0;
+        for (int j = 1; j < ny - 1; j++) {
+            double ar = g.cellAreaM2(j);
+            for (int i = 0; i < nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int js = j * nx + i;
+                if (st.itd.hasThermoState()) {
+                    // 新路径：冰-海交换由独立 {water,salt} 账记账；旧 4psu 通道已停用。
+                    rec += -(st.bulkIceWaterFlux[js] + st.bulkIceSaltFlux[js])
+                            * dt / OceanConstants.RHO_ICE * ar;
+                } else {
+                    rec += (-st.iceSaltFlux[js] - st.iceFreshFlux[js] - st.iceReturnWater[js]
+                            - st.iceReturnFreshWater[js]) * dt / OceanConstants.RHO_ICE * ar;
+                }
+                rec += st.snowToIceSeason[js] * ar;
+                tru += (st.iceThickness[js] - iceStart[js]) * ar;
+                iv0 += iceStart[js] * ar; iv1 += st.iceThickness[js] * ar;
+                sv0 += snowStart[js] * ar; sv1 += st.snowThickness[js] * ar;
+            }
+        }
+        P28_LAST_ICE_LEDGER_REC = rec;
+        P28_LAST_ICE_LEDGER_TRUE = tru;
+        P28_LAST_ICE_LEDGER_GAP = rec - tru;
+        P28_LAST_ICE_VOL_BEFORE = iv0; P28_LAST_ICE_VOL_AFTER = iv1;
+        P28_LAST_SNOW_VOL_BEFORE = sv0; P28_LAST_SNOW_VOL_AFTER = sv1;
+        P28_LAST_SNOW2ICE_VOL = (LAST_SNOW_ICE_KG - snowIceKg0) / OceanConstants.RHO_ICE * (g.dx * g.dy);
+        P28_LAST_TRANSPORT_REL_ERR = LAST_ICE_TRANSPORT_REL_ERR;
+    }
+
+    /**
+     * ★★ P28 Stage C 源项：与 {@link PrognosticSalinity} 同一份冰-海**盐水**交换源。
+     * 全部淡水（P−E+runoff−落雪、雪融/清理水、雪冰热力融水）由标准 P4 路线在季初
+     * prepareSeasonFreshwater → FW_SURF → 速度投影的 divU 承担；
+     * 本函数只加海水冰交换（fwB=iceSaltFlux，盐/淡水成对口径）与 iceReturnWater 的 4 psu 盐。
+     */
+    static void fillSteadySalinitySources(OceanGrid g, OceanState st, double[] srcOut) {
+        java.util.Arrays.fill(srcOut, 0.0);
+        int nx = g.nx, ny = g.ny;
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int js = j * nx + i;
+                int wl = Math.min(g.nz, g.wetLayers[g.idx(i, j)]);
+                double fwB = st.iceSaltFlux[js];
+                double fwRet = st.iceReturnWater[js];
+                double newWater = st.bulkIceWaterFlux[js];
+                double newSalt = st.bulkIceSaltFlux[js];
+                double hMl = Math.max(g.dz[0], st.mixedLayerDepth[js]);
+                double hSrc = PrognosticSalinity.THIN_SURF_FW_ON ? g.dz[0] : hMl;
+                for (int k = 0; k < wl; k++) {
+                    int q = st.idx(i, j, k);
+                    double s = st.s[q];
+                    double srcIce = 0.0, srcRet = 0.0;
+                    boolean hit = PrognosticSalinity.THIN_SURF_FW_ON ? (k == 0) : (g.zCenter[k] < hMl);
+                    if (hit) {
+                        srcIce = -PrognosticSalinity.iceExchangeSalinity(s, fwB) * fwB
+                                / (OceanConstants.RHO_REF * hSrc);
+                        srcRet = OceanConstants.S_ICE_BULK * fwRet
+                                / (OceanConstants.RHO_REF * hSrc);
+                    }
+                    double srcBulk = 0.0;
+                    if (hit) srcBulk = (1000.0 * newSalt - s * newWater)
+                            / (OceanConstants.RHO_REF * hSrc);
+                    double src = srcIce + srcRet + srcBulk;
+                    if (k == 0) src += s * AdvectionDiffusionSolver.divU(g, st, i, j, 0);
+                    srcOut[q] = src;
+                }
+            }
+    }
+
+    /** 加冰体积：开阔水存在时走 frazil 面积律；全冰盖时按各档面积比例加厚。 */
+    private static void addRawIceVolume(IceThicknessDistribution itd, int js, double dV) {
+        if (!(dV > 0.0)) return;
+        double added = itd.addFrazil(js, dV);
+        double rem = dV - added;
+        if (rem <= 0.0) return;
+        double aTot = 0.0;
+        for (int c = 0; c < IceThicknessDistribution.NCAT; c++) aTot += itd.area[c][js];
+        if (aTot > 1.0e-12) {
+            for (int c = 0; c < IceThicknessDistribution.NCAT; c++)
+                itd.addPureIceVolumeToCategory(js, c, rem * itd.area[c][js] / aTot,
+                        OceanConstants.T_FREEZE);
+        }
+    }
+
+    private static double totalSaltKg(OceanGrid g, OceanState st) {
+        double sum = 0.0;
+        for (int j = 1; j < g.ny - 1; j++) {
+            double area = g.cellAreaM2(j);
+            for (int i = 0; i < g.nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int js = j * g.nx + i;
+                for (int k = 0; k < g.nz; k++) {
+                    int q = st.idx(i, j, k);
+                    sum += st.s[q] * 1.0e-3 * RHO0 * g.dz[k] * area;
+                }
+                if (st.itd.hasThermoState())
+                    sum += st.itd.thermoTotalIceSaltKgM2(js) * area;
+            }
+        }
+        return sum;
+    }
+
+    private static void conserveSeasonSalt(OceanGrid g, OceanState st, double targetKg) {
+        if (!Double.isFinite(targetKg)) return;
+        double ocean = 0.0, ice = 0.0;
+        for (int j = 1; j < g.ny - 1; j++) {
+            double area = g.cellAreaM2(j);
+            for (int i = 0; i < g.nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int js = j * g.nx + i;
+                for (int k = 0; k < g.nz; k++) {
+                    int q = st.idx(i, j, k);
+                    ocean += st.s[q] * 1.0e-3 * RHO0 * g.dz[k] * area;
+                }
+                if (st.itd.hasThermoState())
+                    ice += st.itd.thermoTotalIceSaltKgM2(js) * area;
+            }
+        }
+        double wantOcean = targetKg - ice;
+        if (!(ocean > 0.0) || !(wantOcean > 0.0)) return;
+        double factor = wantOcean / ocean;
+        if (!Double.isFinite(factor) || factor <= 0.0) return;
+        for (int j = 1; j < g.ny - 1; j++)
+            for (int i = 0; i < g.nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                for (int k = 0; k < g.nz; k++) {
+                    int q = st.idx(i, j, k);
+                    st.s[q] *= factor;
+                }
+            }
+    }
+
+    /** 把新冰路径的海洋侧水量/盐量交换写入独立通量账（kg/m²，正=进入海洋）；/dt 转成通量。 */
+    private static void addBulkIceExchange(OceanState st, int js, double waterKgM2,
+                                           double saltKgM2, double dt) {
+        if (!(dt > 0.0)) return;
+        if (waterKgM2 != 0.0) st.bulkIceWaterFlux[js] += waterKgM2 / dt;
+        if (saltKgM2 != 0.0) st.bulkIceSaltFlux[js] += saltKgM2 / dt;
+    }
+
+    /**
+     * ★★ P28 步骤 1：**开阔水表面净热通量**（W/m²，正 = 进入海洋）。唯一实现。
+     *
+     * <p>物理：`Q_w = (1−a)·[Q_net(T_s) − SW_0 + SW_layer0]`，即把短波从"全部落在表层"
+     * 改回"按层分摊"后的净通量，乘开阔水比例 (1−a)。
+     *
+     * <p>为什么必须唯一：ML 块（时间步进）和 P28 的稳态求解器（源项）必须消费同一份数，
+     * 否则两个口径各算一次，A0-⑥-5 就破了。
+     */
+    public static double openWaterSurfaceFluxFullWm2(OceanGrid g, OceanState st, SeaSurfaceForcing f,
+                                                     double theta, int i, int j, int js, double ts) {
+        int xw = (int) Math.round(g.xOf(i)), zw = (int) Math.round(g.zOf(j));
+        double qsw0w = f.shortwaveWm2(xw, zw, theta, ts);
+        return f.netHeatFluxWm2(xw, zw, theta, ts, 0.0)
+                - qsw0w + qswLayer(qsw0w, g.dz, 0);
+    }
+
+    public static double openWaterSurfaceFluxWm2(OceanGrid g, OceanState st, SeaSurfaceForcing f,
+                                                 double theta, int i, int j, int js, double ts) {
+        double qSurfW = openWaterSurfaceFluxFullWm2(g, st, f, theta, i, j, js, ts);
+        double a = Math.max(0.0, Math.min(1.0, st.itd.totalArea(js)));
+        return (1.0 - a) * qSurfW;
+    }
+
     static boolean phase2SurfaceStep(OceanGrid g, OceanState st, SeaSurfaceForcing f,
                                      double theta, int i, int j, int js,
                                      double h, double dt) {
+        return phase2SurfaceStepImpl(g, st, f, theta, i, j, js, h, dt, true, true);
+    }
+
+    /**
+     * 同步 T/表面耦合用：同一季可分成多个时间块重复调用；只有第一块记录季初 ice/fresh/snow 基准，
+     * 后续块不清掉 ICE 账的起点。
+     */
+    static boolean phase2SurfaceStepChunk(OceanGrid g, OceanState st, SeaSurfaceForcing f,
+                                          double theta, int i, int j, int js,
+                                          double h, double dt, boolean recordStart) {
+        return phase2SurfaceStepImpl(g, st, f, theta, i, j, js, h, dt, recordStart, true);
+    }
+
+    /** 同上，但本块不再加降雪（同步方案用于季初统一加一次雪）。 */
+    static boolean phase2SurfaceStepChunkNoSnow(OceanGrid g, OceanState st, SeaSurfaceForcing f,
+                                                double theta, int i, int j, int js,
+                                                double h, double dt, boolean recordStart) {
+        return phase2SurfaceStepImpl(g, st, f, theta, i, j, js, h, dt, recordStart, false);
+    }
+
+    /** 生产 phase2 的降雪：整季量一次加到 IC 档面积上（同步方案可只在季初调用一次）。 */
+    private static void addPhase2SeasonSnow(OceanGrid g, OceanState st, SeaSurfaceForcing f,
+                                            double theta, int i, int j, int js, double dt) {
+        if (!SNOW_ON || st.itd.totalVolume(js) <= 1.0e-9) return;
+        double pSnow = f.snowfallMperS((int) Math.round(g.xOf(i)),
+                (int) Math.round(g.zOf(j)), theta);
+        if (!(pSnow > 0.0) || !Double.isFinite(pSnow)) return;
+        int cTop = 0;
+        for (int c = 0; c < IceThicknessDistribution.NCAT; c++) {
+            if (st.itd.area[c][js] > st.itd.area[cTop][js]) cTop = c;
+        }
+        double aTop = st.itd.area[cTop][js];
+        double ds = pSnow * dt * OceanConstants.RHO_FRESH / OceanConstants.RHO_SNOW;
+        double snowT = BulkIceThermo.T_ZERO_C;
+        double[] air = f.airState((int) Math.round(g.xOf(i)), (int) Math.round(g.zOf(j)), theta);
+        if (air != null && Double.isFinite(air[0]))
+            snowT = Math.min(BulkIceThermo.T_ZERO_C, air[0]);
+        st.itd.addSnowfall(js, ds * aTop, snowT);
+        LAST_SNOWFALL_KG += pSnow * dt * OceanConstants.RHO_FRESH * aTop;
+    }
+
+    private static boolean phase2SurfaceStepImpl(OceanGrid g, OceanState st, SeaSurfaceForcing f,
+                                                 double theta, int i, int j, int js,
+                                                 double h, double dt, boolean recordStart,
+                                                 boolean allowSnow) {
         if (!PHASE2) return false;
         int n2 = g.nx * g.ny;
         if (phase2IceStart.length != n2) phase2IceStart = new double[n2];
-        phase2IceStart[js] = st.iceThickness[js];
+        if (phase2FreshStart.length != n2) phase2FreshStart = new double[n2];
+        if (phase2SnowStart.length != n2) phase2SnowStart = new double[n2];
+        if (recordStart) {
+            phase2IceStart[js] = st.iceThickness[js];
+            phase2FreshStart[js] = st.iceFreshThickness[js];
+            phase2SnowStart[js] = st.snowToIceSeason[js];
+        }
         int steps = Math.min(30, Math.max(1, (int) Math.round(dt / 86400.0)));
         double dtSub = dt / steps;
         double hMl = Math.max(g.dz[0], h);
@@ -3802,28 +6445,31 @@ public final class AdvectionDiffusionSolver {
         if (!st.itd.initialized) st.itd.initFromState(st);
         if (!st.fsd.initialized) st.fsd.initFromState(st);
         st.fsd.reconcile(st, js);
-        if (SNOW_ON && st.itd.totalVolume(js) > 1.0e-9) {
-            double pSnow = f.snowfallMperS((int) Math.round(g.xOf(i)),
-                    (int) Math.round(g.zOf(j)), theta);
-            if (pSnow > 0.0 && Double.isFinite(pSnow)) {
-                int cTop = 0;
-                for (int c = 0; c < IceThicknessDistribution.NCAT; c++) {
-                    if (st.itd.area[c][js] > st.itd.area[cTop][js]) cTop = c;
-                }
-                double aTop = st.itd.area[cTop][js];
-                double ds = pSnow * dt * OceanConstants.RHO_FRESH / OceanConstants.RHO_SNOW;
-                st.itd.snow[cTop][js] += ds * aTop;   // snow depth over category area -> grid-mean volume
-                LAST_SNOWFALL_KG += pSnow * dt * OceanConstants.RHO_FRESH * aTop;
-            }
-        }
+        if (allowSnow) addPhase2SeasonSnow(g, st, f, theta, i, j, js, dt);
         for (int sub = 0; sub < steps; sub++) {
             double ts = st.t[q0];
             double a = Math.max(0.0, Math.min(1.0, st.itd.totalArea(js)));
             int xw = (int) Math.round(g.xOf(i)), zw = (int) Math.round(g.zOf(j));
-            double qsw0w = f.shortwaveWm2(xw, zw, theta, ts);
-            double qSurfW = f.netHeatFluxWm2(xw, zw, theta, ts, 0.0)
-                    - qsw0w + qswLayer(qsw0w, g.dz, 0);
-            double qWater = (1.0 - a) * qSurfW;
+            if (Boolean.getBoolean("eoh.atmopure") && ATMOPURE_N < 3) {
+                // ★ 纯度检查（真实上下文）：同参数连续两次求通量，必须完全相同。
+                double pa = f.netHeatFluxWm2(xw, zw, theta, 270.0, 0.6, 0.5, 0.02, 0.0);
+                double pb = f.netHeatFluxWm2(xw, zw, theta, 270.0, 0.6, 0.5, 0.02, 0.0);
+                if (pa != pb || Double.isNaN(pa)) {
+                    ATMOPURE_N++;
+                    System.out.println(String.format(java.util.Locale.ROOT,
+                            "ATMOPURE mismatch i=%d j=%d theta=%.3f pa=%.9f pb=%.9f dq=%.3e ablCalls=%d advCalls=%d",
+                            i, j, theta, pa, pb, pb - pa,
+                            com.EyeOfHarmonyBuffer.sim.ocean.DiagnosticSeaSurfaceForcing.ABL_ATMO_CALLS,
+                            com.EyeOfHarmonyBuffer.sim.ocean.DiagnosticSeaSurfaceForcing.ABL_ADV_CALLS));
+                }
+            }
+            StaticOceanSolver.profStart(13);
+            StaticOceanSolver.profStop(13);
+            StaticOceanSolver.profStart(14);
+            // ★★ P28 步骤 1（A0-⑥-5，一份物理一个入口）：开阔水表面净通量抽成唯一实现，
+            //   ML 块与将来的稳态求解器都调它。运算是同一顺序 ⟹ 逐位不变。
+            double qWater = openWaterSurfaceFluxWm2(g, st, f, theta, i, j, js, ts);
+            StaticOceanSolver.profStop(14);
             double cw = Math.max(0.05, g.cosLat(j));
             lastPhase2OpenHeatCos += qWater * dtSub * cw;
             if (qWater < 0.0) lastPhase2OpenCoolCos += qWater * dtSub * cw;
@@ -3847,6 +6493,9 @@ public final class AdvectionDiffusionSolver {
                 double dmRaw = RHO0 * CP_SEA * hMl * (tf - tbarNew)
                         / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
                 double dm = st.itd.addFrazil(js, dmRaw);
+                if (st.itd.hasThermoState()) {
+                    addBulkIceExchange(st, js, -OceanConstants.RHO_ICE * dm, 0.0, SEASON_SECONDS);
+                }
                 lastPhase2FrazilM += dm;
                 lastPhase2CappedM += Math.max(0.0, dmRaw - dm);
                 lastPhase2Events++;
@@ -3855,8 +6504,18 @@ public final class AdvectionDiffusionSolver {
                 if (tbarNew > tf) tbarNew = tf;
             } else if (tbarNew > tf && st.itd.totalVolume(js) > 1.0e-9) {
                 double excess = RHO0 * CP_SEA * hMl * (tbarNew - tf);
+                double pSalt0 = st.itd.hasThermoState()
+                        ? st.itd.thermoTotalIceSaltKgM2(js) : 0.0;
+                double pVol0 = st.itd.hasThermoState()
+                        ? st.itd.thermoTotalIceVolumeM(js) : 0.0;
                 double dm = st.itd.meltVolume(js,
                         excess / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION));
+                if (st.itd.hasThermoState()) {
+                    double saltOut = pSalt0 - st.itd.thermoTotalIceSaltKgM2(js);
+                    double massOut = OceanConstants.RHO_ICE
+                            * (pVol0 - st.itd.thermoTotalIceVolumeM(js));
+                    addBulkIceExchange(st, js, massOut - saltOut, saltOut, SEASON_SECONDS);
+                }
                 lastPhase2MeltM += dm;
                 lastPhase2Events++;
                 double used = dm * OceanConstants.RHO_ICE * OceanConstants.L_FUSION;
@@ -3865,15 +6524,33 @@ public final class AdvectionDiffusionSolver {
             dT = tbarNew - tbar;
             dep = 0.0;
             for (int k = 0; k < g.nz && dep < hMl; k++) {
-                st.t[st.idx(i, j, k)] += dT;
+                double frac = P2_ML_FRACTION_ON
+                        ? Math.max(0.0, Math.min(g.dz[k], hMl - dep)) / g.dz[k] : 1.0;
+                double add = dT * frac;
+                st.t[st.idx(i, j, k)] += add;
                 if (DeepBudget.ON) DeepBudget.add(DeepBudget.band(g, j), DeepBudget.T_ML, k,
-                        dT * g.dz[k] * Math.max(0.05, g.cosLat(j)));
-                        CellBudget.addT(CellBudget.T_ML, st.idx(i, j, k), dT);
+                        add * g.dz[k] * Math.max(0.05, g.cosLat(j)));
+                        CellBudget.addT(CellBudget.T_ML, st.idx(i, j, k), add);
                 dep += g.dz[k];
             }
-            st.itd.thermoStep(st, f, theta, dtSub, tf, i, j, js);
-            st.itd.syncToState(st);
+            StaticOceanSolver.PROF_SUB++;
+            StaticOceanSolver.profStart(15);
+            if (BULK_ICE_THERMO_STEP_ON) {
+                BulkIceSurfaceStep.Result tsNew = st.itd.thermoSurfaceStep(
+                        st, f, theta, dtSub, tf, i, j, js, SEASON_SECONDS);
+                if (tsNew != null) {
+                    LAST_ICE_SURFACE_TEMP = Double.isFinite(st.itd.lastAreaWeightedSurfaceTempK)
+                                    ? st.itd.lastAreaWeightedSurfaceTempK : tsNew.tSfK;
+                    if (D3_ICE_ATMOS_ON) st.iceSurfaceTemp[js] = tsNew.tSfK;
+                }
+            } else {
+                st.itd.thermoStep(st, f, theta, dtSub, tf, i, j, js);
+            }
+            StaticOceanSolver.profStop(15);
+            StaticOceanSolver.profStart(16);
+            st.itd.syncCell(st, js);   // ★ 2026-12-14：逐格同步（原全网格版在逐格路径里）
             st.fsd.reconcile(st, js);
+            StaticOceanSolver.profStop(16);
             // ★ 2026-12-11（P23 极区表面收支）：把 1-D 边界层接进 **PHASE2 的实际路径**。
             //   为什么必须接：`advanceBoundaryLayer` 原来只在 legacy 冰分支里调用，而生产走 PHASE2
             //   ⟹ 实测 ABL_ADV_CALLS=0，边界层**从未被推进**，`atmo()` 永远读它的初值（= 气候基线 Ta）。
@@ -3891,13 +6568,23 @@ public final class AdvectionDiffusionSolver {
             double qEdge = delta > 0.0 ? OceanConstants.K_WATER * dTedge / delta : 0.0;
             double loss = st.fsd.lateralMelt(js, qEdge, dtSub);
             if (loss > 0.0) {
+                double pLatSalt0 = st.itd.hasThermoState()
+                        ? st.itd.thermoTotalIceSaltKgM2(js) : 0.0;
+                double pLatVol0 = st.itd.hasThermoState()
+                        ? st.itd.thermoTotalIceVolumeM(js) : 0.0;
                 st.itd.applyLateralLoss(js, loss);
-                st.itd.syncToState(st);
+                st.itd.syncCell(st, js);   // ★ 2026-12-14：逐格同步（原全网格版在逐格路径里）
+                if (st.itd.hasThermoState()) {
+                    double saltOut = pLatSalt0 - st.itd.thermoTotalIceSaltKgM2(js);
+                    double massOut = OceanConstants.RHO_ICE
+                            * (pLatVol0 - st.itd.thermoTotalIceVolumeM(js));
+                    addBulkIceExchange(st, js, massOut - saltOut, saltOut, SEASON_SECONDS);
+                }
             }
             double residual = tf - tbarNew;
             if (residual > lastPhase2ResidualMaxK) lastPhase2ResidualMaxK = residual;
         }
-        st.itd.syncToState(st);
+        st.itd.syncCell(st, js);   // ★ 2026-12-14：逐格同步（原全网格版在逐格路径里）
         return true;
     }
 
@@ -3917,6 +6604,10 @@ public final class AdvectionDiffusionSolver {
     public static long lastPhase2Events = 0L;
     /** Pre-Phase2 ice thickness per cell, for the salt-flux total. */
     static double[] phase2IceStart = new double[0];
+    /** Pre-Phase2 snow-ice (fresh) thickness per cell, paired with {@link #phase2IceStart}. */
+    static double[] phase2FreshStart = new double[0];
+    /** Season snow→ice accumulator at phase-2 entry, to separate snow2ice from ocean exchange. */
+    static double[] phase2SnowStart = new double[0];
     /** Diagnostic-only: -Deoh.phase2=true. Default false => bitwise unchanged. */
     // ★ 2026-12-07（世界定义 v1）：Phase-2 冰物理成为**默认**（世界设定，见 World.ICE_PHASE2）；
     //   系统属性仍可强制打开（-Deoh.phase2=true），用于诊断臂。

@@ -41,6 +41,8 @@ public final class PrognosticT {
      * 与本项是两条独立通道。
      */
     public static boolean FREEZE_LEDGER_ON = false;
+    /** 诊断/同步耦合实验：跳过 T 的 Tf 钳制，交给后续 phase2 表面步处理冻结。 */
+    public static boolean SKIP_FREEZE_CLAMP = Boolean.getBoolean("eoh.p2noclamp");
     public static final double L_FUSION = 3.3355e5;
     public static final double RHO_ICE = 916.8;
     /** 累计内部结冰的等效厚度 [m]（对各格点求和，**不是**面积平均）。 */
@@ -73,11 +75,22 @@ public final class PrognosticT {
 
     public static double run(OceanGrid g, OceanState st, double[] surfaceT, double[] src,
                              double seasonSeconds, int substeps) {
+        return run(g, st, surfaceT, src, seasonSeconds, substeps, SKIP_FREEZE_CLAMP);
+    }
+
+    /** 同步 T/表面方案用：跳过 Tf 钳制，把冻结/潜热交给紧随其后的 phase2 表面步。 */
+    public static double runSkipFreezeClamp(OceanGrid g, OceanState st, double[] surfaceT, double[] src,
+                                            double seasonSeconds, int substeps) {
+        return run(g, st, surfaceT, src, seasonSeconds, substeps, true);
+    }
+
+    public static double run(OceanGrid g, OceanState st, double[] surfaceT, double[] src,
+                             double seasonSeconds, int substeps, boolean skipClamp) {
         // ★ 2026-11-17（P3 第 5c）：KPP 打开时走【逐列隐式】垂向扩散（显式版实测不稳定：
         //   dt·Kt/dz² ≈ 10，见交接文档 §20）。默认 OFF 时**根本不进这个分支**，
         //   下面的原实现一个字节都没动 ⟹ 逐位不变（NIDEM 7FDE43B7C67DA7B2 为证）。
         if (KppBoundaryLayer.ON && KppBoundaryLayer.isReady()) {
-            return runImplicitVertical(g, st, surfaceT, src, seasonSeconds, substeps);
+            return runImplicitVertical(g, st, surfaceT, src, seasonSeconds, substeps, skipClamp);
         }
         int nx = g.nx, ny = g.ny, nz = g.nz, n3 = nx * ny * nz;
         // ★ 2026-11-07（R3）：显式通量平流必须满足 CFL；w 来自连续方程时尤其关键。
@@ -249,7 +262,7 @@ public final class PrognosticT {
                         // ★ 2026-11-03（stage 3 接入 progn T）：T≥Tf(S)，子步内钳制。
                         // ★ 2026-11-04（A3）：钳制同时做【潜热记账】（{@link #FREEZE_LEDGER_ON}）。
                         double tf = FreezingPoint.kelvin(st.s[q]);
-                        if (v < tf) {
+                        if (!skipClamp && v < tf) {
                             double deficit = tf - v;
                             LAST_DEFICIT += deficit;
                             if (DeepBudget.ON && k < g.wetLayers[g.idx(i, j)])
@@ -301,7 +314,8 @@ public final class PrognosticT {
      * 打开 KPP 时这些诊断会缺项，已在交接文档记账。
      */
     private static double runImplicitVertical(OceanGrid g, OceanState st, double[] surfaceT,
-                                              double[] src, double seasonSeconds, int substeps) {
+                                              double[] src, double seasonSeconds, int substeps,
+                                              boolean skipClamp) {
         int nx = g.nx, ny = g.ny, nz = g.nz, n3 = nx * ny * nz;
         // ★★ 2026-12-11（F-3，数值稳定性）：CFL 自适应子步**无条件生效**。
         //   旧写法只在 R3 动量打开时才算 CFL，而 R3 生产上默认关 ⟹ 显式平流固定 30 子步，
@@ -404,7 +418,7 @@ public final class PrognosticT {
                         double v = tn[q];
                         if (k > 0) {
                             double tf = FreezingPoint.kelvin(st.s[q]);
-                            if (v < tf) v = tf;          // 只钳制；不做潜热记账（见 javadoc）
+                            if (!skipClamp && v < tf) v = tf;          // 只钳制；不做潜热记账（见 javadoc）
                         }
                         if (!Double.isFinite(v)) v = st.t[q];
                         maxd = Math.max(maxd, Math.abs(v - st.t[q]));

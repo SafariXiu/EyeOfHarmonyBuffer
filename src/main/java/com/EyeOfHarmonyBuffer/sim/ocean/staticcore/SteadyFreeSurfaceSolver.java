@@ -12,14 +12,7 @@ import com.EyeOfHarmonyBuffer.sim.ocean.SeaSurfaceForcing;
  * 这是稳态线性自由水面近似，不含时间步/重力波 CFL。
  */
 public final class SteadyFreeSurfaceSolver {
-    /**
-     * ★★★ 2026-11-20（审计修复，**默认 ON**）：free-surface 求解后**逐行除去净经向体积输运**。
-     *
-     * <p>为什么必须有：`dv = ∂φ/∂y` 加在每一层，而 `Σ_i dv_i = ∂/∂y(∮φ dx)` 一般不为 0，
-     * 会在每个纬度圈上造出一条全海盆的净输运（实测 +31.3° = +140.7 Sv）。闭合海盆里它必须为 0。
-     *
-     * <p>这不是新物理、没有新常数：只把 velocity 的纬向平均（= 那条假输运）扣掉。
-     */
+    /** Legacy probe compatibility only; production no longer uses a post-hoc row correction. */
     public static boolean CLOSE_MERIDIONAL = true;
 
     public static final double RHO = 1027.8;
@@ -46,47 +39,125 @@ public final class SteadyFreeSurfaceSolver {
 
     public static Result solve(OceanGrid g, OceanState st, SeaSurfaceForcing f, double theta) {
         int nx = g.nx, ny = g.ny;
-        double dx = g.dx, dy = g.dy;
+        int n2 = nx * ny;
         double hTotal = 0.0;
         for (double z : g.dz) hTotal += z;
-        double[] src = new double[nx * ny];
-        double mean = 0.0;
-        double areaSum = 0.0;
-        int n = 0;
+
+        double[] phi = new double[n2];
+        int[] itOut = new int[1];
+        double[] relOut = new double[1];
+        // Single Neumann pressure pass.  (An alternating potential-pass / row-mean removal
+        // loop was tested and oscillated; the harmonic constraint needs a face-consistent
+        // free-surface discretization, not a cell-level alternating projection.)
+        applyPotentialPass(g, st, phi, itOut, relOut);
+        double maxNet = maxRowNetV(g, st);
+        System.out.println(String.format(java.util.Locale.ROOT,
+                "FS_DBG cg it=%d rel=%.3e maxNetV=%.6e Sv",
+                itOut[0], relOut[0], maxNet / 1.0e6));
+        System.out.flush();
+
+        double etaMin = 1e30, etaMax = -1e30;
+        double etaSum = 0.0; int etaN = 0;
         for (int j = 1; j < ny - 1; j++) {
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
-                int uE = st.idx(g.eastOf(i), j, 0), uW = st.idx(g.westOf(i), j, 0);
-                int vN = st.idx(i, j + 1, 0), vS = st.idx(i, j - 1, 0);
-                // REP-METRIC: spherical divergence.
+                int q = j * nx + i;
+                double dT = st.t[st.idx(i, j, 0)] - T_REF;
+                double dS = st.s[st.idx(i, j, 0)] - S_REF;
+                double etaSteric = hTotal * (ALPHA * dT - BETA * dS);
+                double eta = -R_FRICTION * phi[q] / G + etaSteric;
+                st.eta[q] = eta;
+                etaSum += eta; etaN++;
+            }
+        }
+        double etaMean = etaN > 0 ? etaSum / etaN : 0.0;
+        for (int j = 1; j < ny - 1; j++) {
+            for (int i = 0; i < nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int q = j * nx + i;
+                st.eta[q] -= etaMean;
+                etaMin = Math.min(etaMin, st.eta[q]);
+                etaMax = Math.max(etaMax, st.eta[q]);
+            }
+        }
+        return new Result(itOut[0], relOut[0], etaMin, etaMax);
+    }
+
+    /** One Neumann pressure-projection pass; applies du/dv to cell velocities. */
+    private static void applyPotentialPass(OceanGrid g, OceanState st, double[] phi,
+                                           int[] itOut, double[] relOut) {
+        int nx = g.nx, ny = g.ny;
+        double dx = g.dx, dy = g.dy;
+        int n2 = nx * ny;
+        java.util.Arrays.fill(phi, 0.0);
+        buildFacesFromCells(g, st);
+        double[] src = new double[n2];
+        for (int j = 1; j < ny - 1; j++) {
+            for (int i = 0; i < nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int iE = g.eastOf(i), iW = g.westOf(i);
+                int q0 = st.idx(i, j, 0);
                 double cj = Math.max(1.0e-6, g.cosLat(j));
                 double cn = (j == ny - 2) ? 0.0 : 0.5 * (g.cosLat(j) + g.cosLat(j + 1));
                 double cs = (j == 1) ? 0.0 : 0.5 * (g.cosLat(j) + g.cosLat(j - 1));
-                double div = (st.u[uE] - st.u[uW]) / (2.0 * dx * cj)
-                           + (cn * st.v[vN] - cs * st.v[vS]) / (2.0 * dy * cj);
-                // ★ P4 实验（delta）：淡水不再从自由面的水平散度注入 —— 改由表面体积通量
-                //   (VelocityProjection.FW_SURF_KGM2S) 施加，故这里只保留风生/正压散度。
+                double uE = g.isWet(iE, j, 0) ? st.uF[q0] : 0.0;
+                double uW = g.isWet(iW, j, 0) ? st.uF[st.idx(iW, j, 0)] : 0.0;
+                double vN = (j + 1 <= ny - 2 && g.isWet(i, j + 1, 0)) ? st.vF[q0] : 0.0;
+                double vS = (j - 1 >= 1 && g.isWet(i, j - 1, 0)) ? st.vF[st.idx(i, j - 1, 0)] : 0.0;
+                double div = (uE - uW) / (dx * cj)
+                           + (cn * vN - cs * vS) / (dy * cj);
                 src[j * nx + i] = -div;
-                double ar = g.cellAreaM2(j);
-                mean += ar * src[j * nx + i];
-                n += 1;
-                areaSum += ar;
             }
         }
-        if (areaSum > 0) mean /= areaSum;
-        // 周期 x 的泊松可解性：去掉源的平均。
+        // Neumann potential: each connected wet component needs its own area-weighted mean removed.
+        int[] comp = new int[n2];
+        java.util.Arrays.fill(comp, -1);
+        int nComp = 0;
+        int[] stack = new int[n2];
         for (int j = 1; j < ny - 1; j++)
-            for (int i = 0; i < nx; i++)
-                if (g.isWet(i, j)) src[j * nx + i] -= mean;
+            for (int i = 0; i < nx; i++) {
+                int s0 = j * nx + i;
+                if (!g.isWet(i, j) || comp[s0] >= 0) continue;
+                int top = 0; stack[top++] = s0; comp[s0] = nComp;
+                while (top > 0) {
+                    int c = stack[--top];
+                    int jj = c / nx, ii = c % nx;
+                    int iw = g.westOf(ii), ie = g.eastOf(ii);
+                    int[] cand = {
+                        jj * nx + iw, jj * nx + ie,
+                        (jj - 1 >= 1) ? (jj - 1) * nx + ii : -1,
+                        (jj + 1 <= ny - 2) ? (jj + 1) * nx + ii : -1
+                    };
+                    for (int cc : cand) {
+                        if (cc < 0) continue;
+                        int j2 = cc / nx;
+                        if (!g.isWet(cc % nx, j2) || comp[cc] >= 0) continue;
+                        comp[cc] = nComp; stack[top++] = cc;
+                    }
+                }
+                nComp++;
+            }
+        double[] cSum = new double[nComp], cArea = new double[nComp];
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++) {
+                int c = j * nx + i;
+                if (!g.isWet(i, j)) continue;
+                double ar = g.cellAreaM2(j);
+                cSum[comp[c]] += ar * src[c];
+                cArea[comp[c]] += ar;
+            }
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++) {
+                int c = j * nx + i;
+                if (!g.isWet(i, j)) continue;
+                if (cArea[comp[c]] > 0) src[c] -= cSum[comp[c]] / cArea[comp[c]];
+            }
 
-        double[] phi = new double[nx * ny];
-        // ★ 2026-11-29（S2）：自由面泊松换 PCG —— 球面算子 + 面积加权内积 + 对角预条件。
-        //   原 SOR 在球面算子上 5000 次只到 res≈1.4e-2，到不了 1e-6，更到不了 1e-10。
-        double[] rr = new double[nx * ny], zz = new double[nx * ny];
-        double[] pp = new double[nx * ny], ap = new double[nx * ny];
+        double[] rr = new double[n2], zz = new double[n2];
+        double[] pp = new double[n2], ap = new double[n2];
         double[] aw = new double[ny], bw = new double[ny];
         double[] cnw = new double[ny], csw = new double[ny];
-        double[] areaW = new double[ny], diagW = new double[ny];
+        double[] areaW = new double[ny];
         for (int j = 0; j < ny; j++) {
             double cj = Math.max(1.0e-6, g.cosLat(j));
             cnw[j] = (j == ny - 2) ? 0.0 : 0.5 * (g.cosLat(j) + g.cosLat(Math.min(ny - 1, j + 1)));
@@ -94,13 +165,23 @@ public final class SteadyFreeSurfaceSolver {
             aw[j] = 1.0 / (dx * dx * cj * cj);
             bw[j] = 1.0 / (dy * dy * cj);
             areaW[j] = g.cellAreaM2(j);
-            diagW[j] = 2.0 * aw[j] + bw[j] * (cnw[j] + csw[j]);
         }
+        double[] diagC = new double[n2];
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int c = j * nx + i;
+                double dg = aw[j] * ((g.isWet(g.westOf(i), j) ? 1 : 0)
+                                    + (g.isWet(g.eastOf(i), j) ? 1 : 0))
+                          + bw[j] * (cnw[j] * ((j + 1 <= ny - 2 && g.isWet(i, j + 1)) ? 1 : 0)
+                                   + csw[j] * ((j - 1 >= 1 && g.isWet(i, j - 1)) ? 1 : 0));
+                diagC[c] = Math.max(dg, 1.0e-30);
+            }
         double b2 = 0.0;
         for (int j = 1; j < ny - 1; j++)
             for (int i = 0; i < nx; i++) {
                 int c = j * nx + i;
-                if (!g.isWet(i, j)) { phi[c] = 0.0; rr[c] = 0.0; continue; }
+                if (!g.isWet(i, j)) { rr[c] = 0.0; continue; }
                 rr[c] = src[c];
                 b2 += areaW[j] * rr[c] * rr[c];
             }
@@ -109,22 +190,24 @@ public final class SteadyFreeSurfaceSolver {
             for (int i = 0; i < nx; i++) {
                 int c = j * nx + i;
                 if (!g.isWet(i, j)) continue;
-                zz[c] = rr[c] / diagW[j];
+                zz[c] = rr[c] / diagC[c];
                 pp[c] = zz[c];
                 rz += areaW[j] * rr[c] * zz[c];
             }
         int it = 0;
-        double rel = 1.0;
+        if (!Double.isFinite(b2+rz)) throw new ArithmeticException("non-finite free-surface input");
+        double rel = b2==0 ? 0 : 1;
         double b2s = Math.max(1.0e-300, b2);
-        for (; it < 2000; it++) {
+        for (; b2>0 && it < 2000; it++) {
             for (int j = 1; j < ny - 1; j++)
                 for (int i = 0; i < nx; i++) {
                     int c = j * nx + i;
                     if (!g.isWet(i, j)) { ap[c] = 0.0; continue; }
-                    double wv = pp[j * nx + (g.westOf(i))];
-                    double ev = pp[j * nx + (g.eastOf(i))];
-                    double sv = pp[(j - 1) * nx + i];
-                    double nv = pp[(j + 1) * nx + i];
+                    int iW = g.westOf(i), iE = g.eastOf(i);
+                    double wv = g.isWet(iW, j) ? pp[j * nx + iW] : pp[c];
+                    double ev = g.isWet(iE, j) ? pp[j * nx + iE] : pp[c];
+                    double sv = (j - 1 >= 1 && g.isWet(i, j - 1)) ? pp[(j - 1) * nx + i] : pp[c];
+                    double nv = (j + 1 <= ny - 2 && g.isWet(i, j + 1)) ? pp[(j + 1) * nx + i] : pp[c];
                     ap[c] = aw[j] * (2.0 * pp[c] - ev - wv)
                           + bw[j] * ((cnw[j] + csw[j]) * pp[c] - cnw[j] * nv - csw[j] * sv);
                 }
@@ -147,13 +230,14 @@ public final class SteadyFreeSurfaceSolver {
                     rn2 += areaW[j] * rr[c] * rr[c];
                 }
             rel = Math.sqrt(rn2 / b2s);
+            if (!Double.isFinite(rel)) throw new ArithmeticException("non-finite free-surface residual");
             if (rel < 1.0e-10) break;
             double rzN = 0.0;
             for (int j = 1; j < ny - 1; j++)
                 for (int i = 0; i < nx; i++) {
                     if (!g.isWet(i, j)) continue;
                     int c = j * nx + i;
-                    zz[c] = rr[c] / diagW[j];
+                    zz[c] = rr[c] / diagC[c];
                     rzN += areaW[j] * rr[c] * zz[c];
                 }
             double beta = rzN / rz;
@@ -165,71 +249,101 @@ public final class SteadyFreeSurfaceSolver {
                     pp[c] = zz[c] + beta * pp[c];
                 }
         }
-        double res = rel;
-        System.out.println("FS_DBG cg it=" + it + " rel=" + rel);
-        System.out.flush();
-        double etaMin = 1e30, etaMax = -1e30;
-        double etaSum = 0.0; int etaN = 0;
-        for (int j = 1; j < ny - 1; j++) {
-            for (int i = 0; i < nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                int q = j * nx + i;
-                double dT = st.t[st.idx(i, j, 0)] - T_REF;
-                double dS = st.s[st.idx(i, j, 0)] - S_REF;
-                double etaSteric = hTotal * (ALPHA * dT - BETA * dS);
-                double eta = -R_FRICTION * phi[q] / G + etaSteric;
-                st.eta[q] = eta;
-                etaSum += eta; etaN++;
-                int uE = st.idx(g.eastOf(i), j, 0), uW = st.idx(g.westOf(i), j, 0);
-                int vN = st.idx(i, j + 1, 0), vS = st.idx(i, j - 1, 0);
-                double du = (phi[g.idx(g.eastOf(i), j)] - phi[g.idx(g.westOf(i), j)]) / (2.0 * dx);
-                double dv = (phi[g.idx(i, j + 1)] - phi[g.idx(i, j - 1)]) / (2.0 * dy);
-                for (int k = 0; k < g.nz; k++) {
-                    int qq = st.idx(i, j, k);
-                    if (!DIAG_NO_ETA_VEL) {
-                        st.u[qq] += du;
-                        st.v[qq] += dv;
-                    }
-                }
-            }
-        }
-        // ★★★ 2026-11-20（用户裁决：这是修复，默认 ON）：**经向体积闭合**。
-        //   本循环把 dv = ∂φ/∂y 加到每一层；沿一整圈 x 求和时 Σ_i dv_i = ∂/∂y(∮φ dx) 一般不为 0，
-        //   于是每个纬度圈都被加进一条「全海盆一起往北/往南」的净输运（实测 +31.3° 达 +140.7 Sv）。
-        //   闭合海盆里这条净输运必须为 0（只能由 E−P 平衡，量级 1e-4 Sv）⟹ 逐行扣掉它的纬向平均。
-        if (CLOSE_MERIDIONAL) {
-            for (int j = 1; j < ny - 1; j++) {
-                double net = 0.0, area = 0.0;
+        itOut[0] = it; relOut[0] = rel;
+        if (!DIAG_NO_ETA_VEL) {
+            for (int j = 1; j < ny - 1; j++)
                 for (int i = 0; i < nx; i++) {
                     if (!g.isWet(i, j)) continue;
-                    for (int k = 0; k < g.nz; k++) {
+                    int iW = g.westOf(i), iE = g.eastOf(i);
+                    int wl = g.wetLayers[g.idx(i, j)];
+                    double cj = Math.max(1.0e-6, g.cosLat(j));
+                    for (int k = 0; k < wl; k++) {
                         int qq = st.idx(i, j, k);
-                        if (!Double.isFinite(st.v[qq])) continue;
-                        net += st.v[qq] * g.dx * g.dz[k];
-                        area += g.dx * g.dz[k];
+                        if (g.isWet(iE, j, k))
+                            st.uF[qq] -= (phi[j * nx + iE] - phi[j * nx + i]) / (dx * cj);
+                        if (j + 1 <= ny - 2 && g.isWet(i, j + 1, k))
+                            st.vF[qq] -= (phi[(j + 1) * nx + i] - phi[j * nx + i]) / dy;
                     }
                 }
-                if (area <= 0.0) continue;
-                double vbar = net / area;
+            // Face velocities are the conserved object; rebuild cell velocities from them.
+            for (int j = 1; j < ny - 1; j++)
                 for (int i = 0; i < nx; i++) {
                     if (!g.isWet(i, j)) continue;
-                    for (int k = 0; k < g.nz; k++) {
+                    int iW = g.westOf(i), iE = g.eastOf(i);
+                    int wl = g.wetLayers[g.idx(i, j)];
+                    for (int k = 0; k < wl; k++) {
                         int qq = st.idx(i, j, k);
-                        if (Double.isFinite(st.v[qq])) st.v[qq] -= vbar;
+                        double ue = g.isWet(iE, j, k) ? st.uF[qq] : 0.0;
+                        double uw = g.isWet(iW, j, k) ? st.uF[st.idx(iW, j, k)] : 0.0;
+                        double vn = (j + 1 <= ny - 2 && g.isWet(i, j + 1, k)) ? st.vF[qq] : 0.0;
+                        double vs = (j - 1 >= 1 && g.isWet(i, j - 1, k)) ? st.vF[st.idx(i, j - 1, k)] : 0.0;
+                        st.u[qq] = 0.5 * (ue + uw);
+                        st.v[qq] = 0.5 * (vn + vs);
                     }
+                }
+        }
+    }
+
+    private static void buildFacesFromCells(OceanGrid g, OceanState st) {
+        int nx = g.nx, ny = g.ny;
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int iE = g.eastOf(i), wl = g.wetLayers[g.idx(i, j)];
+                for (int k = 0; k < wl; k++) {
+                    int q = st.idx(i, j, k);
+                    st.uF[q] = g.isWet(iE, j, k) ? 0.5 * (st.u[q] + st.u[st.idx(iE, j, k)]) : 0.0;
+                    st.vF[q] = (j + 1 <= ny - 2 && g.isWet(i, j + 1, k))
+                            ? 0.5 * (st.v[q] + st.v[st.idx(i, j + 1, k)]) : 0.0;
+                }
+            }
+    }
+
+
+    private static double maxRowNetV(OceanGrid g, OceanState st) {
+        int nx = g.nx, ny = g.ny;
+        double maxNet = 0.0;
+        for (int j = 1; j < ny - 1; j++) {
+            double net = 0.0;
+            for (int i = 0; i < nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int wl = g.wetLayers[g.idx(i, j)];
+                double ar = g.dx * g.cosLat(j);
+                for (int k = 0; k < wl; k++) {
+                    double v = st.v[st.idx(i, j, k)];
+                    if (Double.isFinite(v)) net += v * ar * g.dz[k];
+                }
+            }
+            if (Math.abs(net) > Math.abs(maxNet)) maxNet = net;
+        }
+        return maxNet;
+    }
+
+    private static void subtractRowMeanV(OceanGrid g, OceanState st) {
+        int nx = g.nx, ny = g.ny;
+        for (int j = 1; j < ny - 1; j++) {
+            double net = 0.0, area = 0.0;
+            for (int i = 0; i < nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int wl = g.wetLayers[g.idx(i, j)];
+                double ar = g.dx * g.cosLat(j);
+                for (int k = 0; k < wl; k++) {
+                    int q = st.idx(i, j, k);
+                    if (!Double.isFinite(st.v[q])) continue;
+                    net += st.v[q] * ar * g.dz[k];
+                    area += ar * g.dz[k];
+                }
+            }
+            if (area <= 0.0) continue;
+            double vbar = net / area;
+            for (int i = 0; i < nx; i++) {
+                if (!g.isWet(i, j)) continue;
+                int wl = g.wetLayers[g.idx(i, j)];
+                for (int k = 0; k < wl; k++) {
+                    int q = st.idx(i, j, k);
+                    if (Double.isFinite(st.v[q])) st.v[q] -= vbar;
                 }
             }
         }
-        double etaMean = etaN > 0 ? etaSum / etaN : 0.0;
-        for (int j = 1; j < ny - 1; j++) {
-            for (int i = 0; i < nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                int q = j * nx + i;
-                st.eta[q] -= etaMean;
-                etaMin = Math.min(etaMin, st.eta[q]);
-                etaMax = Math.max(etaMax, st.eta[q]);
-            }
-        }
-        return new Result(it, res, etaMin, etaMax);
     }
 }

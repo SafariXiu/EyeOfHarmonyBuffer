@@ -20,6 +20,12 @@ public final class OceanConstants {
      * 见 工作目录/长期/水与冰的比热-文献取值-2026-12-02.md。
      */
     public static final double C_OCEAN = 3985.0;
+    /**
+     * 淡水定压比热 J/(kg K)，0 °C 附近。
+     * 出处：工作目录/长期/水与冰的比热-文献取值-2026-12-02.md（0 °C ≈4219；CRC/工程手册；
+     * 不套用海水 C_OCEAN）。仅用于表面新鲜融水层，不用于海水/卤水。
+     */
+     public static final double CP_FRESH = 4219.0;
     /** 混合层厚度 m。 */
     public static final double H_MIXED = 50.0;
 
@@ -59,6 +65,12 @@ public final class OceanConstants {
     public static final double RHO_SNOW = 330.0;
     /** 雪导热率 W/(m K)（Icepack icepack_parameters.F90 ksno=0.30）。 */
     public static final double K_SNOW = 0.30;
+    /**
+     * 海水中 NaCl 的分子扩散系数 m²/s（0°C、1.0 N）。
+     * 来源：Proc. R. Soc. A 103 (1923) 260 表：NaCl 1.0N, 0°C, D=0.778×10^-5 cm²/s
+     * = 7.78e-10 m²/s。用于冰内卤水层的物理盐扩散；不是拟合系数。
+     */
+    public static final double D_SALT_BRINE = 7.78e-10;
     /** 淡水密度 kg/m^3（SI 常用值；用于 snowfall 的 m <-> kg/m2 换算）。 */
     public static final double RHO_FRESH = 1000.0;
     /** 雨/雪分配：全雪温度 K（0 C）。 */

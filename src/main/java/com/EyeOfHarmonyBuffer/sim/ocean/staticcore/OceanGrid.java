@@ -229,6 +229,10 @@ public final class OceanGrid {
         System.arraycopy(st.mixedLayerDepth, js, st.mixedLayerDepth, jd, n2);
         System.arraycopy(st.iceSaltFlux, js, st.iceSaltFlux, jd, n2);
         System.arraycopy(st.snowMeltFlux, js, st.snowMeltFlux, jd, n2);
+        System.arraycopy(st.iceFreshThickness, js, st.iceFreshThickness, jd, n2);
+        System.arraycopy(st.iceFreshFlux, js, st.iceFreshFlux, jd, n2);
+        System.arraycopy(st.iceReturnFreshWater, js, st.iceReturnFreshWater, jd, n2);
+        System.arraycopy(st.snowToIceSeason, js, st.snowToIceSeason, jd, n2);
         System.arraycopy(st.iceSurfaceTemp, js, st.iceSurfaceTemp, jd, n2);
         System.arraycopy(st.meltPondArea, js, st.meltPondArea, jd, n2);
         System.arraycopy(st.meltPondDepth, js, st.meltPondDepth, jd, n2);
@@ -241,6 +245,7 @@ public final class OceanGrid {
             System.arraycopy(st.itd.area[c], js, st.itd.area[c], jd, n2);
             System.arraycopy(st.itd.volume[c], js, st.itd.volume[c], jd, n2);
             System.arraycopy(st.itd.snow[c], js, st.itd.snow[c], jd, n2);
+            System.arraycopy(st.itd.fresh[c], js, st.itd.fresh[c], jd, n2);
         }
     }
 

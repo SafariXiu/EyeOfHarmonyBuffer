@@ -6,7 +6,7 @@ import com.EyeOfHarmonyBuffer.sim.world.WorldContract;
 /**
  * F5 最小正压风生环流 solver（J1 起步）。
  *
- * <p>方程：curl(tau)/(rho0*H) = del2(psi)，u=-dpsi/dy，v=dpsi/dx。
+ * <p>curl(tau)/(rho0 H) = r Laplacian(psi) + beta dpsi/dx; u=-dpsi/dy, v=dpsi/dx.
  * x 周期、y 墙、LandV3 mask；psi=0 于陆地/墙。
  * rho0=1027.8 kg/m3（Stocker 1992 / ClimberOcean）；H=sum(dz)。
  */
@@ -49,16 +49,7 @@ public final class BarotropicSolver {
      * 「风旋度 ⟶ 正压流函数」这条链（符号 + 接线都在里面）。
      */
     public static double[] LAST_CURL;
-    /** ★ 2026-12-08（诊断，默认不读）：最近一次正压求解的迭代数与残差。 */
-    /**
-     * ★ 2026-12-08（A/B 诊断臂，默认 0 = 旧判据）：正压 SOR 的**相对**收敛容差。
-     *
-     * <p>旧判据是绝对 `residual < 1e-12`，而 ψ 的量级 ~1.4e4 ⟹ 相当于要求 **7e-17 相对**——
-     * 在 double 的浮点地板上，于是每次求解都跑满上万次扫描（实测 21,142 次）。
-     *
-     * <p>设成 &gt;0 时判据变为 `residual &lt; BARO_RTOL * max(1, max|ψ|)`。
-     * <b>只用于 A/B</b>：默认 0 保持生产行为逐位不变；采纳前必须证明解的变化可忽略。
-     */
+    /** Relative infinity norm of the equation residual; 0 selects the default 1e-12. */
     public static double BARO_RTOL = 0.0;
 
     /** 诊断：每 2000 次扫描打印一次残差，用来看「收敛慢」还是「卡死」。默认关。 */
@@ -178,52 +169,53 @@ public final class BarotropicSolver {
                 }
             }
         }
-        double residual = 0.0;
-        int iter = 0;
-        int maxIter = 50000;
-        // ★ 2026-12-08（guard-row 全周期）：接缝守卫行的 psi 必须先同步，否则首轮扫描会把接缝当墙。
-        if (g.zSeam) {
-            System.arraycopy(psi, (ny - 2) * nx, psi, 0, nx);
-            System.arraycopy(psi, 1 * nx, psi, (ny - 1) * nx, nx);
+        LAST_RESID = Double.NaN;
+        if (!(dx>0 && dy>0 && h>0 && SOR_OMEGA>0) || !Double.isFinite(dx+dy+h+SOR_OMEGA))
+            throw new IllegalArgumentException("invalid barotropic grid or relaxation");
+        for (double v : rhs) if (!Double.isFinite(v)) throw new ArithmeticException("non-finite wind curl");
+        Operator op = new Operator(g,openX);
+        double[] boundary = psi.clone(), b = new double[n2];
+        // Solve for a correction with homogeneous boundary values. A = -r Laplacian - beta Dx.
+        op.apply(boundary,b);
+        double scale=0;
+        for (int q=0;q<n2;q++) {
+            b[q]=op.free[q] ? -rhs[q]-b[q] : 0;
+            scale=Math.max(scale,Math.abs(b[q]));
         }
-        double psiMax = 0.0;
-        for (; iter < maxIter; iter++) {
-            residual = 0.0;
-            psiMax = 0.0;
-            for (int j = 1; j < ny - 1; j++) {
-                double beta = WorldContract.betaForLatitude(g.latAt(j));
-                double dxc = g.dx * g.cosLat(j);   // 2026-12-07: 几何唯一入口（PLANE ⟹ 1）
-                for (int i = openX ? 1 : 0; i < (openX ? nx - 1 : nx); i++) {
-                    if (!g.isWet(i, j)) { psi[j * nx + i] = 0.0; continue; }
-                    double w = g.isWet(i - 1, j)
-                            ? psi[j * nx + (openX ? i - 1 : (i - 1 + nx) % nx)] : 0.0;
-                    double e = g.isWet(i + 1, j)
-                            ? psi[j * nx + (openX ? i + 1 : (i + 1) % nx)] : 0.0;
-                    double s = g.isWet(i, j - 1) ? psi[(j - 1) * nx + i] : 0.0;
-                    double nn = g.isWet(i, j + 1) ? psi[(j + 1) * nx + i] : 0.0;
-                    // Stommel: central beta + bottom friction, Jacobi under-relaxation.
-                    double rr = R_FRICTION;
-                    double target = (rr / (dxc * dxc) * (w + e + s + nn)
-                                   + beta / (2.0 * dxc) * (e - w)
-                                   - rhs[j * nx + i]) / (4.0 * rr / (dxc * dxc));
-                    double old = psi[j * nx + i];
-                    double nv = old + SOR_OMEGA * (target - old);
-                    psi[j * nx + i] = nv;
-                    double d = Math.abs(nv - old);
-                    if (d > residual) residual = d;
-                    double av = Math.abs(nv);
-                    if (av > psiMax) psiMax = av;
+        if (!Double.isFinite(scale)) throw new ArithmeticException("invalid barotropic RHS");
+        double[] correction=new double[n2], work=new double[n2];
+        final double tol=BARO_RTOL>0 ? BARO_RTOL : 1e-12;
+        if (!Double.isFinite(BARO_RTOL) || BARO_RTOL<0 || tol>=1) throw new IllegalArgumentException("invalid BARO_RTOL");
+        int iter=0;
+        double residual=scale==0 ? 0 : 1;
+        boolean force=Boolean.getBoolean("eoh.baroTestFallback");
+        if (scale>0 && !force) {
+            sweep: for (;iter<50000 && residual>tol;iter++) {
+                for (int q=nx;q<n2-nx;q++) if (op.free[q]) {
+                    double next=correction[q]+SOR_OMEGA*(b[q]-op.row(correction,q))/op.diag[q/nx];
+                    if (!Double.isFinite(next)) break sweep;
+                    correction[q]=next;
+                }
+                if (iter%16==0 || iter==49999) {
+                    residual=op.relative(correction,b,work,scale);
+                    if (BARO_TRACE && iter%2000==0) System.out.println("BARO_TRACE iter="+iter+" rel="+residual);
+                    if (!Double.isFinite(residual) || residual>1.0/Math.sqrt(Math.ulp(1.0))) break;
                 }
             }
-            if (g.zSeam) {
-                // 每轮扫描后同步守卫行 ⟹ 下一次扫描看到的是周期邻点，不是 psi=0 的墙。
-                System.arraycopy(psi, (ny - 2) * nx, psi, 0, nx);
-                System.arraycopy(psi, 1 * nx, psi, (ny - 1) * nx, nx);
-            }
-            if (BARO_TRACE && (iter % 2000) == 0)
-                System.out.println("BARO_TRACE iter=" + iter + " resid=" + residual + " psiMax=" + psiMax);
-            double tolJ = (BARO_RTOL > 0.0) ? BARO_RTOL * Math.max(1.0, psiMax) : 1.0e-12;
-            if (residual < tolJ) break;
+        }
+        if (residual>tol || !Double.isFinite(residual)) {
+            java.util.Arrays.fill(correction,0);
+            int used=bicgstabBaro(op,b,correction,20000,tol);
+            residual=op.relative(correction,b,work,scale);
+            if (BARO_TRACE) System.out.println("BARO_FALLBACK it="+used+" rel="+residual);
+            iter+=used;
+        }
+        if (!Double.isFinite(residual) || residual>tol) throw new IllegalStateException(
+                "barotropic solve failed: it="+iter+" relative equation defect="+residual);
+        for (int q=0;q<n2;q++) psi[q]=boundary[q]+correction[q];
+        if (g.zSeam) {
+            System.arraycopy(psi,(ny-2)*nx,psi,0,nx);
+            System.arraycopy(psi,nx,psi,(ny-1)*nx,nx);
         }
 
         st.psi = psi;
@@ -256,8 +248,13 @@ public final class BarotropicSolver {
                     continue;
                 }
                 double dxc = g.dx * g.cosLat(j);   // 2026-12-07: 几何唯一入口（PLANE ⟹ 1）
-                double u = -(psi[g.idx(i, j + 1)] - psi[g.idx(i, j - 1)]) / (2.0 * dy);
-                double v = (psi[g.idx(i + 1, j)] - psi[g.idx(i - 1, j)]) / (2.0 * dxc);
+                double pc = psi[j * nx + i];
+                double pE = g.isWet(i + 1, j) ? psi[j * nx + (i + 1) % nx] : -pc;
+                double pW = g.isWet(i - 1, j) ? psi[j * nx + (i - 1 + nx) % nx] : -pc;
+                double pN = g.isWet(i, j + 1) ? psi[(j + 1) * nx + i] : -pc;
+                double pS = g.isWet(i, j - 1) ? psi[(j - 1) * nx + i] : -pc;
+                double u = -(pN - pS) / (2.0 * dy);
+                double v = (pE - pW) / (2.0 * dxc);
                 for (int k = 0; k < g.nz; k++) {
                     int q = st.idx(i, j, k);
                     st.u[q] = u; st.v[q] = v;
@@ -277,22 +274,19 @@ public final class BarotropicSolver {
                 }
             }
         }
-        // ★ 2026-12-08 修复（allWet 正压不收敛）：欠松弛 Jacobi 对「摩擦/β 比」偏小的网格
-        //   收敛极慢（实测 50000 次扫描后残差仍有 1.5e-2，且 psiMax 从 1.2e4 漂到 1.8e5）。
-        //   这不是物理，是线性求解器能力不足：此处用 BiCGSTAB 兜底（同一个离散算子，只换解法）。
-        //   生产窗口本来就能收敛到 9e-13，不会走到这里，结果逐位不变。
-        double tolFinal = (BARO_RTOL > 0.0) ? BARO_RTOL * Math.max(1.0, psiMax) : 1.0e-12;
-        if (!(residual < tolFinal) && !g.zSeam) {
-            double[] sol = new double[psi.length];
-            double r2 = bicgstabBaro(g, rhs, psi, sol, nx, ny, openX, 20000);
-            if (Double.isFinite(r2) && r2 < residual) {
-                System.arraycopy(sol, 0, psi, 0, psi.length);
-                residual = r2;
-                if (BARO_TRACE) System.out.println("BARO_FALLBACK bicgstab resid=" + r2);
-            }
-        }
+        for (int q=0;q<st.u.length;q++)
+            if (!Double.isFinite(st.u[q]) || !Double.isFinite(st.v[q]))
+                throw new ArithmeticException("non-finite barotropic velocity q="+q);
         LAST_ITERS = iter;
         LAST_RESID = residual;
+        if (BARO_TRACE) {
+            int badPsi=0, badUV=0;
+            for (double p : st.psi) if (!Double.isFinite(p)) badPsi++;
+            for (int q=0; q<st.u.length; q++)
+                if (!Double.isFinite(st.u[q]) || !Double.isFinite(st.v[q])) badUV++;
+            System.out.println("BARO_EXIT iter="+iter+" residual="+residual
+                    +" badPsi="+badPsi+" badUV="+badUV);
+        }
         CALLS++;
         ITER_HIST.addLast(iter);
         while (ITER_HIST.size() > 64) ITER_HIST.removeFirst();
@@ -304,67 +298,73 @@ public final class BarotropicSolver {
         return new Result(st, iter, residual);
     }
 
-    /** 正压离散算子 A·psi（dry 与 j=0/ny-1 为单位行，与 SOR 的分支完全一致）。 */
-    private static void applyBaro(OceanGrid g, double[] psi, double[] out, int nx, int ny, boolean openX) {
-        for (int j = 0; j < ny; j++) {
-            double dxc = g.dx * g.cosLat(j);
-            double beta = WorldContract.betaForLatitude(g.latAt(j));
-            double c0 = 4.0 * R_FRICTION / (dxc * dxc);
-            double c1 = R_FRICTION / (dxc * dxc);
-            double c2 = beta / (2.0 * dxc);
-            for (int i = 0; i < nx; i++) {
-                int q = j * nx + i;
-                if (j == 0 || j == ny - 1 || !g.isWet(i, j)) { out[q] = psi[q]; continue; }
-                double w = g.isWet(i - 1, j) ? psi[j * nx + (openX ? i - 1 : (i - 1 + nx) % nx)] : 0.0;
-                double e = g.isWet(i + 1, j) ? psi[j * nx + (openX ? i + 1 : (i + 1) % nx)] : 0.0;
-                double s = g.isWet(i, j - 1) ? psi[(j - 1) * nx + i] : 0.0;
-                double nn = g.isWet(i, j + 1) ? psi[(j + 1) * nx + i] : 0.0;
-                out[q] = c0 * psi[q] - c1 * (w + e + s + nn) - c2 * (e - w);
+    /** Common stencil for relaxation, Krylov and residual. Dry faces use odd reflection. */
+    private static final class Operator {
+        final OceanGrid grid;
+        final int nx,ny;
+        final boolean[] free;
+        final double[] ax, beta, diag;
+        final double ay;
+        Operator(OceanGrid g,boolean openX) {
+            grid=g; nx=g.nx; ny=g.ny; free=new boolean[nx*ny];
+            ax=new double[ny]; beta=new double[ny]; diag=new double[ny];
+            ay=R_FRICTION/(g.dy*g.dy);
+            for (int j=1;j<ny-1;j++) {
+                double dx=g.dx*g.cosLat(j);
+                ax[j]=R_FRICTION/(dx*dx);
+                beta[j]=WorldContract.betaForLatitude(g.latAt(j))/(2*dx);
+                diag[j]=2*(ax[j]+ay);
+                for (int i=0;i<nx;i++) free[j*nx+i]=g.isWet(i,j) && (!openX || (i>0 && i<nx-1));
             }
+        }
+        double row(double[] x,int q) {
+            int j=q/nx, i=q%nx;
+            int iw=grid.westOf(i), ie=grid.eastOf(i);
+            int js=grid.zSeam && j==1 ? ny-2 : j-1;
+            int jn=grid.zSeam && j==ny-2 ? 1 : j+1;
+            double c=x[q];
+            double w=grid.isWet(iw,j)?x[j*nx+iw]:-c, e=grid.isWet(ie,j)?x[j*nx+ie]:-c;
+            double s=grid.isWet(i,js)?x[js*nx+i]:-c, n=grid.isWet(i,jn)?x[jn*nx+i]:-c;
+            return ax[j]*((c-w)+(c-e))+ay*((c-s)+(c-n))-beta[j]*(e-w);
+        }
+        void apply(double[] x,double[] y) {
+            for (int q=0;q<x.length;q++) y[q]=free[q]?row(x,q):0;
+        }
+        double relative(double[] x,double[] b,double[] work,double scale) {
+            apply(x,work);
+            double max=0;
+            for (int q=0;q<b.length;q++) max=Math.max(max,Math.abs(b[q]-work[q]));
+            return max/scale;
         }
     }
 
-    /** 矩阵-free BiCGSTAB 兜底（同一个离散算子，只换线性解法）。返回绝对残差。 */
-    private static double bicgstabBaro(OceanGrid g, double[] rhs, double[] psi0, double[] sol,
-                                       int nx, int ny, boolean openX, int maxIter) {
-        int n = nx * ny;
-        double[] b = new double[n];
-        double[] x = new double[n];
-        for (int j = 0; j < ny; j++)
-            for (int i = 0; i < nx; i++) {
-                int q = j * nx + i;
-                boolean fixed = (j == 0 || j == ny - 1 || !g.isWet(i, j));
-                b[q] = fixed ? 0.0 : rhs[q];
-                x[q] = fixed ? 0.0 : psi0[q];
-            }
-        double bn = 0.0;
-        for (int i = 0; i < n; i++) bn += b[i] * b[i];
-        bn = Math.sqrt(bn);
-        if (bn == 0.0) { System.arraycopy(x, 0, sol, 0, n); return 0.0; }
-        double[] ax = new double[n], r = new double[n], rh = new double[n];
-        double[] pv = new double[n], vv = new double[n], sv = new double[n], tv = new double[n];
-        applyBaro(g, x, ax, nx, ny, openX);
-        for (int i = 0; i < n; i++) { r[i] = b[i] - ax[i]; rh[i] = r[i]; }
-        double rho = 1.0, alpha = 1.0, omega = 1.0, resid = 1.0;
-        for (int it = 0; it < maxIter; it++) {
+    private static int bicgstabBaro(Operator op,double[] b,double[] x,int maxIter,double tol) {
+        int n=x.length;
+        double bn=0;
+        for (double v:b) bn+=v*v;
+        bn=Math.sqrt(bn);
+        double[] r=b.clone(), rh=b.clone();
+        double[] pv=new double[n], vv=new double[n], sv=new double[n], tv=new double[n];
+        double rho=1, alpha=1, omega=1;
+        int it=0;
+        for (;it<maxIter;it++) {
             double rhoNew = 0.0;
             for (int i = 0; i < n; i++) rhoNew += rh[i] * r[i];
             if (Math.abs(rhoNew) < 1.0e-300) break;
             double bet = (rhoNew / rho) * (alpha / omega);
             for (int i = 0; i < n; i++) pv[i] = r[i] + bet * (pv[i] - omega * vv[i]);
-            applyBaro(g, pv, vv, nx, ny, openX);
+            op.apply(pv, vv);
             double den = 0.0;
             for (int i = 0; i < n; i++) den += rh[i] * vv[i];
             if (Math.abs(den) < 1.0e-300) break;
             alpha = rhoNew / den;
             double sn = 0.0;
             for (int i = 0; i < n; i++) { sv[i] = r[i] - alpha * vv[i]; sn += sv[i] * sv[i]; }
-            if (Math.sqrt(sn) / bn < 1.0e-12) {
+            if (Math.sqrt(sn) < tol*bn/Math.sqrt(n)) {
                 for (int i = 0; i < n; i++) x[i] += alpha * pv[i];
-                resid = Math.sqrt(sn);
-                break;
+                return it+1;
             }
-            applyBaro(g, sv, tv, nx, ny, openX);
+            op.apply(sv, tv);
             double tt = 0.0, ts = 0.0;
             for (int i = 0; i < n; i++) { tt += tv[i] * tv[i]; ts += tv[i] * sv[i]; }
             if (tt == 0.0) break;
@@ -373,10 +373,9 @@ public final class BarotropicSolver {
             rho = rhoNew;
             double rn = 0.0;
             for (int i = 0; i < n; i++) rn += r[i] * r[i];
-            resid = Math.sqrt(rn);
-            if (resid / bn < 1.0e-12) break;
+            if (!Double.isFinite(rn)) break;
+            if (Math.sqrt(rn) < tol*bn/Math.sqrt(n)) return it+1;
         }
-        System.arraycopy(x, 0, sol, 0, n);
-        return resid;
+        return it;
     }
 }

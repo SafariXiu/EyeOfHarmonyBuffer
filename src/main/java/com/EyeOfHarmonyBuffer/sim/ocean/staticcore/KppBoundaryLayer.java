@@ -181,6 +181,16 @@ public final class KppBoundaryLayer {
 
     /** Build the column profile from OceanState and return OBL depth (measured from the SURFACE). */
     public static double oblDepth(OceanGrid g, OceanState st, int i, int j) {
+        return oblDepthTaped(g, st, i, j, null, 0, 0);
+    }
+
+    /**
+     * Diagnostic branch-taped OBL depth (mode: 0 normal, 1 record crossing layer, 2 replay stored branch).
+     * Recording stores the loop layer k where Ri first exceeds RI_CRIT (or -1 when no crossing).
+     * Replay evaluates the same branch formula with the perturbed state (semi-smooth Newton subgradient).
+     */
+    public static double oblDepthTaped(OceanGrid g, OceanState st, int i, int j,
+                                       int[] tape, int pos, int mode) {
         int n = g.nz;
         double[] zUp = new double[n], rho = new double[n], u = new double[n], v = new double[n];
         for (int k = 0; k < n; k++) {
@@ -191,7 +201,45 @@ public final class KppBoundaryLayer {
             u[k] = st.u[q];
             v[k] = st.v[q];
         }
-        return oblDepth(zUp, rho, u, v);
+        if (mode == 0 || tape == null) return oblDepth(zUp, rho, u, v);
+        int target = (mode == 2) ? tape[pos] : Integer.MIN_VALUE;
+        if (mode == 2 && target < 0) return Math.max(0.0, -zUp[n - 1]);
+        int nn = Math.min(zUp.length, Math.min(rho.length, Math.min(u.length, v.length)));
+        double rho0 = rho[0];
+        double b0 = -GRAV * (rho0 - 1027.8) / 1027.8;
+        double u0 = u[0], v0 = v[0];
+        double scaling = 1.0 - 0.5 * SURF_LAYER_EXT;
+        double prevRi = 0.0, prevZ = zUp[0];
+        for (int k = 1; k < nn; k++) {
+            double b = -GRAV * (rho[k] - 1027.8) / 1027.8;
+            double db = b0 - b;
+            double du = u0 - u[k], dv = v0 - v[k];
+            double den = du * du + dv * dv + MIN_VT2;
+            double ri = -scaling * zUp[k] * db / den;
+            if (mode == 2) {
+                if (k == target || k == nn - 1) {
+                    double riPrev = prevRi;
+                    double denom = ri - riPrev;
+                    double frac = denom > 1.0e-12 ? (RI_CRIT - riPrev) / denom : 1.0;
+                    frac = Math.max(0.0, Math.min(1.0, frac));
+                    double zc = prevZ + frac * (zUp[k] - prevZ);
+                    return Math.max(0.0, -zc);
+                }
+            } else {
+                if (ri > RI_CRIT) {
+                    tape[pos] = k;
+                    double denom = ri - prevRi;
+                    double frac = denom > 1.0e-12 ? (RI_CRIT - prevRi) / denom : 1.0;
+                    frac = Math.max(0.0, Math.min(1.0, frac));
+                    double zc = prevZ + frac * (zUp[k] - prevZ);
+                    return Math.max(0.0, -zc);
+                }
+            }
+            prevRi = ri;
+            prevZ = zUp[k];
+        }
+        if (mode == 1) tape[pos] = -1;
+        return Math.max(0.0, -zUp[n - 1]);
     }
 
     // ---- F2: scalar turbulent scale / nonlocal shape (not yet used in production) ----

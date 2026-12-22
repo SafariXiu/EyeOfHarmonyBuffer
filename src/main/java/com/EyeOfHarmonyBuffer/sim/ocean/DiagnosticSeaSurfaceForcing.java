@@ -7,6 +7,7 @@ import com.EyeOfHarmonyBuffer.sim.atmos.SoilMoisture;
 import com.EyeOfHarmonyBuffer.sim.atmos.Radiation;
 import com.EyeOfHarmonyBuffer.sim.ocean.staticcore.AdvectionDiffusionSolver;
 import com.EyeOfHarmonyBuffer.sim.ocean.staticcore.OceanConstants;
+import com.EyeOfHarmonyBuffer.sim.ocean.staticcore.P28EnergyLedger;
 import com.EyeOfHarmonyBuffer.sim.world.WorldContract;
 import java.util.HashMap;
 
@@ -24,6 +25,19 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
     private final int gradStep;
     private final HashMap<Long, double[]> ATMO = new HashMap<>();
     private final HashMap<Long, AtmosphereBoundaryLayer1D> ABL = new HashMap<>();
+    /**
+     * ★★ 2026-12-14（性能）：windAt() 的缓存。
+     *
+     * <p>为什么可以缓存：windAt 只读 (x,z,θ) 与 kappa/WALKER_PROVIDER，**不写任何物理状态**
+     * （只写 WALKER_CALLS 这类诊断计数）。实测它占一季的 **40%**（80 s 里的 30 s）。
+     *
+     * <p>失效：{@link #clearMemo()}（AirSeaCoupling 每轮换 provider 时调用）。
+     */
+    private final HashMap<Long, double[]> WIND = new HashMap<>();
+    /** surfaceTemp 缓存（纯函数：只读 zonal 表 + κ，不写状态）。 */
+    private final HashMap<Long, Double> TSURF = new HashMap<>();
+    /** eddyWindSpeed10m 缓存（纯函数：只读 (lat, θ)）。 */
+    private final HashMap<Long, Double> EDDY = new HashMap<>();
     /** 2026-11-22 (#4)：默认关；打开才建 per-cell 1D ABL。 */
     // ★ 2026-12-11（P23，A3-④：物理只有一条路）：原来的 `ATMOS_ABL_1D_ON` 开关**已删除**。
     //   它曾默认关、且只在 legacy 冰分支里被推进 ⟹ 实测 ABL_ADV_CALLS=0：边界层从未运行，
@@ -50,6 +64,17 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
 
     private static long ablKey(int x, int z) { return x * 1000003L + z; }
 
+    /** eddyWindSpeed10m 的缓存（纯函数）。 */
+    private double eddyCached(double latRad, double theta) {
+        long k = Double.doubleToLongBits(latRad) * 31 + Double.doubleToLongBits(theta);
+        Double v = EDDY.get(k);
+        if (v != null) return v;
+        double e = Atmosphere.eddyWindSpeed10m(latRad, theta);
+        if (EDDY.size() > 200000) EDDY.clear();
+        EDDY.put(k, e);
+        return e;
+    }
+
     private AtmosphereBoundaryLayer1D ablFor(int x, int z, double theta) {
         long k = ablKey(x, z);
         AtmosphereBoundaryLayer1D c = ABL.get(k);
@@ -70,27 +95,174 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         return c;
     }
 
+    /** 诊断开关：冻结 ABL 演化（只用于受控 A/B；默认 true）。 */
+    public static boolean ABL_ADVANCE_ON = true;
     @Override public void advanceBoundaryLayer(int x, int z, double theta, double dt, double tsK, double qs) {
+        if (P28EnergyLedger.ON) AtmosphereBoundaryLayer1D.LAST_ENERGY_VALID = false;
+        if (!ABL_ADVANCE_ON) return;
         AtmosphereBoundaryLayer1D c = ABL.get(ablKey(x, z));
         if (c == null || !Double.isFinite(c.theta[0])) return;
         ABL_ADV_CALLS++;
         ABL_LAST_BEFORE = c.theta[0];
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStart(9);
+        double freeT = Atmosphere.surfaceTemp(x, z, seed, cell, theta);
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStop(9);
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStart(10);
+        double freeQ = PrecipField.qAir(freeT);
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStop(10);
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStart(11);
+        double[] uv = Atmosphere.windAt(x, z, seed, cell, theta, gradStep);
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStop(11);
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStart(12);
+        double[] at = atmo(x, z, theta);
+        double chv = at[2];
+        c.surfaceAOverride = Double.isFinite(chv) ? chv / Atmosphere.RHO_AIR : Double.NaN;
+        try {
+            c.coupledSurfaceStep(dt, tsK, qs, freeT, freeQ, uv[0], uv[1],
+                    Atmosphere.RHO_AIR, PrecipField.CP_AIR, Radiation.LV,
+                    0.0, 0.0, 0.985);
+        } finally {
+            c.surfaceAOverride = Double.NaN;
+        }
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStop(12);
+        ABL_STEP_CALLS++;
+        ABL_LAST_AFTER = c.theta[0];
+    }
+
+    @Override public void solveSteadyBoundaryLayer(int x, int z, double theta, double tsK, double qs) {
+        if (P28EnergyLedger.ON) AtmosphereBoundaryLayer1D.LAST_ENERGY_VALID = false;
+        if (!ABL_ADVANCE_ON) return;
+        AtmosphereBoundaryLayer1D c = ABL.get(ablKey(x, z));
+        if (c == null) c = ablFor(x, z, theta);
+        if (c == null || !Double.isFinite(c.theta[0])) return;
         double freeT = Atmosphere.surfaceTemp(x, z, seed, cell, theta);
         double freeQ = PrecipField.qAir(freeT);
         double[] uv = Atmosphere.windAt(x, z, seed, cell, theta, gradStep);
-        c.coupledSurfaceStep(dt, tsK, qs, freeT, freeQ, uv[0], uv[1],
-                Atmosphere.RHO_AIR, PrecipField.CP_AIR, Radiation.LV,
-                0.0, 0.0, 0.985);
-        ABL_STEP_CALLS++;
+        double[] at = atmo(x, z, theta);
+        double chv = at[2];
+        c.surfaceAOverride = Double.isFinite(chv) ? chv / Atmosphere.RHO_AIR : Double.NaN;
+        try {
+            c.solveSteady(tsK, qs, freeT, freeQ, uv[0], uv[1],
+                    Atmosphere.RHO_AIR, PrecipField.CP_AIR, 200, 1.0e-10);
+        } finally {
+            c.surfaceAOverride = Double.NaN;
+        }
+        ABL_LAST_BEFORE = c.theta[0];
         ABL_LAST_AFTER = c.theta[0];
+    }
+    /**
+     * P28 自洽闭合用：深拷贝全部已创建的 1D ABL 列。
+     * 返回的 HashMap 快照独立于当前 ABL，可反复 restore。
+     */
+    @Override public Object snapshotBoundaryLayer() {
+        HashMap<Long, AtmosphereBoundaryLayer1D> copy = new HashMap<>();
+        for (Long k : ABL.keySet()) copy.put(k, ABL.get(k).copy());
+        return copy;
+    }
+
+    @Override @SuppressWarnings("unchecked")
+    public void restoreBoundaryLayer(Object snapshot) {
+        ABL.clear();
+        if (snapshot == null) return;
+        HashMap<Long, AtmosphereBoundaryLayer1D> copy =
+                (HashMap<Long, AtmosphereBoundaryLayer1D>) snapshot;
+        for (Long k : copy.keySet()) ABL.put(k, copy.get(k).copy());
+    }
+
+    @Override @SuppressWarnings("unchecked")
+    public double boundaryLayerMaxThetaChange(Object snapshot) {
+        if (!(snapshot instanceof HashMap)) return Double.NaN;
+        HashMap<Long, AtmosphereBoundaryLayer1D> snap =
+                (HashMap<Long, AtmosphereBoundaryLayer1D>) snapshot;
+        double mx = 0.0;
+        boolean any = false;
+        for (Long k : ABL.keySet()) {
+            AtmosphereBoundaryLayer1D b = snap.get(k);
+            if (b == null) continue;
+            AtmosphereBoundaryLayer1D a = ABL.get(k);
+            any = true;
+            int n = Math.min(a.theta.length, b.theta.length);
+            for (int i = 0; i < n; i++) mx = Math.max(mx, Math.abs(a.theta[i] - b.theta[i]));
+        }
+        return any ? mx : 0.0;
+    }
+
+    @Override @SuppressWarnings("unchecked")
+    public void relaxBoundaryLayer(Object snapshot, double newWeight) {
+        if (!(snapshot instanceof HashMap)) return;
+        double keep = Math.max(0.0, Math.min(1.0, newWeight));
+        HashMap<Long, AtmosphereBoundaryLayer1D> snap =
+                (HashMap<Long, AtmosphereBoundaryLayer1D>) snapshot;
+        for (Long k : ABL.keySet()) {
+            AtmosphereBoundaryLayer1D old = snap.get(k);
+            if (old == null) continue;
+            AtmosphereBoundaryLayer1D now = ABL.get(k);
+            int n = Math.min(now.theta.length, old.theta.length);
+            for (int i = 0; i < n; i++) {
+                now.theta[i] = old.theta[i] + keep * (now.theta[i] - old.theta[i]);
+                now.q[i] = old.q[i] + keep * (now.q[i] - old.q[i]);
+                now.u[i] = old.u[i] + keep * (now.u[i] - old.u[i]);
+                now.v[i] = old.v[i] + keep * (now.v[i] - old.v[i]);
+            }
+        }
+    }
+
+    @Override public int boundaryLayerProfileSize() { return 12; }
+
+    @Override public double[] packBoundaryLayerProfile(int x, int z, double theta) {
+        AtmosphereBoundaryLayer1D c = ablFor(x, z, theta);
+        if (c == null) return null;
+        int n = c.z.length;
+        double[] p = new double[4 * n];
+        for (int k = 0; k < n; k++) {
+            p[k] = c.theta[k];
+            p[n + k] = c.q[k];
+            p[2 * n + k] = c.u[k];
+            p[3 * n + k] = c.v[k];
+        }
+        return p;
+    }
+
+    @Override public void unpackBoundaryLayerProfile(int x, int z, double theta, double[] profile) {
+        if (profile == null) return;
+        AtmosphereBoundaryLayer1D c = ablFor(x, z, theta);
+        if (c == null) return;
+        int n = c.z.length;
+        if (profile.length < 4 * n) return;
+        for (int k = 0; k < n; k++) {
+            c.theta[k] = profile[k];
+            c.q[k] = profile[n + k];
+            c.u[k] = profile[2 * n + k];
+            c.v[k] = profile[3 * n + k];
+        }
     }
 
     /** [ta, qa, chv, wind]；只依赖 (x,z,theta)。 */
     private double[] atmo(int x, int z, double theta) {
         long k = key(x, z, theta);
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStart(17);
         // ★ 2026-12-11（P23）：边界层是**每列的状态**（每步都在变）⟹ atmo() 不再走 (x,z,θ) 缓存。
         //   原来那条缓存的键不含 ABL 状态（A6「缓存键漏了输入」），P23 之前靠开关把缓存绕开。
-        double ta = Atmosphere.surfaceTemp(x, z, seed, cell, theta);
+        //
+        // ★★ 2026-12-14（性能）：**恢复单条记忆化，但由调用方显式失效**。
+        //   二分求冰面温度（iceSurfaceFlux，24 次迭代 + 2 次端点）用的是同一个 (x,z,θ)，
+        //   冰/边界层状态在这期间不变 ⟹ 26 次 atmo 可以只算 1 次。
+        //   （曾试过恢复它：26 次二分只算 1 次 atmo，提速 4×，但 maxT 偏 −2.95 K ⟹ 不纯，已删。）
+        // ※ 2026-12-14：曾试过单条记忆化（26 次二分只算 1 次 atmo），提速 4×，
+        //   但实测 maxT 偏 −2.95 K ⟹ atmo() 对演化中的状态**不是纯函数**，记忆化不合法。已删除。
+        //   要用这个提速，必须先让 atmo() 成为纯函数（或按"每次二分快照一次"重构签名）。
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStart(18);
+        long kt = key(x, z, theta);
+        Double taBoxed = TSURF.get(kt);
+        double ta;
+        if (taBoxed != null) {
+            ta = taBoxed;
+        } else {
+            ta = Atmosphere.surfaceTemp(x, z, seed, cell, theta);
+            if (TSURF.size() > 200000) TSURF.clear();
+            TSURF.put(kt, ta);
+        }
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStop(18);
         if (AdvectionDiffusionSolver.D3_ICE_ATMOS_ON && Atmosphere.ICE_PROVIDER != null) {
             Atmosphere.IceProvider p = Atmosphere.ICE_PROVIDER;
             double fi = p.iceFraction(x, z);
@@ -108,17 +280,27 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
             if (Double.isFinite(tAtm)) ta = tAtm;
         }
         double qa = PrecipField.qAir(ta);
-        double[] uv = Atmosphere.windAt(x, z, seed, cell, theta, gradStep);
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStart(19);
+        long kw = key(x, z, theta);
+        double[] uv = WIND.get(kw);
+        if (uv == null) {
+            uv = Atmosphere.windAt(x, z, seed, cell, theta, gradStep);
+            if (WIND.size() > 200000) WIND.clear();
+            WIND.put(kw, uv);
+        }
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStop(19);
         double u = uv[0], v = uv[1];
         // 2026-11-20（D1b）：沃克项在 Atmosphere.windAt 里加（这里不再重复，避免双计）。
         double wind = Math.hypot(u, v);
         // 2026-12-01（用户裁决：不再 A/B，物理直接落地）：海洋强迫的风速含天气尺度涡动风。
         double latRad = WorldContract.latOf(z);
-        double windEff = Math.hypot(wind, Atmosphere.eddyWindSpeed10m(latRad, theta));
+        double windEff = Math.hypot(wind, eddyCached(latRad, theta));
         double chv = Radiation.bulkCoeff(0.0, windEff);
         // ★ 2026-12-11（P23）：**表面通量一律用 1-D 边界层的最低层**（唯一路径）。
         //   边界层每步由 AD 的冰步推进（advanceBoundaryLayer），顶层通过 K 廓线耦回自由大气。
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStart(20);
         AtmosphereBoundaryLayer1D c = ablFor(x, z, theta);
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStop(20);
         // ★ 2026-12-11（F-2）：四个量**都要**判有限。原来只判 theta[0]，而 q/u/v 由三对角隐式步给出，
         //   一旦某步退化就可能出 NaN ⟹ chv/通量 NaN ⟹ 表层 T = NaN ⟹ 海洋速度爆炸
         //   （实测 P3DOCEAN/NEVPDYN：PROGNOSTIC_T_NONFINITE 后 ICE_CFL_TOO_LARGE, uF=-1.29e6 m/s）。
@@ -132,11 +314,12 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
             u = c.u[0];
             v = c.v[0];
             wind = Math.hypot(u, v);
-            windEff = Math.hypot(wind, Atmosphere.eddyWindSpeed10m(latRad, theta));
+            windEff = Math.hypot(wind, eddyCached(latRad, theta));
             chv = Radiation.bulkCoeff(0.0, windEff);
         }
         // 2026-12-05：降水派生云量 cf 通道已删除（不守恒，且云的长波已由 applyCloud 双侧一致）。
         double[] a = new double[]{ta, qa, chv, windEff, u, v};
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStop(17);
         return a;
     }
 
@@ -144,6 +327,8 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
     /** ★ 2026-11-28：清空 atmo() 的记忆化（键只有 (x,z,θ)，不含 SST/冰 provider 状态）。 */
     @Override public void clearMemo() {
         ATMO.clear();
+        WIND.clear();   // ★ 2026-12-14：windAt 缓存随 provider 一起失效
+        TSURF.clear(); EDDY.clear();
         // ★ 2026-12-11（P23）：边界层也必须清 —— 它是**每列的状态**，键是 (x,z)，
         //   跨 `AnnualMap` 调用残留会让 M(x) 依赖"上一次调用"（MAPPURE 实测 differing 583455/995330）。
         //   清空后每张年映射从气候态重新初始化边界层（它的小时级弛豫让这个近似足够小），
@@ -222,9 +407,38 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
     @Override public double netHeatFluxWm2(int x, int z, double theta, double sstK, double iceFraction,
                                            double iceThicknessM, double snowThicknessM,
                                            double pondFraction) {
+        return fluxWith(atmo(x, z, theta), x, z, theta, sstK, iceFraction,
+                iceThicknessM, snowThicknessM, pondFraction);
+    }
+
+    /** ★ 2026-12-14：快照版（二分内部只算一次 atmo）。 */
+    @Override public Object atmSnapshot(int x, int z, double theta) { return atmo(x, z, theta); }
+
+    @Override public double netHeatFluxWm2Snap(Object snap, int x, int z, double theta, double sstK,
+                                               double iceFraction, double iceThicknessM,
+                                               double snowThicknessM, double pondFraction) {
+        if (!(snap instanceof double[])) {
+            return netHeatFluxWm2(x, z, theta, sstK, iceFraction, iceThicknessM, snowThicknessM, pondFraction);
+        }
+        return fluxWith((double[]) snap, x, z, theta, sstK, iceFraction,
+                iceThicknessM, snowThicknessM, pondFraction);
+    }
+
+    /** 唯一实现：给定大气三元组求净通量（A0-⑥-5，一份物理两处入口）。 */
+    private double fluxWith(double[] at, int x, int z, double theta, double sstK,
+                            double iceFraction, double iceThicknessM,
+                            double snowThicknessM, double pondFraction) {
+        double[] c = componentsWith(at, x, z, theta, sstK, iceFraction,
+                iceThicknessM, snowThicknessM, pondFraction);
+        return c[0] - c[1] - c[2] - c[3];
+    }
+
+    /** 同一次净通量求值的分项 [Qsw,Qlw,Qsen,Qlat]；与 fluxWith 完全同一口径。 */
+    private double[] componentsWith(double[] at, int x, int z, double theta, double sstK,
+                                    double iceFraction, double iceThicknessM,
+                                    double snowThicknessM, double pondFraction) {
         double lat = WorldContract.latOf(z);
         double dec = Atmosphere.subsolarLat(theta);
-        double[] at = atmo(x, z, theta);
         double ta = at[0], qa = at[1], chv = at[2];
         if (ICE_AIR_THERMOSTAT_ALL && iceFraction > 0.5) {
             // 2026-11-20（b 诊断）：全年把冰上气温钉在冰点 ⟹ 若冰仍长，则增长来自海洋而非大气
@@ -239,17 +453,24 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         // ★ 2026-11-09（阶段 3 / A1）：开阔水是 ALB_SEA；冰面才用冰反照率，
         //   按【实际】iceFraction 混合。旧式 aOcean 走 FDD 气候态冰，0–9 °C 水
         //   被当成 0.63→0.06 的反照率，是冰 runaway 的正反馈源。
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStart(21);
         double aOcean = Radiation.ALB_SEA;
         double aIce = (D3_SNOW_ALBEDO_ON && snowThicknessM > 1.0e-6)
                 ? Radiation.snowBroadband(sstK)
                 : Radiation.seaIceAlbedo(lat, sstK, iceThicknessM);
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStop(21);
         if (AdvectionDiffusionSolver.MELT_POND_CESM_ON && pondFraction > 0.0) {
             double p = Math.max(0.0, Math.min(1.0, pondFraction));
             aIce = (1.0 - p) * aIce + p * Radiation.ALB_SEA;
         }
         double alb = aOcean + iceFraction * (aIce - aOcean);
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStart(22);
         double asr = Radiation.absSolarSurface(lat, dec, alb);
-        return Radiation.residual(sstK, asr, ta, qa, chv, 1.0, Math.toDegrees(lat));
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStop(22);
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStart(23);
+        double[] c = Radiation.components(sstK, asr, ta, qa, chv, 1.0, Math.toDegrees(lat));
+        com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStop(23);
+        return c;
     }
 
     /**
@@ -267,6 +488,13 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         double alb = aOcean + iceFraction * (aIce - aOcean);
         double asr = Radiation.absSolarSurface(lat, dec, alb);
         return Radiation.components(sstK, asr, ta, qa, chv, 1.0, Math.toDegrees(lat));
+    }
+
+    @Override public double[] surfaceFluxComponents(int x, int z, double theta, double sstK,
+                                                    double iceFraction, double iceThicknessM,
+                                                    double snowThicknessM, double pondFraction) {
+        return componentsWith(atmo(x, z, theta), x, z, theta, sstK, iceFraction,
+                iceThicknessM, snowThicknessM, pondFraction);
     }
 
     @Override public double[] airState(int x, int z, double theta) {

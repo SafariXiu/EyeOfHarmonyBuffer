@@ -31,4 +31,22 @@ public final class FreezingPoint {
     public static double referenceKelvin() {
         return kelvin(S_REFERENCE);
     }
+
+    /**
+     * 反解与给定温度平衡的卤水盐度（psu）。
+     *
+     * <p>与 {@link #kelvin(double)} 使用同一条 UNESCO 冰点关系；二分法纯数值，
+     * 不引入新常数。T≥0°C 时返回 0。
+     */
+    public static double salinityForKelvin(double tK) {
+        if (tK >= 273.15) return 0.0;
+        double lo = 0.0, hi = 1.0;
+        while (kelvin(hi) > tK && hi < 1.0e6) hi *= 2.0;
+        if (kelvin(hi) > tK) return Double.NaN;
+        for (int it = 0; it < 80; it++) {
+            double mid = 0.5 * (lo + hi);
+            if (kelvin(mid) > tK) lo = mid; else hi = mid;
+        }
+        return 0.5 * (lo + hi);
+    }
 }
