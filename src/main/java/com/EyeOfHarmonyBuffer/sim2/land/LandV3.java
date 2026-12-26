@@ -520,10 +520,19 @@ public final class LandV3 {
 
     // ================= 公开 API =================
 
-    private static final java.util.concurrent.ConcurrentHashMap<Long, Double> CUTS =
-            new java.util.concurrent.ConcurrentHashMap<Long, Double>();
-    private static volatile long CUT_LAST_WS = Long.MIN_VALUE;
-    private static volatile double CUT_LAST_V;
+    private static final class CutEntry {
+        final long key; final double value;
+        CutEntry(long key, double value) { this.key = key; this.value = value; }
+    }
+    private static final class CutCache {
+        final java.util.concurrent.ConcurrentHashMap<Long, Double> values = new java.util.concurrent.ConcurrentHashMap<>();
+        volatile CutEntry last;
+    }
+    private static volatile CutCache cuts = new CutCache();
+    // Mode 0 landFrac depends only on canonical noise, seed and C_FINE_ON. Its
+    // calibration can survive height-only eviction, not changes to those inputs.
+    private static final CutCache plainCuts = new CutCache();
+    private static final CutCache fineCuts = new CutCache();
 
     /** 大陆度阈值：二分到目标陆占比。 */
     /** 标定中的候选阈值：非 NaN 时 cut() 直接返回它（打断 cut→height→cut 递归）。 */
@@ -568,20 +577,26 @@ public final class LandV3 {
         k = k * 31 + Double.doubleToLongBits(CLUSTER_CELL);
         k = k * 31 + Double.doubleToLongBits(CLUSTER_RIN);
         k = k * 31 + Double.doubleToLongBits(CLUSTER_ROUT);
-        // Single-entry volatile cache: the ConcurrentHashMap lookup boxed the long and
-        // showed up as 3.7% of samples in the load profile.
-        if (k == CUT_LAST_WS) return CUT_LAST_V;
-        Double v = CUTS.get(k);
-        if (v != null) { CUT_LAST_WS = ws; CUT_LAST_V = v.doubleValue(); return v.doubleValue(); }
+        k = k * 31 + (C_FINE_ON ? 1 : 0);
+        CutCache cache;
+        if (!PLATE_TEMPLATE_ON || TEMPLATE_MODE == 0) {
+            cache = C_FINE_ON ? fineCuts : plainCuts;
+            k = ws;
+        } else {
+            cache = cuts;
+        }
+        CutEntry last = cache.last;
+        if (last != null && last.key == k) return last.value;
+        Double v = cache.values.get(k);
+        if (v != null) { cache.last = new CutEntry(k, v); return v; }
         double lo = 0.20, hi = 0.95;
         for (int it = 0; it < 14; it++) {
             double mid = 0.5 * (lo + hi);
             if (landFrac(ws, mid) > LandContract.LAND_TARGET) lo = mid; else hi = mid;
         }
         double c = 0.5 * (lo + hi);
-        CUTS.put(k, c);
-        CUT_LAST_WS = k;
-        CUT_LAST_V = c;
+        cache.values.put(k, c);
+        cache.last = new CutEntry(k, c);
         return c;
     }
 
@@ -739,7 +754,7 @@ public final class LandV3 {
 
     /** Config stamp so caches invalidate when the model or its constants change. */
     public static long configStamp() {
-        long h = 0x51ED2701L;
+        long h = 0x51ED2702L;
         h = h * 31 + LandContract.VERSION;
         h = h * 31 + (USE_PAPER ? 1 : 0);
         h = h * 31 + Double.doubleToLongBits(U0);
@@ -1183,8 +1198,30 @@ public final class LandV3 {
     }
 
     private static volatile long H_GEN = 0L;
+    /** Hashes select a bucket only; both signed coordinates and the seed identify a sample. */
+    private static final class HeightKey {
+        final long seed, xBits, zBits;
+
+        HeightKey(long seed, double x, double z) {
+            this.seed = seed;
+            this.xBits = Double.doubleToRawLongBits(x);
+            this.zBits = Double.doubleToRawLongBits(z);
+        }
+
+        @Override public int hashCode() {
+            long h = LandNoise.mix(seed ^ xBits);
+            return Long.hashCode(LandNoise.mix(h ^ zBits));
+        }
+
+        @Override public boolean equals(Object other) {
+            if (!(other instanceof HeightKey)) return false;
+            HeightKey k = (HeightKey) other;
+            return seed == k.seed && xBits == k.xBits && zBits == k.zBits;
+        }
+    }
+
     private static final class HC {
-        final HashMap<Long, Double> map = new HashMap<Long, Double>();
+        final HashMap<HeightKey, Double> map = new HashMap<>();
         long gen = -1L;
     }
     private static final ThreadLocal<HC> H_CACHE = ThreadLocal.withInitial(HC::new);
@@ -1192,7 +1229,7 @@ public final class LandV3 {
     public static double heightV2(long ws, double x, double z) {
         HC hc = H_CACHE.get();
         if (hc.gen != H_GEN) { hc.map.clear(); hc.gen = H_GEN; }
-        long k = ws * 1000003L ^ Double.doubleToLongBits(x) * 31L ^ Double.doubleToLongBits(z);
+        HeightKey k = new HeightKey(ws, x, z);
         Double ch = hc.map.get(k);
         if (ch != null) return ch;
         double c = continentality(ws, x, z);
@@ -1318,7 +1355,16 @@ public final class LandV3 {
     // while perturbing 2.35% of world points by up to 3.4e-10 m. Keep the two-exp form.
 
     /** Invalidate the per-thread height memo and RegionField node cache (probes/A-B only). */
-    public static void clearHeightCache() { H_GEN++; HC_WS = Long.MIN_VALUE; RegionField.clearCache(); ZonalLandProfile.clearCache(); }
+    public static long heightGeneration() { return H_GEN; }
+
+    /** Explicit configuration boundary. Never mutate terrain settings during a query. */
+    public static void clearHeightCache() {
+        cuts = new CutCache();
+        HC_WS = Long.MIN_VALUE;
+        RegionField.clearCache();
+        ZonalLandProfile.clearCache();
+        H_GEN++;
+    }
 
     /** 构造抬升场（m 厚度）：交给 LEM 当输入 U(x)。 */
     public static double uplift(long ws, double x, double z) {

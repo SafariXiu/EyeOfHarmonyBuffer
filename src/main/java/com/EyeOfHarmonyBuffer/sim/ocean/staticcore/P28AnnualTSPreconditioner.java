@@ -161,7 +161,11 @@ public final class P28AnnualTSPreconditioner {
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
                 int wl = Math.min(nz, g.wetLayers[g.idx(i, j)]);
+                double depth = salinity ? PrognosticSalinity.sourceDepth(g, i, j, st.mixedLayerDepth[j * nx + i]) : 0;
+                double top = 0;
                 for (int k = 0; k < wl; k++) {
+                    double fraction = salinity ? PrognosticSalinity.sourceFraction(g.dz[k], depth, top) : 0;
+                    top += g.dz[k];
                     int q = st.idx(i, j, k);
                     if (fixedT != null && fixedT[q]) { out[q] = x[q]; continue; }
                     if (salinity && q == ref) { out[q] = x[q]; continue; }
@@ -198,20 +202,13 @@ public final class P28AnnualTSPreconditioner {
                         int js = j * nx + i;
                         double fwB = st.iceSaltFlux[js];
                         double newWater = st.bulkIceWaterFlux[js];
-                        double hMl = Math.max(g.dz[0], st.mixedLayerDepth[js]);
-                        double hSrc = PrognosticSalinity.THIN_SURF_FW_ON
-                                ? g.dz[0] : hMl;
-                        boolean hit = PrognosticSalinity.THIN_SURF_FW_ON
-                                ? (k == 0) : (g.zCenter[k] < hMl);
                         double dSrc = 0.0;
-                        if (hit) {
+                        if (fraction > 0) {
                             double sCur = st.s[q];
                             boolean iceBranch = !(fwB < 0.0
                                     && sCur < OceanConstants.S_ICE_BULK);
-                            double dIce = (iceBranch ? -fwB : 0.0)
-                                    / (OceanConstants.RHO_REF * hSrc);
-                            double dBulk = -newWater / (OceanConstants.RHO_REF * hSrc);
-                            dSrc = dIce + dBulk;
+                            dSrc = ((iceBranch ? -fwB : 0.0) - newWater) * fraction
+                                    / (OceanConstants.RHO_REF * depth);
                         }
                         if (k == 0)
                             dSrc += AdvectionDiffusionSolver.divU(g, st, i, j, 0);

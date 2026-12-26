@@ -49,10 +49,12 @@ public final class OceanField {
      */
     public static synchronized void install(int worldSeedInt) {
         if (!OCEAN_ON) { uninstall(); return; }
-        installedSeed = worldSeedInt;
+        installedSeed = Integer.MIN_VALUE;
+        StaticOceanProduction.REGION_ON = false;
         Atmosphere.SST_PROVIDER = null;          // 建解期间禁止递归回本 provider
         StaticOceanProduction.clearDerivedCaches();
         StaticOceanProduction.solution(worldSeedInt);
+        installedSeed = worldSeedInt;
         StaticOceanProduction.REGION_ON = true;
         final int s = worldSeedInt;
         Atmosphere.SST_PROVIDER = new Atmosphere.SstProvider() {

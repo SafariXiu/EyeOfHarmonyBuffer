@@ -49,8 +49,15 @@ public final class AtmosWater {
     public static boolean TRACE = System.getenv("W1_TRACE") != null;
 
     // ---- conservation instruments (kg): d(sum W dx dy) must equal -sum(P-E) dx dy dt ----
-    public static double SUM_PE_KG = 0.0;   // accumulated -int (P-E) dx dy dt
-    public static double SUMC = 0, SUMPE = 0, SUMDW = 0;   // per-advance diagnostics (kg/(m s))
+    public static double SUM_PE_KG = 0.0;   // accumulated integral of (P-E) dt over physical cells
+    public static double SUMC, SUMPE, SUMDW;   // kg/(m s); SUMDW is a rate, not an increment
+    /** Per-step physical-row totals (kg), independent of the wet-only ocean flux. */
+    public static double LAND_P_KG, SEA_P_KG, SEA_E_KG, DELTA_W_KG, CONVERGENCE_KG;
+    /** Open-water reference at the same SST/air snapshot, before column humidity scaling. */
+    public static double SEA_E_REFERENCE_KG;
+    private static double[] P_CACHE;
+    public static double precipitation(int i, int j, int nx) { return P_CACHE[j * nx + i]; }
+
     public static double W_TOTAL_KG = 0.0;   // current int W dx dy
     /** ★ 2026-12-11（P22-b）：**退化保护**的记账量 [kg]。理论上恒为 0（新式构造上不需要钳位）；
      *  非零 = 有不变量被破坏，必须在探针里报出来，绝不能当成"清理"（A0-⑥-6）。 */
@@ -94,6 +101,7 @@ public final class AtmosWater {
         LAST_GRID = g;
         if (FW == null || FW.length != nc) {
             FW = new double[nc];
+            P_CACHE = new double[nc];
             E_CACHE = new double[nc];
             C_CACHE = new double[nc];
             W_STAR = new double[nc];
@@ -156,13 +164,18 @@ public final class AtmosWater {
             }
             for (int j = 0; j < ny; j++) {
                 double v = sol[j];
-                if (v < 0.0) { CLAMP_KG += -v * g.dx * g.dy; v = 0.0; }   // 只记账，理论上不触发
+                if (v < 0.0) {
+                    if (j > 0 && j < ny - 1) CLAMP_KG -= v * g.cellAreaM2(j);
+                    v = 0.0;
+                }
                 W_STAR[j * nx + i] = v;
             }
         }
 
         // ---- 3. 局地凝结与蒸发：x = W* + dt*E；P 只搬走超过 W_c 的部分 ----
         SUMC = 0; SUMPE = 0; SUMDW = 0; W_TOTAL_KG = 0.0;
+        LAND_P_KG = SEA_P_KG = SEA_E_KG = DELTA_W_KG = CONVERGENCE_KG = 0;
+        SEA_E_REFERENCE_KG = 0;
         for (int j = 0; j < ny; j++) {
             for (int i = 0; i < nx; i++) {
                 int js = j * nx + i;
@@ -173,22 +186,36 @@ public final class AtmosWater {
                 double x = ws + e * dt;
                 double p = 0.0;
                 if (x > wc[js]) { p = (x - wc[js]) / dt; x = wc[js]; }
-                if (x < 0.0) { CLAMP_KG += -x * g.dx * g.dy; x = 0.0; }   // 只记账（构造上不触发）
+                if (x < 0.0) {
+                    if (j > 0 && j < ny - 1) CLAMP_KG -= x * g.cellAreaM2(j);
+                    x = 0.0;
+                }
                 w[js] = x;
                 E_CACHE[js] = e;
                 C_CACHE[js] = (ws - wOld) / dt;          // 实现出来的收敛项（面通量散度）
                 // 大气侧的量对**所有**格点都算（水汽存在于陆地上空）；只有"进海洋"的那部分被掩码。
                 FW[js] = wet ? (p - e) : 0.0;
+                P_CACHE[js] = p;
+                if (j == 0 || j == ny - 1) continue;
+                double area = g.cellAreaM2(j);
+                if (wet) {
+                    SEA_P_KG += p * area * dt;
+                    SEA_E_KG += e * area * dt;
+                    SEA_E_REFERENCE_KG += Math.max(0, cqs[js] - kfac[js]) * area * dt;
+                } else LAND_P_KG += p * area * dt;
+                DELTA_W_KG += (x - wOld) * area;
+                CONVERGENCE_KG += (ws - wOld) * area;
                 SUMC += C_CACHE[js] * g.dy;
                 SUMPE += (p - e) * g.dy;
-                SUMDW += (x - wOld) * g.dy;
-                W_TOTAL_KG += x * g.dx * g.dy;
-                SUM_PE_KG += (p - e) * g.dx * g.dy * dt;
+                SUMDW += (x - wOld) * g.dy / dt;
+                W_TOTAL_KG += x * area;
+                SUM_PE_KG += (p - e) * area * dt;
             }
         }
-        if (TRACE) System.out.println(String.format(java.util.Locale.ROOT,
-                "ATMOSWATER sumC=%.4e sumPE=%.4e sumdW=%.4e (kg/m/s) residual=%.3e",
-                SUMC, SUMPE, SUMDW, (SUMC + SUMPE + SUMDW)));
+        if (TRACE) System.out.printf(java.util.Locale.ROOT,
+                "ATMOSWATER oceanP=%g oceanE=%g landP=%g deltaW=%g convergence=%g residualKg=%g%n",
+                SEA_P_KG, SEA_E_KG, LAND_P_KG, DELTA_W_KG, CONVERGENCE_KG,
+                DELTA_W_KG + SEA_P_KG - SEA_E_KG + LAND_P_KG - CONVERGENCE_KG);
         if (Boolean.getBoolean("f3.watertrace")) {
             // ★ F-3 临时仪器：P/E/FW 的量级（FW 直接进投影的 k=0 约束）。
             double fwMax = 0.0, eMax = 0.0, wMax = 0.0, cMax = 0.0;

@@ -237,9 +237,6 @@ public final class SteadyOperator3D {
     /** 深层带的下界 [m]：与报告/探针里 1000–1800 m 的定义一致（几何分带，不是物理常数）。 */
     public static final double DEEP_Z = 1000.0;
 
-    /** ★ 2026-11-23（D1 验收③）：深层平衡求解开关。默认开（世界生成时解一次）。 */
-    public static boolean DEEP_EQ_ON = true;
-
     /** 在 packed 状态上给深层（z ≥ DEEP_Z）均匀加 dT [K]。 */
     public static double[] withDeepOffset(OceanGrid g, double[] packed, double dT) {
         double[] y = packed.clone();
@@ -272,42 +269,68 @@ public final class SteadyOperator3D {
                 }
             }
         }
-        return s / Math.max(1e-30, w);
+        if (!(w > 0)) throw new IllegalStateException("DEEP_EMPTY_DOMAIN");
+        return s / w;
     }
 
-    /**
-     * 深层平衡：五点粗扫 + 二次求根，返回均匀偏移 S* [K]。
-     * 只解「模型自己的深层平均漂移 = 0」，不新建常数、不调参。
-     */
+    /** Scalar drift diagnostic only: a root is not an annual state certificate. */
     public static double solveDeepEquilibrium(OceanGrid g, double[] packed, int worldSeed, SeaSurfaceForcing f) {
-        double[] S = {0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5};
-        double[] d = new double[S.length];
-        for (int i = 0; i < S.length; i++) d[i] = deepMeanDrift(g, withDeepOffset(g, packed, S[i]), worldSeed, f);
-        int b = -1;
-        for (int i = 0; i + 1 < S.length; i++) if (d[i] > 0.0 && d[i + 1] <= 0.0) { b = i; break; }
-        if (b < 0) return d[0] > 0.0 ? S[S.length - 1] : 0.0;
-        double s0 = S[b], s1 = S[b + 1];
-        double d0 = d[b], d1 = d[b + 1];
-        double s2 = (b + 2 < S.length) ? S[b + 2] : s1 + (s1 - s0);
-        double d2 = (b + 2 < S.length) ? d[b + 2] : d1;
-        // 三点二次插值（Lagrange），取 [s0,s2] 内的根；退化时退回线性。
-        double den = (s0 - s1) * (s0 - s2) * (s1 - s2);
-        if (Math.abs(den) < 1e-30 || d2 == d1) {
-            return s0 - d0 * (s1 - s0) / Math.max(1e-300, (d1 - d0));
+        // A smaller mean increment is below the temperature representation at this scale.
+        double scale = 0;
+        for (int j=1; j<g.ny-1; j++) for (int i=0; i<g.nx; i++) {
+            for (int k=0; k<g.wetLayers[g.idx(i,j)]; k++) if (g.zCenter[k] >= DEEP_Z) {
+                double t = packed[(k*g.ny+j)*g.nx+i];
+                if (!(t > 0 && Double.isFinite(t))) throw new IllegalArgumentException("DEEP_INVALID_INPUT");
+                scale = Math.max(scale, t);
+            }
         }
-        double a = d0 * (s1 - s2) / den - d1 * (s0 - s2) / den + d2 * (s0 - s1) / den;
-        double bb = -d0 * (s1 * s1 - s2 * s2) / den + d1 * (s0 * s0 - s2 * s2) / den - d2 * (s0 * s0 - s1 * s1) / den;
-        double c = d0 * (s1 * s1 * s2 - s2 * s2 * s1) / den - d1 * (s0 * s0 * s2 - s2 * s2 * s0) / den + d2 * (s0 * s0 * s1 - s1 * s1 * s0) / den;
-        if (Math.abs(a) < 1e-30) return -c / Math.max(1e-300, bb);
-        double disc = bb * bb - 4.0 * a * c;
-        if (disc < 0.0) return s1;
-        double r1 = (-bb + Math.sqrt(disc)) / (2.0 * a);
-        double r2 = (-bb - Math.sqrt(disc)) / (2.0 * a);
-        double lo = Math.min(s0, s2), hi = Math.max(s0, s2);
-        boolean i1 = r1 >= lo - 0.25 && r1 <= hi + 0.25;
-        boolean i2 = r2 >= lo - 0.25 && r2 <= hi + 0.25;
-        if (i1 && !i2) return r1;
-        if (i2 && !i1) return r2;
-        return (i1 ? r1 : (i2 ? r2 : s1));
+        if (!(scale > 0)) throw new IllegalStateException("DEEP_EMPTY_DOMAIN");
+        return driftRoot(offset -> deepMeanDrift(g, withDeepOffset(g, packed, offset), worldSeed, f),
+                Math.ulp(scale));
+    }
+
+    private static double checkedDrift(java.util.function.DoubleUnaryOperator drift, double x) {
+        double value = drift.applyAsDouble(x);
+        if (!Double.isFinite(value)) throw new IllegalStateException("DEEP_NONFINITE offset=" + x);
+        return value;
+    }
+
+    // Preserve the established scan domain. Reject ambiguous roots rather than selecting
+    // a branch by iteration order. Re-evaluate the drift at every interpolated point.
+    static double driftRoot(java.util.function.DoubleUnaryOperator drift, double tolerance) {
+        double[] x = {0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5};
+        double[] y = new double[x.length];
+        int bracket = -1, exact = -1;
+        for (int i=0; i<x.length; i++) {
+            y[i] = checkedDrift(drift, x[i]);
+            if (Math.abs(y[i]) <= tolerance) {
+                if (exact >= 0 || bracket >= 0) throw new IllegalStateException("DEEP_AMBIGUOUS");
+                exact = i;
+            } else if (i > 0 && Math.abs(y[i-1]) > tolerance && (y[i-1] > 0) != (y[i] > 0)) {
+                if (exact >= 0 || bracket >= 0) throw new IllegalStateException("DEEP_AMBIGUOUS");
+                bracket = i-1;
+            }
+        }
+        if (exact >= 0) {
+            if ((exact > 0 && y[exact-1] < 0) || (exact+1 < y.length && y[exact+1] > 0))
+                throw new IllegalStateException("DEEP_NONRESTORING");
+            return x[exact];
+        }
+        if (bracket < 0) throw new IllegalStateException("DEEP_UNBRACKETED first=" + y[0] + " last=" + y[y.length-1]);
+        double lo = x[bracket], hi = x[bracket+1], fl = y[bracket], fh = y[bracket+1];
+        if (fl < 0) throw new IllegalStateException("DEEP_NONRESTORING");
+        double previousWidth = Double.POSITIVE_INFINITY;
+        while (Math.nextUp(lo) < hi) {
+            double mid = lo + (hi-lo)/2;
+            double trial = lo - fl * (hi-lo) / (fh-fl);
+            if (!(trial > lo && trial < hi) || hi-lo > previousWidth/2)
+                trial = mid;
+            previousWidth = hi-lo;
+            double residual = checkedDrift(drift, trial);
+            if (Math.abs(residual) <= tolerance) return trial;
+            if (residual > 0) { lo = trial; fl = residual; }
+            else { hi = trial; fh = residual; }
+        }
+        throw new IllegalStateException("DEEP_UNRESOLVED lo=" + lo + " hi=" + hi + " residuals=" + fl + "," + fh);
     }
 }

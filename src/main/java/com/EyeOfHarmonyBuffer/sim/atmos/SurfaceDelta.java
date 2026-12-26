@@ -4,7 +4,7 @@ import com.EyeOfHarmonyBuffer.sim.runtime.SimClimate;
 import com.EyeOfHarmonyBuffer.sim.world.WorldContract;
 import com.EyeOfHarmonyBuffer.sim.zonal.SeasonalZonal;
 import com.EyeOfHarmonyBuffer.sim.zonal.ZonalEquilibrium;
-import com.EyeOfHarmonyBuffer.sim2.land.LandV3;
+import com.EyeOfHarmonyBuffer.sim2.land.GeoContext;
 import com.EyeOfHarmonyBuffer.sim2.land.ZonalLandProfile;
 
 /**
@@ -133,11 +133,12 @@ public final class SurfaceDelta {
 
     /** 该纬度陆地的平均土壤湿润度（世界统计量）。 */
     private static double betaLand(long ws, int z, double dx) {
+        GeoContext geo = GeoContext.forLegacySeed(ws);
         double sum = 0.0;
         int n = 0;
         for (int j = 0; j < X_SAMPLES; j++) {
             int x = (int) Math.round(j * dx);
-            if (LandV3.isLand(ws, x, z)) {
+            if (geo.landMask(x, z)) {
                 sum += SoilMoisture.betaAt(x, z, ws, SimClimate.CELL, 0.0, Atmosphere.SOIL_GRAD_STEP);
                 n++;
             }

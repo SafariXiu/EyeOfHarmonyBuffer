@@ -124,7 +124,9 @@ public final class BulkIceTransport {
                         double Fn = vN > 0 ? FC * vN : a[jsN] * vN;
                         double Fs = vS > 0 ? a[jsS] * vS : FC * vS;
                         double val = FC - dts / g.dx * (Fe - Fw) - dts / g.dy * (Fn - Fs);
-                        if (val < 0.0 && val > -1.0e-12) val = 0.0;
+                        // Snow, surface liquid and ice enthalpy are signed relative to 0 C water.
+                        boolean energy = m == 2 || m == 4 || (m >= 6 && (m - 6) % 3 == 0);
+                        if (!energy && val < 0.0 && val > -1.0e-12) val = 0.0;
                         nxt[m][js] = val;
                     }
                 }

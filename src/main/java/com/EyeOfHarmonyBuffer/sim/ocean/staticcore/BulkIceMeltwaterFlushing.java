@@ -40,7 +40,7 @@ public final class BulkIceMeltwaterFlushing {
         state.meltWaterVolumeM *= (1.0 - mwFraction);
         state.meltWaterEnergyJm2 *= (1.0 - mwFraction);
         out[2] += mwEnergyRemoved;
-        if (state.meltWaterVolumeM <= 1.0e-12) {
+        if (state.meltWaterVolumeM <= 0.0) {
             state.meltWaterVolumeM = 0.0;
             state.meltWaterEnergyJm2 = 0.0;
         }

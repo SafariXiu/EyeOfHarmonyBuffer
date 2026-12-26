@@ -24,14 +24,6 @@ public final class BarotropicSolver {
     public static double SOR_OMEGA = Double.parseDouble(System.getProperty("eoh.sorOmega", "0.2"));
 
     /**
-     * ★ 2026-11-03：风应力旋度的差分配对修复。
-     * <p>旧式把「经向差分」除 dx、「纬向差分」除 dy，算出的既不是 curl 也不是 divergence；
-     * 对纬向均匀风（curl 主项 = -d(tau_x)/dz）恒为 0。scratch 探针 NCurl 实测：修正前后 corr = -0.008。
-     * <p>true = 物理正确（生产）；false = 复现 v7 的错配（仅 A/B 用）。
-     */
-    public static boolean CURL_PAIRING_FIXED = true;
-
-    /**
      * ★ 2026-12-07（用户裁决：极点是线、X 无限无周期）：**本开关已删除**（A3-④：物理只有一条路）。
      *
      * <p>历史：2026-11-10 为了躲开极点行 `dxc = dx·cosφ ≈ 0.044·dx` 把正压 Laplacian 放大 ~500×
@@ -115,7 +107,6 @@ public final class BarotropicSolver {
             //   B7：windStressZ 是 world +z，只有北支指北；正压解算要的是地理 τ_y，
             //       乘 northSign（球面 +j 指南 ⟹ -1）。旧式漏乘，NH 的 τ_y 项多 +2∂τ_N/∂x。
             //   B6：球面 zonal 度规 dxc = dx·cosφ，旧式按平面 dx。
-            double latJ = g.latAt(j);
             double nsJ = northSign(g, j);
             double dxc = g.dx * g.cosLat(j);   // 2026-12-07: 几何唯一入口（PLANE ⟹ 1）
             for (int i = openX ? 1 : 0; i < (openX ? nx - 1 : nx); i++) {
@@ -128,22 +119,12 @@ public final class BarotropicSolver {
                 int zS = (int) Math.round(g.zOf(j - 1));
                 int xE = (int) Math.round(g.xOf(iE));
                 int xW = (int) Math.round(g.xOf(iW));
-                double curl;
-                if (CURL_PAIRING_FIXED) {
-                    // curl_z(tau) = d(tau_y)/dx - d(tau_x)/dy，tau_y = northSign·tau_z
-                    double tzE = nsJ * f.windStressZ(xE, zjI, theta);
-                    double tzW = nsJ * f.windStressZ(xW, zjI, theta);
-                    double txN = f.windStressX(xiI, zN, theta);
-                    double txS = f.windStressX(xiI, zS, theta);
-                    curl = (tzE - tzW) / (2.0 * dxc) - (txN - txS) / (2.0 * dy);
-                } else {
-                    // v7 旧式（错配；A/B 用，勿用于生产）
-                    double txE = f.windStressX(xE, zjI, theta);
-                    double txW = f.windStressX(xW, zjI, theta);
-                    double tzN = f.windStressZ(xiI, zN, theta);
-                    double tzS = f.windStressZ(xiI, zS, theta);
-                    curl = (tzN - tzS) / (2.0 * dx) - (txE - txW) / (2.0 * dy);
-                }
+                // curl_z(tau) = d(tau_y)/dx - d(tau_x)/dy，tau_y = northSign·tau_z
+                double tzE = nsJ * f.windStressZ(xE, zjI, theta);
+                double tzW = nsJ * f.windStressZ(xW, zjI, theta);
+                double txN = f.windStressX(xiI, zN, theta);
+                double txS = f.windStressX(xiI, zS, theta);
+                double curl = (tzE - tzW) / (2.0 * dxc) - (txN - txS) / (2.0 * dy);
                 curlSnap[j * nx + i] = curl;
                 rhs[j * nx + i] = curl / (RHO0 * h);
             }
@@ -207,6 +188,22 @@ public final class BarotropicSolver {
             java.util.Arrays.fill(correction,0);
             int used=bicgstabBaro(op,b,correction,20000,tol);
             residual=op.relative(correction,b,work,scale);
+            // Recursive Krylov residuals can drift. Solve A*delta=b-A*x using the
+            // remaining original iteration budget; accept only the true equation defect.
+            if (residual > tol && Double.isFinite(residual) && used < 20000) {
+                double[] defect = new double[n2], delta = new double[n2];
+                while (residual > tol && used < 20000) {
+                    for (int q=0; q<n2; q++) defect[q] = b[q] - work[q];
+                    java.util.Arrays.fill(delta, 0);
+                    int extra = bicgstabBaro(op, defect, delta, 20000 - used, tol);
+                    if (extra == 0) break;
+                    used += extra;
+                    for (int q=0; q<n2; q++) correction[q] += delta[q];
+                    double previous = residual;
+                    residual = op.relative(correction, b, work, scale);
+                    if (!(residual < previous)) break;
+                }
+            }
             if (BARO_TRACE) System.out.println("BARO_FALLBACK it="+used+" rel="+residual);
             iter+=used;
         }

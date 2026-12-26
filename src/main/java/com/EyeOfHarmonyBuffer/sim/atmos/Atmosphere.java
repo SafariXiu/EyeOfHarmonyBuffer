@@ -468,7 +468,12 @@ public final class Atmosphere {
      * <p><b>键是精确的</b>：{@code ((long)x << 32) | (z & 0xFFFFFFFFL)} —— 两个 int 拼进一个 long，
      * <b>不存在哈希碰撞</b>（这一点很重要：物理正确性不能建立在「64 位哈希大概不会撞」上）。
      */
-    private static final ThreadLocal<java.util.HashMap<Long, double[]>> KE_MEMO = new ThreadLocal<>();
+    private static final class GeographyMemo {
+        final java.util.HashMap<Long,double[]> points = new java.util.HashMap<>();
+        com.EyeOfHarmonyBuffer.sim2.land.GeoContext geo;
+        int cell;
+    }
+    private static final ThreadLocal<GeographyMemo> KE_MEMO = new ThreadLocal<>();
     /** 记忆条目上限（防止极端行把内存吃满；超过就停止记忆化，只影响速度不影响结果）。 */
     public static int MEMO_MAX = 4_000_000;
     /** 诊断计数（P471 用）。 */
@@ -489,7 +494,7 @@ public final class Atmosphere {
      */
     public static boolean beginMemo() {
         if (KE_MEMO.get() != null) return false;
-        KE_MEMO.set(new java.util.HashMap<Long, double[]>());
+        KE_MEMO.set(new GeographyMemo());
         return true;
     }
     /** 关闭本线程的记忆化；只有创建者（{@code created == true}）才真正销毁。 */
@@ -504,15 +509,22 @@ public final class Atmosphere {
      * @return 长度 2 的数组（**共享引用，调用方不得修改**）
      */
     private static double[] kappaElev(int x, int z, long seed, int cell) {
-        java.util.HashMap<Long, double[]> m = KE_MEMO.get();
-        if (m == null) {
-            return new double[]{kappaAt(x, z, seed, cell), PlateField.elevationWithCell(x, z, seed, cell)};
+        GeographyMemo memo = KE_MEMO.get();
+        if (memo != null && memo.geo == null) {
+            memo.geo = com.EyeOfHarmonyBuffer.sim2.land.GeoContext.forLegacySeed(seed);
+            memo.cell = cell;
         }
+        // Keep the outer cache intact; a nested query with different inputs bypasses it.
+        if (memo == null || memo.geo.seed != seed || memo.cell != cell) {
+            com.EyeOfHarmonyBuffer.sim2.land.GeoContext geo = com.EyeOfHarmonyBuffer.sim2.land.GeoContext.forLegacySeed(seed);
+            return new double[]{kappaAt(x, z, seed, cell), geo.elevationM(x, z, cell)};
+        }
+        java.util.HashMap<Long,double[]> m = memo.points;
         long key = ((long) x << 32) | (z & 0xFFFFFFFFL);
         double[] v = m.get(key);
         if (v != null) { memoHits++; return v; }
         memoMisses++;
-        v = new double[]{kappaAt(x, z, seed, cell), PlateField.elevationWithCell(x, z, seed, cell)};
+        v = new double[]{kappaAt(x, z, seed, cell), memo.geo.elevationM(x, z, cell)};
         if (m.size() < MEMO_MAX) m.put(key, v);
         return v;
     }

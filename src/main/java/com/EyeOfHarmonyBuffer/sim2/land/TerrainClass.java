@@ -84,18 +84,20 @@ public final class TerrainClass {
     /** 局部起伏（m）：±40 km 四点的 max−min。这是"平原/丘陵/山地"的物理判据。 */
     public static double relief(long ws, double x, double z) {
         final double R = 40_000.0;
-        double a = LandV3.height(ws, x + R, z), b = LandV3.height(ws, x - R, z);
-        double c = LandV3.height(ws, x, z + R), d = LandV3.height(ws, x, z - R);
+        GeoContext geo = GeoContext.forLegacySeed(ws);
+        double a = geo.elevationM(x + R, z), b = geo.elevationM(x - R, z);
+        double c = geo.elevationM(x, z + R), d = geo.elevationM(x, z - R);
         double hi = Math.max(Math.max(a, b), Math.max(c, d));
         double lo = Math.min(Math.min(a, b), Math.min(c, d));
         return hi - lo;
     }
 
     public static int classify(long ws, double x, double z) {
-        double h = LandV3.height(ws, x, z);
-        double s = LandV3.coastS(ws, x, z);
+        GeoContext geo = GeoContext.forLegacySeed(ws);
+        double h = geo.elevationM(x, z);
+        double s = geo.legacyCoastScore(x, z);
         boolean land = s > 0.0;
-        double d = Math.abs(s) < 1.2e-3 ? LandV3.coastDistM(ws, x, z) : Double.NaN;
+        double d = Math.abs(s) < 1.2e-3 ? geo.legacyMaskDistanceM(x, z) : Double.NaN;
         double[] w = W5.get();
         RegionField.weights(ws, x, z, w);
         // 裂谷权重 × 谷形：只有"真的在谷里"才算

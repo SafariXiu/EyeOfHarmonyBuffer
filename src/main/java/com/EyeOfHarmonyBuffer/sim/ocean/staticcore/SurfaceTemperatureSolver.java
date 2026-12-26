@@ -108,17 +108,6 @@ public final class SurfaceTemperatureSolver {
     //   冰厚/析盐的唯一实现见 AdvectionDiffusionSolver（Semtner 表面通量 / 过冷 / 核化 / st.iceSaltFlux）。
     //   旧方法在同一季里第二次写 iceThickness 与 st.s、无累加器、固定 86400 s、并把 st.s 自钳 0..50。
 
-    private static double iceSurfaceT(SeaSurfaceForcing f, int x, int z, double theta, double h) {
-        double lo = T_FREEZE - 40.0, hi = T_FREEZE;
-        for (int it = 0; it < 30; it++) {
-            double mid = 0.5 * (lo + hi);
-            double q = f.netHeatFluxWm2(x, z, theta, mid, 1.0);
-            double flux = q + OceanConstants.K_ICE * (T_FREEZE - mid) / Math.max(0.05, h);
-            if (flux > 0.0) lo = mid; else hi = mid;
-        }
-        return 0.5 * (lo + hi);
-    }
-
     private static double rootNoIce(SeaSurfaceForcing f, int x, int z, double theta, double fallback) {
         double qf = f.netHeatFluxWm2(x, z, theta, T_FREEZE);
         if (Double.isNaN(qf)) return fallback;

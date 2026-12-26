@@ -335,13 +335,6 @@ public final class P28SeasonTRslsSolver {
             }
         }
 
-        private Point derivativePoint(double[] x, boolean[][] mask, IceOceanFluxCoupling.MeltBranch[][] branches, boolean precise) {
-            if (!precise) return new Point(x,mask,branches);
-            BulkIceSteadyThermal.PRECISE_JVP.set(true);
-            try { return new Point(x,mask,branches); }
-            finally { BulkIceSteadyThermal.PRECISE_JVP.remove(); }
-        }
-
         // Only trials rebuild the active set. Jv differentiates T-Tf(S) on the base branch.
         private Point project(double[] x, boolean[][] old, double ztol) {
             return project(x,old,ztol,null);
@@ -558,7 +551,7 @@ public final class P28SeasonTRslsSolver {
         // Nonlinear trial correction: keep the proposed annual S/W, re-solve T on
         // the new geometry. Every acceptance uses the unfrozen joint residual.
         private Point correctTemperature(Point start, int steps, int maxK, double eps, double ztol,
-                                         int iters, double pcTol, boolean precise, boolean lockMelt, Result result) {
+                                         int iters, double pcTol, boolean lockMelt, Result result) {
             Point cur=start;
             double outerEstimate=LAST_LIN_REL;
             try {
@@ -569,14 +562,14 @@ public final class P28SeasonTRslsSolver {
                     double initialT=norm2(rhs);
                     if (!(initialT>0)) break;
                     IceOceanFluxCoupling.MeltBranch[][] branches=lockMelt ? p.fields.melt : null;
-                    double[] ref=precise ? derivativePoint(p.x,p.mask,branches,true).r : p.r;
+            double[] ref = p.r;
                     MatVec jv=(v,out)->{
                         double vn=norm2(v);
                         if (!(vn>0)) throw new ArithmeticException("zero T correction direction");
                         double h=eps/vn;
                         double[] trial=p.x.clone();
                         for (int i=0;i<so;i++) trial[i]+=h*v[i];
-                        Point pert=derivativePoint(trial,p.mask,branches,precise);
+                        Point pert=new Point(trial,p.mask,branches);
                         for (int i=0;i<so;i++) out[i]=(pert.r[i]-ref[i])/h;
                     };
                     MatVec pre=jointThermal(p,iters,pcTol);
@@ -651,14 +644,7 @@ public final class P28SeasonTRslsSolver {
                 final IceOceanFluxCoupling.MeltBranch[][] branches=lockMelt ? base.fields.melt : null;
                 if (audit && !Arrays.equals(base.r,new Point(base.x,base.mask,base.fields.melt).r))
                     throw new IllegalStateException("melt linearization changed base");
-                final boolean precise=Boolean.getBoolean("p28fp.seasonT.preciseJvp")
-                        && k>=Integer.getInteger("p28fp.seasonT.preciseStart",0);
-                final double[] reference=precise ? derivativePoint(base.x,base.mask,branches,true).r : base.r;
-                if (precise) {
-                    double[] delta=reference.clone();
-                    for (int i=0;i<delta.length;i++) delta[i]-=base.r[i];
-                    System.out.println("JOINT preciseJvp referenceShift "+groups(delta));
-                }
+                final double[] reference = base.r;
                 MatVec jv=(v,out)->{
                     double vn=norm2(v);
                     if (!(vn>0)) throw new ArithmeticException("zero joint direction");
@@ -666,11 +652,11 @@ public final class P28SeasonTRslsSolver {
                     double[] trial=base.x.clone();
                     for (int i=0;i<v.length;i++) if (live[i]) trial[i]+=h*v[i];
                     Point pert;
-                    if (bins==null) pert=derivativePoint(trial,base.mask,branches,precise);
+                    if (bins==null) pert=new Point(trial,base.mask,branches);
                     else {
                         bins.changes=0;
                         WaterMassTransformation.BIN_AUDIT.set(bins);
-                        try { pert=derivativePoint(trial,base.mask,branches,precise); }
+                        try { pert=new Point(trial,base.mask,branches); }
                         finally { WaterMassTransformation.BIN_AUDIT.remove(); }
                         System.out.printf(Locale.ROOT,"JDIAG jvp=%d eps=%g crossings=%d%n",++calls[0],eps,bins.changes);
                     }
@@ -738,7 +724,7 @@ public final class P28SeasonTRslsSolver {
                     }
                     if (next==null) System.out.printf(Locale.ROOT,"JOINT cycle alpha=%g%n",alpha);
                     if (next!=null && ls==0 && correctT>0 && k>=pcStart)
-                        next=correctTemperature(next,correctT,maxK,eps,ztol,iters,pcTol,precise,lockMelt,result);
+                        next=correctTemperature(next,correctT,maxK,eps,ztol,iters,pcTol,lockMelt,result);
                     if (next!=null && next.norm<base.norm) {
                         cur=next; accepted=true;
                         System.out.printf(Locale.ROOT,"JOINT step alpha=%g krylov=%d linEst=%g%n",alpha,used,LAST_LIN_REL);

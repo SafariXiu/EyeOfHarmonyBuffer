@@ -71,10 +71,4 @@ public final class OpenXDual1DX1 {
         for (int i = 0; i < a.length; i++) s += v[i] * a[i] * b[i];
         return s;
     }
-
-    private static double dot(double[] a, double[] b) {
-        double s = 0.0;
-        for (int i = 0; i < a.length; i++) s += a[i] * b[i];
-        return s;
-    }
 }

@@ -21,67 +21,16 @@ public final class BaroclinicFlow {
     public static int APPLY_COUNT = 0;
     public static double MAX_VBC = 0.0;
     // ★ 2026-11-12 退役：`QOHT_FEEDBACK_ON` 已删除 —— 全仓只有声明、没有任何读取点（死字段）。
-    /**
-     * ★ 2026-11-03：w 用局地连续积分（底 w=0，w_top = w_bot − dz·divH），替代行平均。
-     * 默认关；A/B 用 NLW=1。W_MAX 是数值限幅（CFL 保护），不是物理参数。
-     */
+    /** 物理方案未决：逐柱连续积分与行平均流函数诊断 w。前者保留局地辐合，
+     * 后者抑制格点噪声；须比较变深网格下的连续性残差、限幅影响和垂向热输运。 */
     public static boolean LOCAL_W_ON = false;
-    /** ★ 2026-11-03：apply 末尾做 C 网格无散投影（默认关，A/B 用 NPROJ=1）。 */
+    /** C 网格投影；关闭仅用于隔离算子测试，不是另一种生产物理。 */
     public static boolean PROJECT_ON = true;
     public static double W_MAX = 1.0e-4;
     public static boolean OHT_ON = true;
-    /**
-     * 2026-11-11: LOCAL baroclinic v (default false = historical row-mean).
-     *
-     * WHY: this class already computes a LOCAL vbc[k] for every column, then throws it away by
-     * writing the row-averaged v to every column. A row-uniform v has d(v)/dx = 0 everywhere, so
-     * the only horizontal divergence left is d(u)/dx from the barotropic field -- and after the
-     * projection makes the column integral vanish, what remains is a horizontal convergence that
-     * is ALMOST DEPTH-UNIFORM. Measured consequence: w goes from -8.5e-09 at 25 m to -2.8e-07 at
-     * 2700 m (a straight line in depth), which advects 0.047 K/yr of heat into the abyss -- the
-     * deep-water warming of 5-1. A physical 3D ocean has a local, depth-structured convergence.
-     *
-     * With LOCAL_V_ON the per-column vbc is written as-is (depth mean removed), and w comes from
-     * the V2 projection instead of from d(psi)/dy.
-     */
+    /** 物理方案未决：逐柱热成风保留局地切变，行均值近似滤去岸边噪声。
+     * 两种方案均须用同一 +j 坐标约定；待比较变深网格的输运闭合与分辨率收敛性。 */
     public static boolean LOCAL_V_ON = false;
-    /**
-     * 2026-11-11: convert the thermal-wind v (north) to the grid +j frame via northSign.
-     *
-     * <p>⚠ 2026-11-17（P1）：本开关单独打开会让 stored = nsj·(−v_N) = −v_j ⟹ **在球面上翻反**。
-     * 与 {@link #THERMAL_WIND_SIGN_FIXED} **同时**打开才等于 frame 无关的正确形式（nsj·v_N）。
-     * 生产（球面）两者都保持 false 才是对的；详见交接文档 §15。
-     */
-    public static boolean NORTH_SIGN_FIX = Boolean.parseBoolean(
-            System.getProperty("eoh.nsfix", "false"));
-
-    /**
-     * ★ 2026-11-07（R3 原型一之二实测）：热成风**符号**修正开关。
-     *
-     * <p>证据（生产 T/S、j=18/lat=43.8，24 层全部）：热成风要求
-     * dv/dz_up = -g*rho_x/(rho0*f)，实测 expect=+4.96e-6…+9.66e-6，
-     * 而 {@code st.vBaroclinic} 的切变是 -4.63e-6…-9.89e-6 ⟹ **反号**。
-     *
-     * <p>根因：本类 vbc 的递推 {@code vbc[k]=vbc[k+1]-dvdz*dz}（dvdz=g*rho_x/(rho0*f)）
-     * 给出的是 dv/dz_up=-g*rho_x/(rho0*f)（正确），但落盘时
-     * {@code v=-(p[k]-p[k+1])/dz} 多了一个负号：由 p[k]=p[k+1]+vbar[k]dz 得
-     * v=-vbar[k]，即存进去的是行平均的相反数。
-     *
-     * <p>false（默认）= 逐位不变；true = 物理正确，但 MOC/OHT 会反号，
-     * **整套基线/门必须重跑**（按仓库守则，跑全量套件前先告知用户）。
-     *
-     * <p>⚠⚠ <b>2026-11-17（P1）实测更正：上面那句"true = 物理正确"是<b>frame 相关</b>的，写在这里会误导。</b>
-     * 用 frame 分辨的同源探针（`probe\NTHW`）实测：存储的 `vBaroclinic` = **∓v_N**（与 nsj 无关），
-     * 而 {@code OceanState.v} 的定义是 **+j 分量 v_j = nsj·v_N**：
-     * <ul>
-     *   <li><b>球面（生产，nsj=−1）</b>：stored = −v_N = v_j ⟹ **本来就是对的**；
-     *       把本开关置 true 会得到 +v_N = −v_j ⟹ <b>把生产翻反</b>；</li>
-     *   <li><b>笛卡尔（flat，nsj=+1 的那一半）</b>：stored = −v_N = −v_j ⟹ 反的；</li>
-     * </ul>
-     * ⟹ 生产（球面）必须保持 **false**。若要一个 frame 无关的正确形式，需要的是
-     * `stored = nsj·v_N`，而**不是**单独翻这个开关。见交接文档 §15。
-     */
-    public static boolean THERMAL_WIND_SIGN_FIXED = false;
 
     /**
      * ★ 2026-11-07（R3）：用 UNESCO 1983（EOS-80）位密度替代线性 EOS 计算水平密度梯度。
@@ -90,7 +39,7 @@ public final class BaroclinicFlow {
      * 系数全部来自 UNESCO 1983，无拟合参数。只用于**等 z 面的水平梯度**（位密度口径，
      * 海洋模式标准做法）；绝对密度/压强项等 TEOS-10 的 gsw 移植再做。
      *
-     * <p>默认 false = 逐位不变；true 会改解，需与新基线一起钉。
+     * <p>物理方案未决：局地 EOS-80 与常系数线性化需结合本世界盐温范围与动量方程密度口径验证。
      */
     public static boolean EOS80_ON = false;
 
@@ -267,6 +216,8 @@ public final class BaroclinicFlow {
         double[] vbar = new double[nz];
         for (int j = 1; j < ny - 1; j++) {
             double lat = g.latAt(j);
+            // vbc is geographic north. OceanState.v always points along increasing j.
+            double north = BarotropicSolver.northSign(g, j);
             // ★ 2026-11-02：原来的硬门 30° 会在那一行把 v 从满值直接切到 0，而 ψ 的 30°
             // 两侧一个为 0、一个有值 ⟹ w=Δψ/2dy 在门口得到"半个梯度"（不连续）。
             // 现在 25°→30° 线性 taper：ψ 连续地趋于 0，w 也不再跳变。25° 以内仍不做
@@ -323,8 +274,8 @@ public final class BaroclinicFlow {
                     if (interior) vbarInt[k] += dv;
                     if (LOCAL_V_ON) {
                         int qq = st.idx(i, j, k);
-                        st.vBaroclinic[qq] = dv;
-                        st.v[qq] = baro[qq] + dv;
+                        st.vBaroclinic[qq] = north * dv;
+                        st.v[qq] = baro[qq] + st.vBaroclinic[qq];
                         if (Math.abs(dv) > MAX_VBC) MAX_VBC = Math.abs(dv);
                     }
                 }
@@ -350,18 +301,7 @@ public final class BaroclinicFlow {
                         st.v[q] = 0.0;          // 深层静止（水库不参与环流）
                         continue;
                     }
-                    // ★ 2026-11-07：见 THERMAL_WIND_SIGN_FIXED 的完整说明。
-                    double v = THERMAL_WIND_SIGN_FIXED
-                        ? (p[k] - p[k + 1]) / g.dz[k]
-                        : -(p[k] - p[k + 1]) / g.dz[k];
-                    // 2026-11-11 (default off): write-back convention.
-                    // R3Momentum states it explicitly: its V is the GEOGRAPHIC NORTH component while
-                    // OceanState.v is the GRID +j component (northSign = -1 on the sphere, +1 on the
-                    // cartesian box). This class does NOT convert, which is why the stored v comes
-                    // out as the exact negative of the thermal-wind prediction (probe: ratio -1.0000)
-                    // and why GATE_THW_SIGN only reaches 0.561 / NUPWELL reports b<0.
-                    // THERMAL_WIND_SIGN_FIXED is a CONSTANT negation: correct only on the sphere.
-                    if (NORTH_SIGN_FIX) v *= BarotropicSolver.northSign(g, j);
+                    double v = north * vbar[k];
                     st.vBaroclinic[q] = v;
                     MAX_VBC = Math.max(MAX_VBC, Math.abs(v));
                     st.v[q] = baro[q] + v;

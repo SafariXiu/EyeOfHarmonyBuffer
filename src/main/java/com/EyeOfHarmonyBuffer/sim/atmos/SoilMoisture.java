@@ -246,13 +246,39 @@ public final class SoilMoisture {
      */
     public static double runoffFrac = 0.0;
 
+    /** Read-only ledger of the last bucket year for the calling thread, in mm. */
+    public static final class BucketBudget {
+        public double rain, evaporation, unmetEvaporation, overflow, lowerClip, storageChange;
+        // Optional audit receives copies, never the active solver arrays.
+        public boolean captureCoefficients;
+        public double[] a,c,e1,e2;
+        public double days,startFrac,endFrac;
+        public java.util.function.Consumer<BucketBudget> onPass;
+        public long seed;
+        public int x,z,pass,years;
+        public boolean stopped,lake;
+        public double startMm,endMm,priorStartMm,maxCycleMm,relativeCycle;
+    }
+    private static final ThreadLocal<BucketBudget> BUCKET_TRACE = new ThreadLocal<>();
+    public static void observeBucket(BucketBudget trace) {
+        if (trace == null) BUCKET_TRACE.remove(); else BUCKET_TRACE.set(trace);
+    }
+
     private static final int MEMO_MAX = 1_000_000;
     /** (x,z) -> W(θ) 的 NTHETA 个采样（相对 W_FC）。 */
     private static final ThreadLocal<HashMap<Long, double[]>> MEMO =
             ThreadLocal.withInitial(HashMap::new);
-    /** (x,z) -> 该列年净水量 P-E（mm/year）；稳态下即年径流。 */
-
-    private static final ThreadLocal<HashMap<Long, Double>> RUNOFF =
+    // One entry per cell context: actual saturation overflow differs from P-E by storage.
+    private static final class AnnualWater {
+        final long seed;
+        final int cell, gradStep;
+        final double net, overflow;
+        AnnualWater(long seed, int cell, int gradStep, double net, double overflow) {
+            this.seed = seed; this.cell = cell; this.gradStep = gradStep;
+            this.net = net; this.overflow = overflow;
+        }
+    }
+    private static final ThreadLocal<HashMap<Long, AnnualWater>> RUNOFF =
             ThreadLocal.withInitial(HashMap::new);
     /** 自旋中标志：切断「解 W -> 调 mmPerDay -> 又要 beta -> 再解 W」的递归。 */
     private static final ThreadLocal<Boolean> IN_SPINUP = ThreadLocal.withInitial(() -> Boolean.FALSE);
@@ -293,16 +319,6 @@ public final class SoilMoisture {
 
     /** ★ 2026-11-05：A/B 开关（-Deoh.runoffmemo=false 关掉解内缓存），默认开。 */
     public static boolean RUNOFF_MEMO = Boolean.parseBoolean(System.getProperty("eoh.runoffmemo", "true"));
-    /** ★ 2026-11-27（Q2）：径流是否取有符号的 P−E。默认 false（保持 max(0,·)）⟹ 逐位不变。 */
-    public static boolean RUNOFF_SIGNED_ON = false;
-    /**
-     * ★ 2026-11-27（Q2，defect #3）：**径流只在陆地上存在**。
-     *
-     * <p>实测：`DiagnosticSeaSurfaceForcing.freshwaterFluxKgM2S` 在每个格点都调用本方法，
-     * 海洋格上也照算陆地土壤自旋 ⟹ 海洋凭空多收 **0.088–0.113 mm/天** 的"径流"。
-     * 打开后：非陆地格直接返回 0。默认 false ⟹ 逐位不变。
-     */
-    public static boolean RUNOFF_LAND_ONLY = false;
     public static int memoSize() { return MEMO.get().size(); }
 
     private static long key(int x, int z) { return ((long) x << 32) | (z & 0xFFFFFFFFL); }
@@ -368,12 +384,9 @@ public final class SoilMoisture {
      * <p>做法：按 theta 等距步进一年，重复多年直到 W 的年周期重复。
      * 每一步都用【当前 W】给出的 beta 去算 P 与 E ⇒ 记忆天然破环。
      */
-    /**
-     * 该列的年平均径流，kg/(m2 s)。
-     * 用 P-E 的年积分；稳态下 ΔW≈0，故 runoff≈P-E。只取非负部分。
-     */
+    /** Annual local bucket overflow (kg/m²/s), not a routed freshwater delivery. */
     public static double runoffKgM2SAt(int x, int z, long seed, int cell, int gradStep) {
-        if (RUNOFF_LAND_ONLY && !com.EyeOfHarmonyBuffer.sim.litho.PlateField.isLandWithCell(x, z, seed, cell)) {
+        if (!com.EyeOfHarmonyBuffer.sim.litho.PlateField.isLandWithCell(x, z, seed, cell)) {
             return 0.0;
         }
         // ★ 2026-11-05（性能，逐位不变）：**SST_PROVIDER 未装**的时间窗 = 一次海洋解内部，
@@ -384,34 +397,26 @@ public final class SoilMoisture {
         //   JFR 复采发现 `ThreadLocalMap.getEntryAfterMiss` 占 **8.18%** —— 那是本方法
         //   每次调用都 `RUNOFF.get()`（命中路径两次、未命中路径三次）导致的探针链。
         //   把哈希表引用取到局部变量复用 ⟹ 同一张表、同一个值，逐位不变。
-        java.util.HashMap<Long, Double> runoffMap = RUNOFF.get();
-        if (RUNOFF_MEMO && Atmosphere.SST_PROVIDER == null) {
-            Double hit = runoffMap.get(key(x, z));
-            if (hit != null) return Math.max(0.0, hit) / (365.25 * 86400.0);
+        HashMap<Long, AnnualWater> runoffMap = RUNOFF.get();
+        AnnualWater result = runoffMap.get(key(x, z));
+        if (!RUNOFF_MEMO || Atmosphere.SST_PROVIDER != null || result == null
+                || result.seed != seed || result.cell != cell || result.gradStep != gradStep) {
+            spinup(x, z, seed, cell, gradStep);
+            result = runoffMap.get(key(x, z));
         }
-        spinup(x, z, seed, cell, gradStep);
-        Double net = runoffMap.get(key(x, z));
-        // ★ 2026-11-27（Q2）：max(0,·) 会把"蒸发超过降水"的列截成 0 ⟹ 水凭空产生。
-        //   RUNOFF_SIGNED_ON 时返回【有符号】的 P−E（陆地亏空由海洋补水），质量严格守恒。
-        //   默认 false ⟹ 逐位不变。
-        double mmPerYear = net == null ? 0.0 : (RUNOFF_SIGNED_ON ? net : Math.max(0.0, net));
-        // 1 mm = 1 kg/m2；稳态年径流 ≈ P-E（ΔW≈0）。
-        return mmPerYear / (365.25 * 86400.0);
+        return result.overflow / (WorldContract.DAYS_PER_YEAR * 86400.0);
     }
 
-    /**
-     * ★ 2026-11-27（Q2 水循环闭合取证）：返回**未截断**的净收支 net = P − E（mm/年，可为负）。
-     * {@link #runoffKgM2SAt} 只取 max(0, net)，被截掉的负值就是"凭空造出来的水"。
-     * 仅诊断用，默认不影响任何计算。
-     */
+    /** Net P minus water-limited evaporation, including the annual storage change (mm). */
     public static double netAnnualMm(int x, int z, long seed, int cell, int gradStep) {
         spinup(x, z, seed, cell, gradStep);
-        Double net = RUNOFF.get().get(key(x, z));
-        return net == null ? 0.0 : net;
+        return RUNOFF.get().get(key(x, z)).net;
     }
 
     private static double[] spinup(int x, int z, long seed, int cell, int gradStep) {
         int N = NTHETA;
+        BucketBudget trace = BUCKET_TRACE.get();
+        double finalNet = 0, finalOverflow = 0;
         // ---------- 第一步：每季一次性预计算，之后全是代数 ----------
         // 关键：P 与 E_p 都对 rhEff(beta) 【仿射】，而 A / e1 / e2 与 beta 无关：
         //   P   = EPS_C*rho*qSat(tQ)*depl/rho_w * wEff * rhEff  ==  A  * rhEff
@@ -537,6 +542,8 @@ public final class SoilMoisture {
         double dtDays = WorldContract.DAYS_PER_YEAR / (double) N;
         double relResid = -1;
         boolean converged = false;
+        int passStart=years;
+        double previousStart=Double.NaN;
         for (; years < MAX_YEARS; years++) {
             double[] prev = w.clone();
             // ★ §7247：状态取【年末】而不是 w[0]。
@@ -551,17 +558,33 @@ public final class SoilMoisture {
             double cur = w[N - 1];
             double runYear = 0.0;                                  // ★ §7567 本年累积的饱和产流
             double netYear = 0.0;                                  // 年净水量 P-E，mm/year
+            double rain = 0, evaporation = 0, unmet = 0, start = cur;
+            if (trace != null) {
+                trace.startFrac=start;
+                trace.priorStartMm=previousStart*W_FC; trace.startMm=start*W_FC;
+                previousStart=start;
+            }
             for (int kk = 0; kk < N; kk++) {
                 double beta = betaOfFrac(cur);
                 double rh = PrecipField.RH_SEA * beta + RH_DRY * (1.0 - beta);
                 double pMm = A[kk] * rh + C[kk];
                 double epMm = Math.max(0.0, e1[kk] - e2[kk] * rh);
-                double netMm = (pMm - beta * epMm) * dtDays;
-                netYear += netMm;
-                double dW = netMm / W_FC;
-                cur += dW;
-                if (cur < 0.0) cur = 0.0;
-                if (cur > 1.0) { runYear += (cur - 1.0); cur = 1.0; }   // ★ §7567 超出 W_FC = 径流（累积而不是丢弃）
+                // Integrate water amounts, not rates. Evaporation can spend only the
+                // initial store plus precipitation in this step; unmet demand is not a flux.
+                double supplied = pMm * dtDays;
+                double available = cur * W_FC + supplied;
+                double demand = beta * epMm * dtDays;
+                if (!(available >= 0.0 && Double.isFinite(available) && demand >= 0.0 && Double.isFinite(demand)))
+                    throw new IllegalStateException("invalid soil water budget at " + x + "," + z);
+                double actual = Math.min(demand, available);
+                netYear += supplied - actual;
+                cur = (available - actual) / W_FC;
+                if (trace != null) {
+                    rain += supplied;
+                    evaporation += actual;
+                    unmet += demand - actual;
+                }
+                if (cur > 1.0) { runYear += cur - 1.0; cur = 1.0; }
                 w[kk] = cur;
             }
             // ★ 收敛判据看【整年】的最大变化，不是只看 theta=0（第一版只看 w[0]，会假收敛）
@@ -573,7 +596,16 @@ public final class SoilMoisture {
                 if (w[kk] < wMin) wMin = w[kk];
             }
             runoffFrac = runYear;                                  // ★ §7567 保留最后一年的（= 收敛后的）
-            RUNOFF.get().put(key(x, z), netYear);
+            if (trace != null) {
+                trace.rain = rain; trace.evaporation = evaporation;
+                trace.unmetEvaporation = unmet;
+                trace.overflow = runYear * W_FC; trace.lowerClip = 0;
+                trace.storageChange = (cur - start) * W_FC;
+                trace.endMm=cur*W_FC;
+                trace.endFrac=cur;
+            }
+            finalNet = netYear;
+            finalOverflow = runYear * W_FC;
             // ★★★ §573：改用【无量纲】判据。强季风气候是极限环 ⇒ 绝对残差永不收敛。
             //   振幅退化（恒定桶）时 relResid 回落到 resid 本身 ⇒ 与旧行为一致。
             double amp = wMax - wMin;
@@ -584,6 +616,16 @@ public final class SoilMoisture {
         SPINUP_TOTAL++;
         SPINUP_YEARS_SUM += years;
         if (!converged) SPINUP_NOT_CONVERGED++;
+        if (trace != null) {
+            trace.seed=seed; trace.x=x; trace.z=z; trace.pass=pass; trace.years=years-passStart;
+            trace.stopped=converged; trace.lake=LAKE_SURFACE.get();
+            trace.maxCycleMm=resid*W_FC; trace.relativeCycle=relResid;
+            if (trace.captureCoefficients) {
+                trace.a=A.clone(); trace.c=C.clone(); trace.e1=e1.clone(); trace.e2=e2.clone();
+                trace.days=dtDays;
+            }
+            if (trace.onPass!=null) trace.onPass.accept(trace);
+        }
         // ★ §466：用【收敛后的状态】算 V —— 输入 P 就用年循环里已经算出来的那个量（§465）。
         //   零额外自旋：这里只是把 A[kk]*rh 与闭式解再走一遍（纯标量）。
         if (Vegetation.VEGETATION_ON) {
@@ -606,6 +648,10 @@ public final class SoilMoisture {
         lastSpinResid = resid;
         lastSpinRelResid = relResid;
         }   // end pass（§466）
+        // A lake evaporation query must never replace a soil bucket at the same coordinate.
+        if (!LAKE_SURFACE.get()) {
+            RUNOFF.get().put(key(x, z), new AnnualWater(seed, cell, gradStep, finalNet, finalOverflow));
+        }
         lastV = vBar;
         lastVResid = (vBarFirst < 0.0) ? -1.0 : Math.abs(vBar - vBarFirst);
         // ★★★★★★★★ 2026-10-11（待裁决/304 §三，V2）：把【水面潜在蒸发的年均值】一并带出去。

@@ -4,10 +4,21 @@ import com.EyeOfHarmonyBuffer.sim.atmos.Atmosphere;
 import com.EyeOfHarmonyBuffer.sim.ocean.DiagnosticSeaSurfaceForcing;
 import com.EyeOfHarmonyBuffer.sim.ocean.SeaSurfaceForcing;
 import com.EyeOfHarmonyBuffer.sim.world.WorldContract;
+import com.EyeOfHarmonyBuffer.sim2.land.GeoContext;
+import com.EyeOfHarmonyBuffer.sim2.land.LandV3;
 
 /** 生产 3D 静态海洋缓存（B）。 */
 public final class StaticOceanProduction {
     private StaticOceanProduction() {}
+
+    // P1 runs in a dedicated JVM. Capture the process property once, before any
+    // cache lookup. Worker threads must see the same barrier as the probe thread.
+    private static final String CANDIDATE = System.getProperty("p1.batch");
+    public static String candidateBatch() { return CANDIDATE; }
+    public static void requireCacheAccess(String operation) {
+        if (CANDIDATE != null) throw new IllegalStateException(
+                "P1_CACHE_FORBIDDEN batch=" + CANDIDATE + " operation=" + operation);
+    }
 
     public static boolean ON = true;
     /** Production path uses on-demand OceanRegionCache patches instead of the global sphere. */
@@ -80,14 +91,24 @@ public final class StaticOceanProduction {
     public static boolean BATHY_DATA_ON = true;
     /** 生产格子的 cell 尺寸（与探针一致）。 */
     public static final int CELL = 160_000;
-    /**
-     * ★ 2026-11-11（交接文档 §5-2 / 用户 A0-②）：生产解的**磁盘缓存目录**。
-     *
-     * <p>null（默认）= 只用内存缓存（历史行为，逐位不变）。非 null 时：
-     * 首次求解把解落盘；之后的新 JVM 直接读盘，不再重跑 spin-up。
-     * 文件名含 (worldSeed, solveFlagsHash, SOLVER_VERSION) ⟹ 换任何一个都不会命中旧解。
-     */
+    /** Reserved for certified annual solutions. No certificate producer exists yet. */
     public static java.nio.file.Path CACHE_DIR = null;
+    private static java.nio.file.Path experimentRoot;
+    private static java.nio.file.Path loadedRoot;
+
+    /** Test-only destination. Never selected by the production cache property. */
+    public static synchronized void useExperimentDirectory(java.nio.file.Path directory) throws java.io.IOException {
+        requireCacheAccess("experiment");
+        if (CACHE_DIR != null) throw new IllegalStateException("OCEAN_STEADY_UNCERTIFIED: conflicting destinations");
+        java.nio.file.Path root = directory.toRealPath();
+        if (!java.nio.file.Files.isDirectory(root) || root.getParent() == null)
+            throw new java.io.IOException("invalid experiment directory");
+        experimentRoot = root.resolve("uncertified-candidates");
+        if (java.nio.file.Files.isSymbolicLink(experimentRoot)) {
+            experimentRoot = null;
+            throw new java.io.IOException("linked experiment folder");
+        }
+    }
     /**
      * ★ 2026-11-11：也接受 JVM 属性 {@code -Deoh.oceancache=<dir>}，这样 MOD 侧不必为了
      * 打开磁盘缓存去碰 {@code sim/}（sim 必须保持零 Minecraft 依赖，探针树才能编它）。
@@ -102,10 +123,6 @@ public final class StaticOceanProduction {
     }
     /** 诊断：最近一次 solution() 的解来自哪里 —— "memory" / "disk" / "compute"。 */
     public static String LAST_CACHE_SOURCE = "none";
-    /** 诊断：最近一次实际施加的深层平衡均匀偏移 S* [K]（0 = 未施加/关闭）。只读，不进哈希。 */
-    private static double lastDeepEqS = 0.0;
-    /** 只读诊断：{@link #lastDeepEqS}（探针用；不参与任何物理）。 */
-    public static double lastDeepEqS() { return lastDeepEqS; }
     /** 诊断：最近一次落盘的字节数（0 = 没落盘）。 */
     public static long LAST_SAVE_BYTES = 0L;
     private static OceanSolution sol;
@@ -121,6 +138,19 @@ public final class StaticOceanProduction {
      * <p>契约：这一串开关只要有一个变了，就必须重建。新增影响解的开关时，务必加进这里。
      */
     private static long flagsHash;
+    // Access only under the parent lock. World seed is already a separate cache key.
+    private static long activeGeography;
+    private static boolean geographyBound;
+
+    static synchronized void prepareGeography() {
+        long next = GeoContext.modelFingerprint();
+        if (geographyBound && activeGeography != next) {
+            LandV3.clearHeightCache();
+            invalidate();
+        }
+        activeGeography = next;
+        geographyBound = true;
+    }
 
     /**
      * ★ 2026-11-09（阶段 5 / C3+C4）：对外暴露求解器开关指纹，供气候瓦片/海洋模式指纹折入。
@@ -129,14 +159,13 @@ public final class StaticOceanProduction {
      */
     public static long solveFlagsHash() {
         long h = 0x5DEECE66DL;
+        h = h * 31 + GeoContext.modelFingerprint();
         h = h * 31 + (BaroclinicFlow.OHT_ON ? 1 : 0);
         h = h * 31 + BaroclinicFlow.DEEP_KMAX;
-        h = h * 31 + (BarotropicSolver.CURL_PAIRING_FIXED ? 1 : 0);
-        h = h * 31 + (OceanGrid.BATHY_ON ? 1 : 0);
+        h = h * 31 + (PROD_BATHY_ON && BATHY_DATA_ON ? 1 : 0);
         h = h * 31 + (OceanGrid.BATHY_MASK_ON ? 1 : 0);
         h = h * 31 + (AdvectionDiffusionSolver.INTERIOR_FREEZE_ON ? 1 : 0);
         h = h * 31 + (AdvectionDiffusionSolver.INTERIOR_FREEZE_ICE_ON ? 1 : 0);
-        h = h * 31 + (AdvectionDiffusionSolver.FREEZE_SURFACE_ON ? 1 : 0);
         // ★ 2026-11-11：用**纯函数**算子步数，不能读 SUBSTEPS 字段——它在 solve() 里被改写，
         //   否则"求解前/求解后"的指纹不同 ⟹ 缓存永远命不中（NCACHEDISK 实测）。
         h = h * 31 + AdvectionDiffusionSolver.substepsFor(StaticOceanSolver.SEASONAL_N);
@@ -161,17 +190,13 @@ public final class StaticOceanProduction {
         h = h * 31 + (StaticOceanSolver.PROGNOSTIC_S_ON ? 1 : 0);
         h = h * 31 + StaticOceanSolver.SEASONAL_N;
         h = h * 31 + StaticOceanSolver.SEASONAL_YEARS;
-        h = h * 31 + Double.doubleToLongBits(StaticOceanSolver.SEASONAL_CONV_K);
-        // 2026-11-20（用户裁决）：自旋判据直接决定解到第几年 ⟹ 必须进缓存键。
-        h = h * 31 + StaticOceanSolver.SEASONAL_CONV_MODE;
-        h = h * 31 + Double.doubleToLongBits(StaticOceanSolver.SEASONAL_CONV_REL);
-        // ★ 2026-11-07：默认关时哈希值不变（N5：不只是不走分支，指纹也零变化）。
-        if (AdvectionDiffusionSolver.EKMAN_UPWELL_ON) h = h * 31 + 1;
-        // ★ 2026-11-07（R3 原型一之二）：热成风符号修正会改解，必须进缓存键。
-        //   关时哈希不变（旧缓存仍有效）；开时整串键变 ⟹ 旧解不会命中。
-        if (BaroclinicFlow.THERMAL_WIND_SIGN_FIXED) h = h * 31 + 1;
-        // ★ 2026-11-11：对流调整会改解；关时哈希不变（保留了"关 = 回旧解"的能力）。
-        if (AdvectionDiffusionSolver.CONVECT_ADJUST_ON) h = h * 31 + 1;
+        h = h * 31 + Double.doubleToLongBits(StaticOceanSolver.SEASONAL_RMS_TOL);
+        h = h * 31 + Double.doubleToLongBits(BarotropicSolver.SOR_OMEGA);
+        h = h * 31 + Double.doubleToLongBits(BarotropicSolver.BARO_RTOL);
+        h = h * 31 + VelocityProjection.V2_MAX_ITER;
+        h = h * 31 + (AdvectionDiffusionSolver.EKMAN_UPWELL_ON ? 1 : 0);
+        h = h * 31 + (BaroclinicFlow.LOCAL_V_ON ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.CONVECT_ADJUST_ON ? 1 : 0);
         // ★ 2026-11-12（交接文档 §5.2）：A_H 进动量平衡会改解；关时哈希不变（N5）。
         //   开时连带着 Smagorinsky 系数与迭代上限一起折进去（它们都会改解）。
         // ★ 2026-11-12（B1）：冰分数改年平口径会改**世界输出** ⟹ 无条件折进指纹（A3-⑤）。
@@ -179,68 +204,42 @@ public final class StaticOceanProduction {
                 : (StaticOceanSolver.ICE_FRACTION_FROM_MEAN ? 1 : 0));
         // 2026-11-20（D1b/B2′）：gate 形状直接改热带风场 ⟹ 无条件进指纹。
         h = h * 31 + Atmosphere.TROPIC_GATE_MODE;
-        // 2026-11-20（审计修复）：经向闭合会改整条速度场 ⟹ 必须进缓存键。
-        h = h * 31 + (VelocityProjection.CLOSE_MERIDIONAL ? 1 : 0);
         // ★ 2026-12-07（世界定义 v1）：**世界定义的指纹无条件折入**。
         //   换世界（拓扑/度量/极点 BC/辐照/自由参数）⟹ 缓存键与缓存文件名同时改变。
         //   这是"不会再出现两个口径"的机械保证：不靠人记得改版本号。
         h = h * 31 + com.EyeOfHarmonyBuffer.sim.world.World.hash();
-        // D1b：沃克赤道风（默认关 ⟹ 哈希不变，N5）。
-        if (Atmosphere.EQ_WALKER_ON) h = h * 31 + 1;
-        // P3：冰输运 x 开边界（默认关 ⟹ 哈希不变，N5）。
-        if (AdvectionDiffusionSolver.ICE_OPEN_X) h = h * 31 + 1;
-        // P2：耦合表面步（默认关 ⟹ 哈希不变，N5）。
-        if (AdvectionDiffusionSolver.SURFACE_FLUX_COUPLED) h = h * 31 + 1;
-        // 2026-11-21（#4 B）：冰面能量平衡/融冰，以及它依赖的底部导热记账；
-        // 默认关 ⟹ 哈希不变（N5）。
-        // 2026-11-28：ICE_BASE_CONDUCTION_TO_WATER / ICE_SURFACE_MELT_ON 已删除（成为唯一物理路径）
-        // Stage F：KPP 默认关时哈希不变。
-        if (KppBoundaryLayer.ON) h = h * 31 + 0x4B5050L;
-        // ★ 2026-11-17（海冰 Stage A）：默认关时哈希不变（A3-④/A3-⑤）。
-        // ★ 2026-12-07：PHASE2 之前**漏在哈希外** ⟹ 开它不会失效缓存（N5 那类坑）。
-        if (AdvectionDiffusionSolver.PHASE2) h = h * 31 + 1;
-        if (AdvectionDiffusionSolver.ICE_STATE_V2) h = h * 31 + 1;
-        if (AdvectionDiffusionSolver.SNOW_ON) h = h * 31 + 1;
-        if (AdvectionDiffusionSolver.LATERAL_MELT_ON) {
-            h = h * 31 + 1;
-            if (AdvectionDiffusionSolver.LATERAL_MELT_OPEN_WATER) h = h * 31 + 1;
-        }
-        if (AdvectionDiffusionSolver.ICE_EVP_ON) {
-            h = h * 31 + 1;
-            h = h * 31 + Double.doubleToLongBits(AdvectionDiffusionSolver.ICE_DYN_DT);
-        }
-        if (AdvectionDiffusionSolver.ICE_DYN_TRANSPORT_SUBCYCLE) h = h * 31 + 1;
-        if (AdvectionDiffusionSolver.ICE_TRANSPORT_REMAP_ON) h = h * 31 + 1;
-        // 2026-11-28：ICE_OPEN_WATER_ON 已删除（无参数几何闭合成为唯一路径）
-        if (AdvectionDiffusionSolver.MELT_POND_CESM_ON) h = h * 31 + 1;
-        // 2026-12-11（P23）：1-D 边界层成为唯一路径 ⟹ 它不再是"可切换的设定"，哈希里去掉这一位；
-        //   同时把它的定义性常数并进哈希（改 ABL 层高/顶层耦合就该失效缓存）。
-        h = h * 31 + 1;   // ATMOS_ABL_1D（P23 起恒为真）
-        if (AdvectionDiffusionSolver.D3_ICE_ATMOS_ON) h = h * 31 + 1;
-        if (com.EyeOfHarmonyBuffer.sim.ocean.DiagnosticSeaSurfaceForcing.D3_SNOW_ALBEDO_ON) {
-            h = h * 31 + 1;
-        }
-        // 2026-11-21（#4 步骤②）：ITD remap/ridging 默认关 ⟹ 哈希不变（N5）。
-        if (IceThicknessDistribution.ITD_REMAP_ON) h = h * 31 + 1;
-        if (IceThicknessDistribution.RIDGING_ON) h = h * 31 + 1;
-        if (AdvectionDiffusionSolver.ICE_TRANSPORT_ON) {
-            h = h * 31 + 1;
-            if (AdvectionDiffusionSolver.ICE_WIND_DRIFT_ON) {
-                h = h * 31 + 1;
-                h = h * 31 + Double.doubleToLongBits(AdvectionDiffusionSolver.ICE_WIND_DRIFT_FACTOR);
-                h = h * 31 + Double.doubleToLongBits(AdvectionDiffusionSolver.ICE_WIND_TURN_DEG);
-            }
-        }
-        if (R3Momentum.AH_IN_BALANCE) {
-            h = h * 31 + 1;
-            h = h * 31 + Double.doubleToLongBits(R3Momentum.SGS_CS);
-            h = h * 31 + R3Momentum.AH_ITER_MAX;
-            h = h * 31 + Double.doubleToLongBits(R3Momentum.AH_TOL);
-        }
-        // ★ 2026-11-11：投影求解器会改解（MG vs CG）⟹ 必须无条件进指纹。
+        // Fixed slots: two different flag sets with the same enabled count are not equivalent.
+        h = h * 31 + (Atmosphere.EQ_WALKER_ON ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.ICE_OPEN_X ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.SURFACE_FLUX_COUPLED ? 1 : 0);
+        h = h * 31 + (KppBoundaryLayer.ON ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.PHASE2 ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.ICE_STATE_V2 ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.SNOW_ON ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.LATERAL_MELT_ON ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.LATERAL_MELT_OPEN_WATER ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.ICE_EVP_ON ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.ICE_DYN_TRANSPORT_SUBCYCLE ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.ICE_TRANSPORT_REMAP_ON ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.MELT_POND_CESM_ON ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.D3_ICE_ATMOS_ON ? 1 : 0);
+        h = h * 31 + (com.EyeOfHarmonyBuffer.sim.ocean.DiagnosticSeaSurfaceForcing.D3_SNOW_ALBEDO_ON ? 1 : 0);
+        h = h * 31 + (IceThicknessDistribution.ITD_REMAP_ON ? 1 : 0);
+        h = h * 31 + (IceThicknessDistribution.RIDGING_ON ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.ICE_TRANSPORT_ON ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.ICE_WIND_DRIFT_ON ? 1 : 0);
+        h = h * 31 + (R3Momentum.AH_IN_BALANCE ? 1 : 0);
         h = h * 31 + (VelocityProjection.SOLVER_CG ? 1 : 0);
-        // 2026-11-18: conservative ML rewrite changes the ocean's heat content ⟹ invalidate when ON.
-        if (AdvectionDiffusionSolver.ML_REWRITE_CONSERVATIVE) h = h * 31 + 1;
+        h = h * 31 + (AdvectionDiffusionSolver.ML_REWRITE_CONSERVATIVE ? 1 : 0);
+        h = h * 31 + (PrognosticT.SKIP_FREEZE_CLAMP ? 1 : 0);
+        h = h * 31 + (PrognosticT.FREEZE_LEDGER_ON ? 1 : 0);
+        h = h * 31 + (VelocityProjection.TRACER_RIGID_LID ? 1 : 0);
+        h = h * 31 + Double.doubleToLongBits(AdvectionDiffusionSolver.ICE_DYN_DT);
+        h = h * 31 + Double.doubleToLongBits(AdvectionDiffusionSolver.ICE_WIND_DRIFT_FACTOR);
+        h = h * 31 + Double.doubleToLongBits(AdvectionDiffusionSolver.ICE_WIND_TURN_DEG);
+        h = h * 31 + Double.doubleToLongBits(R3Momentum.SGS_CS);
+        h = h * 31 + Double.doubleToLongBits(R3Momentum.AH_TOL);
+        h = h * 31 + R3Momentum.AH_ITER_MAX;
         // ★ 2026-11-18（B-C 拆分 / T2）：气压带 B 与纬向平均风表直接决定海表风与 chv ⟹ 必然改解。
         //   无条件折进：它们改了物理（不是"默认关的新开关"），旧解必须失效。
         h = h * 31 + (Atmosphere.BELT_KC_SPLIT ? 1 : 0);
@@ -249,11 +248,27 @@ public final class StaticOceanProduction {
         // ★ 2026-11-11（用户裁决甲）：V2 投影（连续性积分 w + 2D 输运泊松 + 自由面 w）会改解。
         h = h * 31 + (VelocityProjection.PROJECT_V2 ? 1 : 0);
         h = h * 31 + (VelocityProjection.FREE_SURFACE_W ? 1 : 0);
-        // Resolution experiment: only mix in when the sphere grid is NOT the default.
-        if (OceanGrid.WORLD_NY != 72) h = h * 31 + OceanGrid.WORLD_NY;
-        if (OceanGrid.WORLD_NX != 144) h = h * 31 + OceanGrid.WORLD_NX;
-        // ★ 2026-11-23（D1 生产接线核查）：深层平衡会改缓存解 ⟹ 开关必须失效旧解（A3-⑤）。
-        if (SteadyOperator3D.DEEP_EQ_ON) h = h * 31 + 0xDEE9L;
+        // Both axes have fixed slots, including the default resolution.
+        h = h * 31 + OceanGrid.WORLD_NY;
+        h = h * 31 + OceanGrid.WORLD_NX;
+        // Never apply an unbudgeted deep-temperature shift after the coupled solve.
+        h = h * 31 + 0x50324915L;
+        h = h * 31 + com.EyeOfHarmonyBuffer.sim.atmos.ClimlabEBM.WORLD_SEED;
+        h = h * 31 + com.EyeOfHarmonyBuffer.sim.atmos.ClimlabEBM.WORLD_CELL;
+        h = h * 31 + com.EyeOfHarmonyBuffer.sim.atmos.ClimlabEBM.WORLD_GRAD;
+        // Fixed positions: true-only appends would alias different combinations.
+        h = h * 31 + (AdvectionDiffusionSolver.BULK_ICE_THERMO_STEP_ON ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.P2_SYNC_T_SURFACE ? 1 : 0);
+        h = h * 31 + (PrognosticSalinity.THIN_SURF_FW_ON ? 1 : 0);
+        h = h * 31 + (PrognosticSalinity.SALT_DIFF_FLUX_FORM ? 1 : 0);
+        h = h * 31 + (StaticOceanSolver.FLUX_BOUNDARY_ON ? 1 : 0);
+        h = h * 31 + (AdvectionDiffusionSolver.PROGNOSTIC_T_ON ? 1 : 0);
+        h = h * 31 + StaticOceanSolver.PIC_WARM;
+        if (AdvectionDiffusionSolver.P2_SYNC_T_SURFACE) {
+            h = h * 31 + Math.max(1, Integer.getInteger("eoh.p2chunks",
+                    AdvectionDiffusionSolver.substepsFor(StaticOceanSolver.SEASONAL_N)));
+            h = h * 31 + (Boolean.getBoolean("eoh.p2snowonce") ? 1 : 0);
+        }
         return h;
     }
 
@@ -298,6 +313,8 @@ public final class StaticOceanProduction {
 
     public static synchronized void invalidate() {
         sol = null; seed = Integer.MIN_VALUE; flagsHash = 0;
+        loadedRoot = null;
+        OceanRegionProduction.invalidate();
         Atmosphere.ICE_PROVIDER = null;
         // ★ 2026-11-09（阶段 5 / C7）：SST_PROVIDER 也必须清，否则热启动≠冷启动，
         //   且旧 provider 会把上一份解带进新配置。
@@ -318,27 +335,65 @@ public final class StaticOceanProduction {
 
     /** 只读：最近一次安装的生产解，供诊断探针避免二次求解。 */
     public static synchronized OceanSolution lastSolution() {
+        requireCacheAccess("lastSolution");
         return sol;
     }
 
     public static synchronized OceanSolution solution(int worldSeed) {
+        requireCacheAccess("production");
+        try {
+            return loadOrCompute(worldSeed);
+        } catch (RuntimeException failure) {
+            invalidate();
+            LAST_CACHE_SOURCE = "failed";
+            LAST_SAVE_BYTES = 0;
+            throw failure;
+        }
+    }
+
+    static void requireCandidateMode() {
+        // Neither the year cap nor the stopping RMS constitutes L1 + L2. Fail before
+        // a memory hit, a disk lookup, a new computation or publication to the world.
+        if (CACHE_DIR != null) throw new IllegalStateException("OCEAN_STEADY_UNCERTIFIED: missing annual L1/L2");
+    }
+
+    private static OceanSolution loadOrCompute(int worldSeed) {
+        requireCandidateMode();
+        java.nio.file.Path candidateDir = experimentRoot;
         // ★ 2026-11-06：先归一化由 BATHY_DATA_ON 派生的 OceanGrid.BATHY_ON，再算开关指纹。
         //   否则第一次调用（BATHY_ON 还是别人留下的旧值）与构建内部设好的值不一致 ⟹
         //   指纹变化 ⟹ 第二次调用又重建一次（实测多花一整次 400 s）。
-        OceanGrid.BATHY_ON = BATHY_DATA_ON;
+        OceanGrid.BATHY_ON = PROD_BATHY_ON && BATHY_DATA_ON;
+        prepareGeography();
         long fh = solveFlagsHash();
-        final boolean needSolve = (sol == null || seed != worldSeed || flagsHash != fh);
+        final boolean needSolve = (sol == null || seed != worldSeed || flagsHash != fh || !java.util.Objects.equals(loadedRoot,candidateDir));
+        if (needSolve) {
+            OceanRegionProduction.invalidate();
+            Atmosphere.SST_PROVIDER = null;
+            Atmosphere.ICE_PROVIDER = null;
+            Atmosphere.OCEAN_BASE_PROVIDER = null;
+            Atmosphere.TATM_PROVIDER = null;
+            Atmosphere.setZonalLandSeed(worldSeed);
+            // A cached ocean does not restore the world optics needed by subsequent tiles.
+            // Keep the configured radiation context identical on both paths. Its seed
+            // convention is separate from the zonal-land seed and needs independent review.
+            com.EyeOfHarmonyBuffer.sim.atmos.ClimlabEBM.resetSelfRadiationState();
+            com.EyeOfHarmonyBuffer.sim.atmos.ClimlabEBM.resetOhtCache();
+            if (com.EyeOfHarmonyBuffer.sim.atmos.ClimlabEBM.SELF_RADIATION_ON)
+                com.EyeOfHarmonyBuffer.sim.atmos.ClimlabEBM.buildSelfRadiationState();
+        }
         boolean hitDisk = false;
         if (needSolve) {
             // ★ 2026-11-11（§5-2）：先试磁盘缓存；命中就完全跳过求解。
             LAST_CACHE_SOURCE = "compute";
             LAST_SAVE_BYTES = 0L;
-            if (CACHE_DIR != null) {
-                java.nio.file.Path cacheFile = CACHE_DIR.resolve(
+            if (candidateDir != null) {
+                java.nio.file.Path cacheFile = candidateDir.resolve(
                         OceanSolutionIO.fileName(worldSeed, fh, StaticOceanSolver.SOLVER_VERSION));
-                OceanSolution disk = OceanSolutionIO.read(cacheFile, worldSeed, fh);
+                OceanSolution disk = OceanSolutionIO.readExperiment(cacheFile, worldSeed, fh);
                 if (disk != null) {
                     sol = disk; seed = worldSeed; flagsHash = fh;
+                    loadedRoot = candidateDir;
                     LAST_CACHE_SOURCE = "disk";
                     hitDisk = true;
                 }
@@ -346,18 +401,7 @@ public final class StaticOceanProduction {
         } else {
             LAST_CACHE_SOURCE = "memory";
         }
-        if (!needSolve || hitDisk) {
-            // 命中缓存（内存或磁盘）：直接走到尾部（装 ICE_PROVIDER 并返回）。
-        } else {
-            // ★ 2026-11-18（NIDEM）：自算辐射的【世界状态】必须在**求解开始之前**建好。
-            //   放在 EBM 里惰性触发时，它会落进海洋求解途中（此时 SST/OHT 处于中间态），
-            //   第二次构建看到的状态不同 ⟹ 同 JVM 两次构建不逐位相同（NIDEM FAIL）。
-            //   这里统一在"冷状态"建一次，两次求解的起点就一致了。
-            if (com.EyeOfHarmonyBuffer.sim.atmos.ClimlabEBM.SELF_RADIATION_ON) {
-                com.EyeOfHarmonyBuffer.sim.atmos.ClimlabEBM.buildSelfRadiationState();
-            }
-            // ★ 阶段 4a：求解期间卸下冰提供者（防自反馈），解完再安装。
-            Atmosphere.ICE_PROVIDER = null;
+        if (needSolve && !hitDisk) {
             DiagnosticSeaSurfaceForcing raw = new DiagnosticSeaSurfaceForcing(worldSeed, CELL, 12500);
             OceanGrid grid;
             SeaSurfaceForcing f;
@@ -368,26 +412,24 @@ public final class StaticOceanProduction {
             OceanGrid.BATHY_ON = PROD_BATHY_ON && BATHY_DATA_ON;
             grid = com.EyeOfHarmonyBuffer.sim.world.World.grid(worldSeed, CELL, 0.0);
             f = raw;
+            OceanSolution candidate;
             if (COUPLING_ON) {
                 AirSeaCoupling.Result cr = AirSeaCoupling.run(grid, worldSeed, f, 0.0, 0, 5000,
                         Math.max(1, COUPLING_ITERATIONS));
-                sol = cr.solution;
+                candidate = cr.solution;
             } else {
-                sol = StaticOceanSolver.solve(grid, worldSeed, f, 0.0, 1, 0, 5000);
+                candidate = StaticOceanSolver.solve(grid, worldSeed, f, 0.0, 1, 0, 5000);
             }
-            // ★ 2026-11-23（D1 生产接线核查，A0-③ / N5）：深层平衡必须在【两条分支之后】施加。
-            //   原实现只写在 else 分支里 ⟹ 生产默认 COUPLING_ON=true 时整段被绕过，
-            //   DEEP_EQ_ON 在生产路径上等于没开。EG 的 EQFLOW 直接调 solve()+apply()，
-            //   没走 solution()，所以端到端探针没抓到。关掉耦合的诊断路径行为不变。
-            //   一次/世界种子（不按区域重复），结果随缓存落盘。
-            lastDeepEqS = AnnualMap.applyDeepEquilibrium(grid, worldSeed, f, sol.state);
+            loadedRoot = candidateDir;
+            candidate.requirePhysicalDomain();
+            sol = candidate;
             seed = worldSeed;
             flagsHash = fh;      // ★ 2026-11-06：缓存键含开关指纹
             // ★ 2026-11-11（§5-2）：落盘（原子写：先写 .tmp 再 rename）。
-            if (CACHE_DIR != null && sol != null) {
+            if (candidateDir != null && sol != null) {
                 try {
-                    java.nio.file.Files.createDirectories(CACHE_DIR);
-                    java.nio.file.Path saveFile = CACHE_DIR.resolve(
+                    java.nio.file.Files.createDirectories(candidateDir);
+                    java.nio.file.Path saveFile = candidateDir.resolve(
                             OceanSolutionIO.fileName(worldSeed, fh, StaticOceanSolver.SOLVER_VERSION));
                     OceanSolutionIO.write(saveFile, sol, fh);
                     LAST_SAVE_BYTES = java.nio.file.Files.size(saveFile);
@@ -403,7 +445,8 @@ public final class StaticOceanProduction {
         //   而原来它写在“构建”分支里 ⟹ 缓存命中时不装。
         //   只要有人把 ICE_PROVIDER 置空（OceanField.uninstall()、换世界、clearDerivedCaches），
         //   之后再调 solution() 就永远拿回一个“有解但没有冰”的世界 —— 生产上同样成立（换世界后冰会消失）。
-        if (Atmosphere.ICE_PROVIDER == null && sol != null) {
+        if (needSolve || Atmosphere.ICE_PROVIDER == null) sol.restoreAtmosphere();
+        if ((hitDisk || Atmosphere.ICE_PROVIDER == null) && sol != null) {
             final OceanSolution s = sol;
             Atmosphere.ICE_PROVIDER = new Atmosphere.IceProvider() {
                 @Override public double iceFraction(int x, int z) { return iceAt(s, x, z, false); }
@@ -415,7 +458,7 @@ public final class StaticOceanProduction {
     }
 
     private static double iceTempAt(OceanSolution s, int x, int z) {
-        if (regionActive()) return Double.NaN;
+        if (regionActive()) return OceanRegionProduction.iceTempAt(x, z, s.key.worldSeed);
         OceanGrid g = s.state.grid;
         int i = indexX(g, x), j = indexZ(g, z);
         if (!g.isWet(i, j)) return Double.NaN;
@@ -423,16 +466,11 @@ public final class StaticOceanProduction {
     }
 
     private static double iceAt(OceanSolution s, int x, int z, boolean thickness) {
-        if (regionActive()) return OceanRegionProduction.iceAt(x, z, seed, thickness);
+        if (regionActive()) return OceanRegionProduction.iceAt(x, z, s.key.worldSeed, thickness);
         OceanGrid g = s.state.grid;
         int i = indexX(g, x), j = indexZ(g, z);
         if (!g.isWet(i, j)) return 0.0;
-        int js = j * g.nx + i;
-        if (thickness) {
-            double a = s.state.iceFraction[js];
-            return a > 1.0e-6 ? s.state.iceThickness[js] / a : 0.0;
-        }
-        return s.state.iceFraction[js];
+        return thickness ? s.state.iceActualThickness(i,j) : s.state.iceFraction[g.idx(i,j)];
     }
 
     /**
@@ -466,6 +504,7 @@ public final class StaticOceanProduction {
      * <p>返回**绝对温度**（不减纬带平均）：同纬度两点相减时该项自然抵消。
      */
     public static synchronized double atTSeason(int x, int z, int worldSeed, int si) {
+        if (regionActive()) return OceanRegionProduction.atTSeason(x, z, worldSeed, si);
         OceanSolution s = solution(worldSeed);
         double[][] seas = s.surfaceTBySeason;
         if (seas == null || si < 0 || si >= seas.length || seas[si] == null) return Double.NaN;
@@ -493,7 +532,7 @@ public final class StaticOceanProduction {
 
     /** ★ 2026-11-12（NUPWELL 取证）：3D 解的**表层垂直速度** w（m/s，正 = 向上 = 上升流）。 */
     public static synchronized double atW(int x, int z, int worldSeed) {
-        if (regionActive()) return 0.0;
+        if (regionActive()) return OceanRegionProduction.atW(x, z, worldSeed);
         OceanSolution s = solution(worldSeed);
         OceanGrid g = s.state.grid;
         int i = indexX(g, x), j = indexZ(g, z);
@@ -503,7 +542,7 @@ public final class StaticOceanProduction {
 
     /** ★ 2026-11-12（NUPWELL 取证）：投影算出的**面**垂直速度 wF（m/s，正 = 向上）。 */
     public static synchronized double atWF(int x, int z, int worldSeed) {
-        if (regionActive()) return 0.0;
+        if (regionActive()) return OceanRegionProduction.atWF(x, z, worldSeed);
         OceanSolution s = solution(worldSeed);
         OceanGrid g = s.state.grid;
         int i = indexX(g, x), j = indexZ(g, z);
@@ -528,18 +567,10 @@ public final class StaticOceanProduction {
     }
 
     private static int indexX(OceanGrid g, int x) {
-        double xx = ((x % (long) OceanGrid.WIDTH_M) + OceanGrid.WIDTH_M) % OceanGrid.WIDTH_M;
-        return Math.max(0, Math.min(g.nx - 1, (int) Math.floor(xx / g.dx)));
+        return AirSeaCoupling.indexX(g, x);
     }
 
-    /** 世界 z → 行号。★ 2026-11-04（A6）：球面网格的 y 是纬度轴，必须先还原纬度。 */
     private static int indexZ(OceanGrid g, int z) {
-        if (g.sphere) {
-            double latDeg = Math.toDegrees(WorldContract.latOf(z));
-            int j = (int) Math.floor((90.0 - latDeg) / 180.0 * g.ny);
-            return Math.max(0, Math.min(g.ny - 1, j));
-        }
-        double zz = ((z % (long) OceanGrid.HEIGHT_M) + OceanGrid.HEIGHT_M) % OceanGrid.HEIGHT_M;
-        return Math.max(1, Math.min(g.ny - 2, (int) Math.floor(zz / g.dy)));
+        return AirSeaCoupling.indexZ(g, z);
     }
 }

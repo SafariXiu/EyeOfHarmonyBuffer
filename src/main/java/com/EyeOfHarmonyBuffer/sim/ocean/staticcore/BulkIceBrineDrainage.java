@@ -111,7 +111,7 @@ public final class BulkIceBrineDrainage {
             state.layerVolumeM[k] = Math.max(0.0, v - m / OceanConstants.RHO_ICE);
             state.layerSaltKgM2[k] = Math.max(0.0, state.layerSaltKgM2[k] - saltRemove);
             state.layerEnergyJm2[k] -= eOut;
-            if (state.layerVolumeM[k] <= 1.0e-12) {
+            if (state.layerVolumeM[k] <= 0.0) {
                 state.layerVolumeM[k] = 0.0;
                 state.layerSaltKgM2[k] = 0.0;
                 state.layerEnergyJm2[k] = 0.0;

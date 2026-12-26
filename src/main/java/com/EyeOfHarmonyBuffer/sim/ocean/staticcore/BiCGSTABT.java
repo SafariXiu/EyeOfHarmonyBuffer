@@ -33,7 +33,7 @@ public final class BiCGSTABT {
                     if (temperature) faceY[season][q]=v;
                     else if (faceY[season][q]!=v) throw new IllegalStateException("T/S face mismatch");
                     if (k==0) {
-                        double w=VelocityProjection.surfW(i,j,g.nx);
+                        double w=VelocityProjection.surfW(st, i, j);
                         if (temperature) topW[season][q]=w;
                         else if (topW[season][q]!=w) throw new IllegalStateException("T/S top mismatch");
                     }

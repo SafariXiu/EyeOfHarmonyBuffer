@@ -119,6 +119,14 @@ public final class OceanState {
      * 投影/有限体积输运都读它，不再用格心速度直接做差分。
      */
     public final double[] uF, vF, wF;
+    /** Top face, positive upward, owned by this state just like the bottom faces wF. */
+    public final double[] surfaceW;
+    // Non-null for open-X tiles only. uF stores east faces, never the independent west edge.
+    double[] westBoundary;
+    double[] inflowTemperature, inflowSalinity; // west, then east; indexed by row and wet layer
+    double westFace(int i, int j, int k) {
+        return i == 0 && westBoundary != null ? westBoundary[j*grid.nz+k] : uF[idx(grid.westOf(i),j,k)];
+    }
     /**
      * ★ 2026-12-09（T1 · 斜通量）：**涡动（GM）面速度**，只进示踪通量，不进动量、不进投影。
      * <p>为什么不加进 uF：GM 的水平散度由 w* 平衡（3D 无散、逐层有散），而 `perLevelProject`
@@ -140,6 +148,7 @@ public final class OceanState {
         uF = new double[n];
         vF = new double[n];
         wF = new double[n];
+        surfaceW = new double[grid.nx * grid.ny];
         uEF = new double[n];
         vEF = new double[n];
         wEF = new double[n];

@@ -119,13 +119,22 @@ public final class World {
      * <p>纪律：`if (World.inSolve())` 的缓存**不读也不写**，但也不清空——
      * 清空会破坏一次性初始化（已实测），旁路不会。
      */
-    private static volatile boolean SOLVE_MODE = false;
+    // Scope belongs to the calling thread. Nested annual maps must not end the outer solve.
+    private static final ThreadLocal<Integer> SOLVE_DEPTH = new ThreadLocal<>();
 
-    public static boolean inSolve() { return SOLVE_MODE; }
+    public static boolean inSolve() { return SOLVE_DEPTH.get() != null; }
 
-    public static void beginSolve() { SOLVE_MODE = true; }
+    public static void beginSolve() {
+        Integer depth = SOLVE_DEPTH.get();
+        SOLVE_DEPTH.set(depth == null ? 1 : depth + 1);
+    }
 
-    public static void endSolve() { SOLVE_MODE = false; }
+    public static void endSolve() {
+        Integer depth = SOLVE_DEPTH.get();
+        if (depth == null) throw new IllegalStateException("unbalanced solve scope");
+        if (depth == 1) SOLVE_DEPTH.remove();
+        else SOLVE_DEPTH.set(depth - 1);
+    }
 
     /**
      * 世界网格（一整圈 40,000 km，z 周期，guard row 接缝）。

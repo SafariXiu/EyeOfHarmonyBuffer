@@ -102,6 +102,8 @@ public final class AirSeaCoupling {
             return Math.max(0, Math.min(g.ny - 1, j));
         }
         double zz = ((z % (long) OceanGrid.HEIGHT_M) + OceanGrid.HEIGHT_M) % OceanGrid.HEIGHT_M;
+        // Full-cycle physical row 1 starts at z=0. Row 0 is its periodic guard.
+        if (g.zSeam) return 1 + Math.min(g.ny - 3, (int) Math.floor(zz / g.dy));
         return Math.max(1, Math.min(g.ny - 2, (int) Math.floor(zz / g.dy)));
     }
 
@@ -324,6 +326,7 @@ public final class AirSeaCoupling {
             //   实测（5 年、同 seed）：不清 8.893 m；清 0.500 m（未耦合基线 8.236 m）。
             forcing.clearMemo();
             OceanSolution next = StaticOceanSolver.solve(grid, seed, forcing, theta, 1, season, advMaxIter);
+            next.forcingAir = tNew;
 
             double sum = 0.0, mx = 0.0;
             int n = 0, flips = 0, mi = -1, mj = -1;

@@ -65,17 +65,31 @@ public final class FloeSizeDistribution {
 
     /** Lateral melt: return the bulk area fraction removed; updates the distribution. */
     public double lateralMelt(int js, double qOpen, double dt) {
-        if (!(qOpen > 0.0) || !(dt > 0.0)) return 0.0;
+        return lateralMelt(js, qOpen, dt, Double.POSITIVE_INFINITY);
+    }
+
+    /** Limit the requested retreat before committing any bin changes. */
+    double lateralMelt(int js, double qOpen, double dt, double maxLoss) {
+        if (!(qOpen > 0.0) || !(dt > 0.0) || !(maxLoss > 0.0)) return 0.0;
         double w = qOpen / (OceanConstants.RHO_ICE * OceanConstants.L_FUSION);
+        double scale = 1.0;
+        if (Double.isFinite(maxLoss)) {
+            double demand = 0.0;
+            for (int k = 0; k < N; k++) demand += retreat(js, k, w, dt);
+            if (demand > maxLoss) scale = maxLoss / demand;
+        }
         double loss = 0.0;
         for (int k = 0; k < N; k++) {
-            double a = area[k][js];
-            if (a <= 1.0e-12) continue;
-            double r = Math.min(1.0, (4.0 / diameter[k]) * w * dt);
-            double d = a * r;
+            double d = retreat(js, k, w, dt) * scale;
+            if (d == 0.0) continue;
             area[k][js] -= d;
             loss += d;
         }
-        return loss;
+        return Math.min(loss, maxLoss);
+    }
+
+    private double retreat(int js, int k, double w, double dt) {
+        double a = area[k][js];
+        return a <= 1.0e-12 ? 0.0 : a * Math.min(1.0, (4.0 / diameter[k]) * w * dt);
     }
 }

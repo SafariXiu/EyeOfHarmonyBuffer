@@ -1,6 +1,7 @@
 package com.EyeOfHarmonyBuffer.space.talos.chunk.world;
 
 import com.EyeOfHarmonyBuffer.space.talos.chunk.continent_layer.OrographyField;
+import com.EyeOfHarmonyBuffer.sim2.land.GeoContext;
 
 /**
  * V2 群系场（L1c）：**气候带（Tier-1）软分配 + 地形变体（Tier-2/3）**。
@@ -107,7 +108,7 @@ public final class V2BiomeSelect {
                                             double[] out) {
         if (!asLand) {
             long _c0 = System.nanoTime();
-            double cd = com.EyeOfHarmonyBuffer.sim2.land.LandV3.coastDist(((long) worldSeedInt) & 0xFFFFFFFFL, x, z);
+            double cd = GeoContext.fromLegacyUnsigned(worldSeedInt).legacyHeightCoastDistanceM(x, z);
             AW_NS[3] += System.nanoTime() - _c0;
             out[(cd < SHELF_BLOCKS ? Kind.SHELF : Kind.OCEAN).ordinal()] += 1.0;
             return 1.0;
@@ -152,7 +153,7 @@ public final class V2BiomeSelect {
         // Tier-2：地貌变体 —— 唯一权威是 LandformField（地形同源，不再自己定阈值）
         long _c2 = System.nanoTime();
         double mtnW_v3 = com.EyeOfHarmonyBuffer.sim.litho.PlateField.mountainStrength(((long) worldSeedInt) & 0xFFFFFFFFL, x, z);
-        double h0_v3 = com.EyeOfHarmonyBuffer.sim2.land.LandV3.height(((long) worldSeedInt) & 0xFFFFFFFFL, x, z);
+        double h0_v3 = GeoContext.fromLegacyUnsigned(worldSeedInt).elevationM(x, z);
         AW_NS[1] += System.nanoTime() - _c2;
         double mtnW = mtnW_v3;
         // 高山 = 真山 × 冷 × **常年有雪**。
@@ -201,7 +202,7 @@ public final class V2BiomeSelect {
         Sel s = new Sel();
         s.isLand = oro.isLand;
         if (!oro.isLand) {
-            double cd = com.EyeOfHarmonyBuffer.sim2.land.LandV3.coastDist(((long) worldSeedInt) & 0xFFFFFFFFL, x, z);
+            double cd = GeoContext.fromLegacyUnsigned(worldSeedInt).legacyHeightCoastDistanceM(x, z);
             set(s, cd < SHELF_BLOCKS ? Kind.SHELF : Kind.OCEAN);
             return s;
         }

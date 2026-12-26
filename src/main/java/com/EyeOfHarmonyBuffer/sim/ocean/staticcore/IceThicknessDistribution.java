@@ -41,10 +41,61 @@ public final class IceThicknessDistribution {
     private final int n2;
     /** True once categories have been populated from the bulk state. */
     public boolean initialized = false;
+    // Only geometry-only states use the legacy area/volume cutoff. Positive thermal
+    // inventories must be transferred by a physical process, never dropped as noise.
+    private double emptyLimit() { return thermoActive ? 0.0 : EPS; }
+
     /** True once the new bulk thermal state array has been populated (skip remap/scale work otherwise). */
     private boolean thermoActive = false;
     /** Area-weighted surface temperature of the last thermoSurfaceStep call [K] (NaN if none). */
     public double lastAreaWeightedSurfaceTempK = Double.NaN;
+
+    // Radiative geometry only: retained water has already undergone drainage and freezing.
+    // Do not feed it through the legacy retention/freezing factors a second time.
+    private static double pondFraction(BulkIceState b, double area) {
+        if (!AdvectionDiffusionSolver.MELT_POND_CESM_ON) return 0;
+        if (!(area > EPS) || !(b.meltWaterVolumeM > 0) || !(b.totalIceVolumeM() > EPS)) return 0;
+        double aspect = MeltPondCesm.PNDASPECT;
+        double extent = Math.sqrt(b.meltWaterVolumeM / (area * aspect));
+        double limit = MeltPondCesm.DPTHHI * b.totalIceVolumeM() / (area * aspect);
+        return Math.min(1.0, Math.min(extent, limit));
+    }
+
+    private void syncThermalPonds(OceanState st, int js) {
+        if (!thermoActive) return;
+        double covered = 0, represented = 0;
+        for (int c = 0; c < NCAT; c++) {
+            BulkIceState b = thermoState(c, js);
+            double p = pondFraction(b, b.areaFraction);
+            covered += b.areaFraction * p;
+            represented += b.areaFraction * p * p * MeltPondCesm.PNDASPECT;
+        }
+        st.meltPondArea[js] = covered;
+        st.meltPondDepth[js] = covered > 0 ? represented / covered : 0;
+    }
+    // Implicit resistance of the newly frozen film: Q = dT / (R0 + dh/k).
+    // The film supplies Q - Fatm from sensible heat first, then freezing.
+    private static double filmFlux(BulkIceState b, double tf, double dt, double q, DoubleUnaryOperator flux) {
+        if (!(b.meltWaterVolumeM > EPS) || !(q > 0)) return q;
+        double dT = BulkIceThermo.T_ZERO_C - tf;
+        if (!(dT > 0)) return q;
+        double air = flux.applyAsDouble(BulkIceThermo.T_ZERO_C);
+        double sensible = b.meltWaterEnergyJm2 / (b.areaFraction * dt);
+        double onset = air + sensible;
+        if (!(q > onset)) return q;
+        double maxGrowth = b.meltWaterMassKgM2() / (b.areaFraction * OceanConstants.RHO_ICE);
+        double lo = 0, hi = maxGrowth;
+        double resistance = dT / q;
+        while (Math.nextUp(lo) < hi) {
+            double dh = lo + (hi - lo) * 0.5;
+            double bottom = dT / (resistance + dh / OceanConstants.K_ICE);
+            double release = dh * OceanConstants.RHO_ICE * OceanConstants.L_FUSION / dt;
+            if (bottom > onset + release) lo = dh; else hi = dh;
+        }
+        return dT / (resistance + hi / OceanConstants.K_ICE);
+    }
+
+
     /** Area-weighted surface saturation humidity of the last thermoSurfaceStep call [kg/kg]. */
     public double lastAreaWeightedSurfaceQsat = Double.NaN;
     /** 逐档表面面积分数/比湿（供 ABL 有效比湿按分项截断聚合）。 */
@@ -127,6 +178,13 @@ public final class IceThicknessDistribution {
     public BulkIceSurfaceStep.Result thermoSurfaceStep(OceanState st, SeaSurfaceForcing f, double theta,
                                                        double dt, double tf, int i, int j, int js,
                                                        double fluxWindowSeconds, double[] catOceanFluxWm2) {
+        return thermoSurfaceStep(st, f, theta, dt, tf, i, j, js, fluxWindowSeconds, catOceanFluxWm2, false);
+    }
+
+    BulkIceSurfaceStep.Result thermoSurfaceStep(OceanState st, SeaSurfaceForcing f, double theta,
+                                               double dt, double tf, int i, int j, int js,
+                                               double fluxWindowSeconds, double[] catOceanFluxWm2, boolean settleBottom) {
+        double bottomHeat = 0;
         if (!thermoActive) return null;
         OceanGrid g = st.grid;
         int x = (int) Math.round(g.xOf(i));
@@ -165,17 +223,22 @@ public final class IceThicknessDistribution {
             double a = Math.max(EPS, s.areaFraction);
             double h = Math.max(0.05, s.totalIceVolumeM() / a);
             double hs = s.snowVolumeM / a;
-            double pond = AdvectionDiffusionSolver.MELT_POND_CESM_ON
-                    ? st.meltPondArea[js] / a : 0.0;
+            double pond = pondFraction(s, a);
             final double hh = h, hss = hs, pp = pond;
             DoubleUnaryOperator flux = T -> f.netHeatFluxWm2Snap(snap, x, z, theta, T,
                     1.0, hh, hss, pp);
             double iceVolBeforeSurface = P28EnergyLedger.ON ? s.totalIceVolumeM() : 0.0;
             double stateEnergyBefore = P28EnergyLedger.ON ? s.totalInternalEnergyJm2() : 0.0;
-            double qcSteady = (catOceanFluxWm2 != null && c < catOceanFluxWm2.length
-                    && Double.isFinite(catOceanFluxWm2[c]))
-                    ? catOceanFluxWm2[c]
-                    : BulkIceSurfaceStep.steadyOceanFluxWm2(s, tf, flux, 50, 1.0e-9);
+            double qcSteady;
+            try {
+                qcSteady = (catOceanFluxWm2 != null && c < catOceanFluxWm2.length
+                        && Double.isFinite(catOceanFluxWm2[c]))
+                        ? catOceanFluxWm2[c]
+                        : BulkIceSurfaceStep.steadyOceanFluxWm2(s, tf, flux, 50, 1.0e-9);
+            } catch (BulkIceThermal.SurfaceFailure ex) {
+                throw iceFailure(ex, "substep-bottom", js, c, x, z, theta, a, h, hs);
+            }
+            if (catOceanFluxWm2 == null) qcSteady = filmFlux(s, tf, dt, qcSteady, flux);
             boolean enthalpyDone = false;
             AdvectionDiffusionSolver.HeatTrace phaseTrace=AdvectionDiffusionSolver.currentHeatTrace();
             double[] sample=null;
@@ -210,6 +273,9 @@ public final class IceThicknessDistribution {
                     BulkIceThermalStep.FluxPhaseResult er;
                     if (sample!=null) phaseTrace.currentPhase=sample;
                     try { er=BulkIceThermalStep.phaseStepWithBottomFlux(s, dt, -qcSteady, flux, 50, 1.0e-9); }
+                    catch (BulkIceThermal.SurfaceFailure ex) {
+                        throw iceFailure(ex, "transient", js, c, x, z, theta, a, h, hs);
+                    }
                     finally { if (sample!=null) phaseTrace.currentPhase=null; }
                     AdvectionDiffusionSolver.observeBranch(AdvectionDiffusionSolver.OBS_ER_OK, er.ok);
                     if (!er.ok) {
@@ -233,12 +299,16 @@ public final class IceThicknessDistribution {
                 DIAG_ENTH_SKIP_QC++;
             }
             if (!enthalpyDone) {
-                if (Double.isFinite(qcSteady)) {
-                    AdvectionDiffusionSolver.P28_CTX_SUB = 1;
-                    last = BulkIceSurfaceStep.applyWithBottomFlux(s, dt, -qcSteady, flux);
-                } else {
-                    AdvectionDiffusionSolver.P28_CTX_SUB = 2;
-                    last = BulkIceSurfaceStep.apply(s, dt, tf, flux);
+                try {
+                        if (Double.isFinite(qcSteady)) {
+                            AdvectionDiffusionSolver.P28_CTX_SUB = 1;
+                            last = BulkIceSurfaceStep.applyWithBottomFlux(s, dt, -qcSteady, flux);
+                        } else {
+                            AdvectionDiffusionSolver.P28_CTX_SUB = 2;
+                            last = BulkIceSurfaceStep.apply(s, dt, tf, flux);
+                        }
+                } catch (BulkIceThermal.SurfaceFailure ex) {
+                    throw iceFailure(ex, "fallback", js, c, x, z, theta, a, h, hs);
                 }
             }
             if (sample!=null && last!=null) {
@@ -314,22 +384,24 @@ public final class IceThicknessDistribution {
                     else P28EnergyLedger.addDiagFallbackSurfMismatch(misCat);
                 }
             }
-            if (last != null && last.converged && actualOceanFluxWm2 != null) {
+            if (lastConv && Double.isFinite(qcSteady)) {
+                // Both enthalpy and fixed-flux fallback used this imposed flux, even on melt-out.
+                double joules = qcSteady * a * dt;
+                bottomHeat += joules;
+                if (actualOceanFluxWm2 != null) actualOceanFluxWm2[js] += joules;
+            } else if (lastConv && (settleBottom || actualOceanFluxWm2 != null)) {
                 int lastActF = -1;
                 for (int kF = 0; kF < s.nIceLayers; kF++) {
                     if (s.layerVolumeM[kF] > 1.0e-12) lastActF = kF;
                 }
                 if (lastActF >= 0 && last.tIceK != null && last.tIceK.length > lastActF
                         && Double.isFinite(last.tIceK[lastActF])) {
-                    double qOceanF;
-                    if (enthalpyDone && Double.isFinite(qcSteady)) {
-                        qOceanF = qcSteady;
-                    } else {
-                        double hLastF = Math.max(1.0e-6, s.layerVolumeM[lastActF] / Math.max(EPS, s.areaFraction));
-                        double gBF = 2.0 * OceanConstants.K_ICE / hLastF;
-                        qOceanF = gBF * (last.tIceK[lastActF] - tf);
-                    }
-                    actualOceanFluxWm2[js] += qOceanF * a * dt;
+                    double hLastF = Math.max(1.0e-6, s.layerVolumeM[lastActF] / Math.max(EPS, s.areaFraction));
+                    double gBF = 2.0 * OceanConstants.K_ICE / hLastF;
+                    double qOceanF = gBF * (last.tIceK[lastActF] - tf);
+                    double joules = qOceanF * a * dt;
+                    if (settleBottom) bottomHeat += joules;
+                    if (actualOceanFluxWm2 != null) actualOceanFluxWm2[js] += joules;
                 }
             }
             if (last != null && last.converged) {
@@ -342,6 +414,13 @@ public final class IceThicknessDistribution {
                     }
                 }
                 double qSatC = com.EyeOfHarmonyBuffer.sim.atmos.PrecipField.qSat(last.tSfK);
+                AdvectionDiffusionSolver.IceObserver observer = AdvectionDiffusionSolver.iceObserver();
+                if (observer != null) observer.surface(js, a * dt, flux.applyAsDouble(last.tSfK), qcSteady, enthalpyDone);
+                // Diagnostic reconstruction at the accepted skin only, not at every Newton trial.
+                AdvectionDiffusionSolver.SurfaceAudit surface = AdvectionDiffusionSolver.surfaceAudit();
+                if (surface != null) surface.acceptedIce(
+                        f.surfaceFluxComponents(x,z,theta,last.tSfK,1.0,hh,hss,pp),
+                        a * dt * g.cellAreaM2(j), enthalpyDone);
                 tsfWeighted += a * last.tSfK;
                 qsatWeighted += a * qSatC;
                 tsfArea += a;
@@ -418,7 +497,15 @@ public final class IceThicknessDistribution {
         st.bulkIceSaltFlux[js] += saltOut / fw;
         st.bulkIceEnthalpyFlux[js] += enthalpyOut / fw;
         syncCategoriesFromThermoCell(js);
+        if (settleBottom) AdvectionDiffusionSolver.settleBottomHeat(st, js, bottomHeat, fw);
+        syncThermalPonds(st, js);
         return last;
+    }
+
+    private static BulkIceThermal.SurfaceFailure iceFailure(BulkIceThermal.SurfaceFailure cause,
+            String stage, int js, int c, int x, int z, double theta, double area, double h, double hs) {
+        return cause.at(stage + " js=" + js + " category=" + c + " x=" + x + " z=" + z
+                + " theta=" + theta + " area=" + area + " iceM=" + h + " snowM=" + hs);
     }
 
     /**
@@ -450,12 +537,16 @@ public final class IceThicknessDistribution {
             double a = Math.max(EPS, s.areaFraction);
             double h = Math.max(0.05, s.totalIceVolumeM() / a);
             double hs = s.snowVolumeM / a;
-            double pond = AdvectionDiffusionSolver.MELT_POND_CESM_ON
-                    ? st.meltPondArea[js] / a : 0.0;
+            double pond = pondFraction(s, a);
             final double hh = h, hss = hs, pp = pond;
             java.util.function.DoubleUnaryOperator flux = T ->
                     f.netHeatFluxWm2Snap(snap, x, z, theta, T, 1.0, hh, hss, pp);
-            double qc = BulkIceSurfaceStep.steadyOceanFluxWm2(s, tfK, flux, 50, 1.0e-9);
+            double qc;
+            try {
+                qc = BulkIceSurfaceStep.steadyOceanFluxWm2(s, tfK, flux, 50, 1.0e-9);
+            } catch (BulkIceThermal.SurfaceFailure ex) {
+                throw iceFailure(ex, "steady-bottom", js, c, x, z, theta, a, h, hs);
+            }
             AdvectionDiffusionSolver.HeatTrace trace=AdvectionDiffusionSolver.currentHeatTrace();
             if (trace!=null && trace.column==js) {
                 trace.cat[(int)Math.round(2*theta/Math.PI)&3][c]=new double[]{a,s.layerVolumeM[0],s.layerVolumeM[1],
@@ -489,7 +580,7 @@ public final class IceThicknessDistribution {
             volume[c][js] = Math.max(0.0, s.totalIceVolumeM());
             snow[c][js] = Math.max(0.0, s.snowVolumeM);
             fresh[c][js] = Math.max(0.0, Math.min(volume[c][js], fresh[c][js]));
-            if (volume[c][js] <= EPS) {
+            if (volume[c][js] <= emptyLimit()) {
                 area[c][js] = 0.0;
                 fresh[c][js] = 0.0;
                 snow[c][js] = 0.0;
@@ -587,6 +678,16 @@ public final class IceThicknessDistribution {
         thermoActive = true;
     }
 
+    /** Disk restoration only: the existing thermal slots have already been populated. */
+    void restoreThermoActivation(boolean active) { thermoActive = active; }
+
+    /** Copy all physical layers without allocating a packed array or activating an empty state. */
+    void copyThermoFrom(IceThicknessDistribution src) {
+        if (thermo.length != src.thermo.length) throw new IllegalArgumentException("ice grid mismatch");
+        for (int k = 0; k < thermo.length; k++) copyState(src.thermo[k], thermo[k]);
+        thermoActive = src.thermoActive;
+    }
+
     private static void copyState(BulkIceState src, BulkIceState dst) {
         dst.areaFraction = src.areaFraction;
         System.arraycopy(src.layerVolumeM, 0, dst.layerVolumeM, 0, dst.nIceLayers);
@@ -619,7 +720,7 @@ public final class IceThicknessDistribution {
             s.layerEnergyJm2[k] *= keep;
             s.layerSaltKgM2[k] *= keep;
         }
-        if (s.totalIceVolumeM() <= EPS) {
+        if (s.totalIceVolumeM() <= emptyLimit()) {
             if (out!=null) {
                 out.liquidKg+=s.meltWaterMassKgM2();
                 out.snowKg+=OceanConstants.RHO_SNOW*s.snowVolumeM;
@@ -628,6 +729,50 @@ public final class IceThicknessDistribution {
             s.clear();
         }
         if (out!=null) out.solidJ+=before-s.totalIceEnergyJm2();
+    }
+
+    /** Basal heat is per grid area. Spend it from the bottom up, leaving the lid intact.
+     * Return only the snow mass actually liquefied; stranded solid snow becomes fresh ice. */
+    double meltBasal(OceanState st, int js, double heat) {
+        double cover = totalArea(js), snowWater = 0;
+        if (!(cover > 0)) return 0;
+        for (int c = 0; c < NCAT; c++) {
+            BulkIceState b = thermoState(c, js);
+            double before = b.totalIceVolumeM();
+            if (!(before > 0) || !(area[c][js] > 0)) continue;
+            double left = heat * (area[c][js] / cover);
+            for (int k = b.nIceLayers - 1; k >= 0 && left > 0; k--) {
+                if (!(b.layerVolumeM[k] > 0)) continue;
+                double cost = -b.layerEnergyJm2[k];
+                double keep = cost > left ? (cost - left) / cost : 0.0;
+                b.layerVolumeM[k] *= keep;
+                b.layerEnergyJm2[k] *= keep;
+                b.layerSaltKgM2[k] *= keep;
+                left = Math.max(0, left - cost);
+            }
+            // No layer-resolved snow-ice tracer exists. Keep the existing mixed tracer rule.
+            fresh[c][js] *= b.totalIceVolumeM() / before;
+            if (b.totalIceVolumeM() == 0) {
+                // The liquid drains when support disappears; its signed heat travels with it.
+                left += b.meltWaterEnergyJm2;
+                double snowMass = OceanConstants.RHO_SNOW * b.snowVolumeM;
+                double cost = -b.snowEnergyJm2;
+                double keep = cost > left && cost > 0 ? Math.min(1.0, (cost - left) / cost) : 0;
+                snowWater += snowMass * (1.0 - keep);
+                b.clear();
+                if (keep > 0) {
+                    double v = snowMass * keep / OceanConstants.RHO_ICE;
+                    b.areaFraction = area[c][js];
+                    b.layerVolumeM[0] = fresh[c][js] = v;
+                    b.layerEnergyJm2[0] = -cost * keep;
+                    st.snowToIceSeason[js] += v;
+                }
+            }
+            volume[c][js] = b.totalIceVolumeM();
+            snow[c][js] = b.snowVolumeM;
+            area[c][js] = b.areaFraction;
+        }
+        return snowWater;
     }
 
     private void scaleThermoCategory(int js, int c, double keep) {
@@ -642,7 +787,8 @@ public final class IceThicknessDistribution {
         s.meltWaterVolumeM *= keep;
         s.meltWaterEnergyJm2 *= keep;
         s.areaFraction *= keep;
-        if (s.totalIceVolumeM() <= EPS && s.snowVolumeM <= EPS && s.meltWaterVolumeM <= EPS) {
+        double empty = emptyLimit();
+        if (s.totalIceVolumeM() <= empty && s.snowVolumeM <= empty && s.meltWaterVolumeM <= empty) {
             s.clear();
         }
     }
@@ -687,7 +833,7 @@ public final class IceThicknessDistribution {
             volume[c][js] *= keep;
             fresh[c][js] *= keep;
             if (thermoActive) scaleThermoCategory(js, c, keep);
-            if (volume[c][js] <= EPS) {
+            if (volume[c][js] <= emptyLimit()) {
                 volume[c][js] = 0.0;
                 fresh[c][js] = 0.0;
                 area[c][js] = 0.0;   // 不变量：a>0 ⟺ h>0
@@ -726,7 +872,7 @@ public final class IceThicknessDistribution {
                             // 总冰减少（k<1）视为混合冰融化：雪冰按比例减少；
                             // 总冰增加（k>1）是海水冰生长：雪冰绝对量不变。
                             if (k < 1.0) fresh[c][js] *= k;
-                            if (volume[c][js] <= EPS) {
+                            if (volume[c][js] <= emptyLimit()) {
                                 volume[c][js] = 0.0;
                                 fresh[c][js] = 0.0;
                                 area[c][js] = 0.0;   // 不变量：a>0 ⟺ h>0
@@ -809,6 +955,10 @@ public final class IceThicknessDistribution {
         int cTop = 0;
         for (int c = 1; c < NCAT; c++)
             if (area[c][js] > area[cTop][js]) cTop = c;
+        addSnowfallToCategory(js, cTop, dSnowVolumeGrid, snowTempK);
+    }
+
+    void addSnowfallToCategory(int js, int cTop, double dSnowVolumeGrid, double snowTempK) {
         snow[cTop][js] += dSnowVolumeGrid;
         if (thermoActive) {
             BulkIceState s = thermo[cTop * n2 + js];
@@ -930,6 +1080,7 @@ public final class IceThicknessDistribution {
             double inv = 1.0 / a;
             for (int c = 0; c < NCAT; c++) {
                 area[c][js] *= inv;
+                if (thermoActive) thermoState(c, js).areaFraction = area[c][js];
             }
             a = 1.0;
         }
@@ -937,6 +1088,7 @@ public final class IceThicknessDistribution {
         st.iceThickness[js] = Math.max(0.0, totalVolume(js));
         st.snowThickness[js] = Math.max(0.0, totalSnow(js));
         st.iceFreshThickness[js] = Math.max(0.0, Math.min(st.iceThickness[js], totalFreshVolume(js)));
+        syncThermalPonds(st, js);
     }
 
     /**
@@ -1113,7 +1265,7 @@ public final class IceThicknessDistribution {
         for (int c = 0; c < NCAT; c++) { remapA[c] = 0.0; remapV[c] = 0.0; remapS[c] = 0.0; remapF[c] = 0.0; remapT[c] = -1; }
         for (int c = 0; c < NCAT; c++) {
             double a = area[c][js];
-            if (a <= EPS) continue;
+            if (a <= emptyLimit()) continue;
             double v = volume[c][js];
             double h = v / a;
             int t = category(h);
@@ -1148,21 +1300,11 @@ public final class IceThicknessDistribution {
         }
     }
 
-    /**
-     * Transport each category with the existing single-category upwind transport.
-     * This is a transition implementation: it reuses transportIce per category and
-     * then syncs totals; it is not a full ridging/remapping scheme.
-     */
-    /**
-     * 输运后的新状态对账：旧 transportIce 的几何/清理结果为目标，
-     * 新状态已按同速度场平流；若旧几何清掉了冰/雪，则按实际盐/水/焓转入海洋通量账。
-     * 旧清理通道在 thermoActive 时已停用，故此处不双记。
-     */
+    /** Transport moves the thermal inventory; geometry can redistribute area but cannot melt ice. */
     private void reconcileThermoAfterTransport(OceanState st, double dt) {
         if (!thermoActive || !(dt > 0.0)) return;
         OceanGrid g = st.grid;
         int nx = g.nx, ny = g.ny;
-        double invDt = 1.0 / dt;
         for (int j = 1; j < ny - 1; j++) {
             for (int i = 0; i < nx; i++) {
                 if (!g.isWet(i, j)) continue;
@@ -1170,49 +1312,15 @@ public final class IceThicknessDistribution {
                 for (int c = 0; c < NCAT; c++) {
                     BulkIceState s = thermo[c * n2 + js];
                     double sv0 = s.totalIceVolumeM();
-                    double ss0 = s.totalIceSaltKgM2();
-                    double se0 = s.totalIceEnergyJm2();
-                    double targetV = volume[c][js];
-                    if (!(targetV > 0.0) || targetV > sv0 + 1.0e-15) targetV = sv0;
-                    if (sv0 > targetV + 1.0e-18 && sv0 > 0.0) {
-                        double keep = Math.max(0.0, targetV / sv0);
-                        for (int k = 0; k < s.nIceLayers; k++) {
-                            s.layerVolumeM[k] *= keep;
-                            s.layerEnergyJm2[k] *= keep;
-                            s.layerSaltKgM2[k] *= keep;
-                        }
-                        double saltOut = ss0 - s.totalIceSaltKgM2();
-                        double massOut = OceanConstants.RHO_ICE * (sv0 - targetV);
-                        double waterOut = massOut - saltOut;
-                        double energyOut = se0 - s.totalIceEnergyJm2();
-                        if (waterOut != 0.0) st.bulkIceWaterFlux[js] += waterOut * invDt;
-                        if (saltOut != 0.0) st.bulkIceSaltFlux[js] += saltOut * invDt;
-                        if (energyOut != 0.0) st.bulkIceEnthalpyFlux[js] += energyOut * invDt;
-                    }
-                    if (s.totalIceVolumeM() <= EPS) {
-                        for (int k = 0; k < s.nIceLayers; k++) {
-                            s.layerVolumeM[k] = 0.0;
-                            s.layerEnergyJm2[k] = 0.0;
-                            s.layerSaltKgM2[k] = 0.0;
-                        }
-                        s.areaFraction = 0.0;
-                    } else {
-                        s.areaFraction = Math.max(0.0, Math.min(1.0, area[c][js]));
-                    }
-                    double svSnow = s.snowVolumeM;
-                    double targetSnow = snow[c][js];
-                    if (!(targetSnow > 0.0) || targetSnow > svSnow + 1.0e-15) targetSnow = svSnow;
-                    if (svSnow > targetSnow + 1.0e-18 && svSnow > 0.0) {
-                        double keepS = Math.max(0.0, targetSnow / svSnow);
-                        s.snowVolumeM = targetSnow;
-                        s.snowEnergyJm2 *= keepS;
-                        double snowOut = OceanConstants.RHO_SNOW * (svSnow - targetSnow);
-                        if (snowOut != 0.0) st.snowMeltFlux[js] += snowOut * invDt;
-                    }
-                    volume[c][js] = s.totalIceVolumeM();
+                    // Geometry may ridge, but must not melt a tracer or manufacture heat.
+                    // Use the advected area only if geometry lost the entire footprint.
+                    double a = area[c][js];
+                    if (sv0 > 0 && !(a > 0)) a = s.areaFraction;
+                    if (sv0 > 0 && !(a > 0)) throw new IllegalStateException("ice without footprint");
+                    area[c][js] = s.areaFraction = sv0 > 0 ? Math.min(1.0, a) : 0.0;
+                    volume[c][js] = sv0;
                     snow[c][js] = s.snowVolumeM;
-                    area[c][js] = s.areaFraction;
-                    if (volume[c][js] <= EPS) fresh[c][js] = 0.0;
+                    fresh[c][js] = Math.min(fresh[c][js], sv0);
                 }
             }
         }
@@ -1280,9 +1388,7 @@ public final class IceThicknessDistribution {
             }
         }
         syncToState(st);
-        // 新热状态启用时：用与旧路径同一速度场/CFL 规则对新状态做守恒平流，
-        // 然后把新状态对账到旧输运的几何/清理结果（旧清理通道已停用，水/盐/焓由此处入账）。
-        // （thermoActive=false 的旧路径不执行任何额外工作，数值不变。）
+        // Advect enthalpy, salt and water with the same velocity field as the category geometry.
         if (thermoActive) {
             BulkIceTransport.transportThermo(st, f, theta, dt);
             reconcileThermoAfterTransport(st, dt);
@@ -1480,7 +1586,7 @@ public final class IceThicknessDistribution {
             volume[c][js] = v - take;
             left -= take;
             removed += take;
-            if (volume[c][js] <= EPS) {
+            if (volume[c][js] <= emptyLimit()) {
                 area[c][js] = 0.0;
                 volume[c][js] = 0.0;
                 snow[c][js] = 0.0;

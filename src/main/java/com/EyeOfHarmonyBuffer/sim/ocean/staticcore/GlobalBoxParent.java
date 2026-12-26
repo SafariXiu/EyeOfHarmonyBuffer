@@ -84,8 +84,8 @@ public final class GlobalBoxParent implements OceanParent {
         int q10 = (k * g.ny + j0) * g.nx + i1;
         int q01 = (k * g.ny + j1) * g.nx + i0;
         int q11 = (k * g.ny + j1) * g.nx + i1;
-        boolean w00 = g.isWet(i0, j0), w10 = g.isWet(i1, j0);
-        boolean w01 = g.isWet(i0, j1), w11 = g.isWet(i1, j1);
+        boolean w00 = g.isWet(i0, j0, k), w10 = g.isWet(i1, j0, k);
+        boolean w01 = g.isWet(i0, j1, k), w11 = g.isWet(i1, j1, k);
         double sum = 0.0, wsum = 0.0;
         if (w00) { double w = (1 - wx) * (1 - wz); sum += w * fld[q00]; wsum += w; }
         if (w10) { double w = wx * (1 - wz); sum += w * fld[q10]; wsum += w; }

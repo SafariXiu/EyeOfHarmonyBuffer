@@ -77,26 +77,32 @@ public final class BulkIceThermo {
         return BulkIceSaltPhase.dissolutionEnthalpyJkgSalt(tK);
     }
 
-    /** 若全部盐都视为溶解在卤水中，卤水质量分数 S/S_br(T)；仅作能量基线和库存分解用。 */
-    private static double allDissolvedBrineFraction(double s, double tK) {
-        if (!(s > 0.0)) return 0.0;
-        double tf = brineFreezingKelvin(s);
-        if (tK >= tf) return 1.0;
-        double sb = brineSalinityPsu(tK);
-        if (!Double.isFinite(sb) || sb <= 0.0) return 0.0;
-        return Math.max(0.0, Math.min(1.0, s / sb));
+    // At the nominal liquidus some salt can still be bound in hydrated solids.
+    // A fully liquid layer requires both zero ice and zero mineral inventory.
+    static double liquidEndpoint(double s) {
+        double lo = brineFreezingKelvin(s);
+        if (solidSaltFraction(lo) == 0) return lo;
+        double hi = T_ZERO_C;
+        while (Math.nextUp(lo) < hi) {
+            double mid = (lo + hi) * 0.5;
+            if (solidSaltFraction(mid) > 0) lo = mid; else hi = mid;
+        }
+        return hi;
+    }
+
+    private static double liquidShare(double s, double t, double fsm, double mineral) {
+        double sb = brineSalinityPsu(t);
+        double capacity = Math.max(0, 1 - mineral);
+        return sb > 0 ? Math.min(capacity, (1 - fsm) * s / sb) : capacity;
     }
 
     /** 冰内卤水质量分数 φ_br = (1−fsm(T))·S/S_br(T)（Vancoppenolle et al. 2019 式3）。 */
     public static double brineFraction(double salinityPsu, double tK) {
         double s = Math.max(0.0, salinityPsu);
         if (s <= 0.0) return 0.0;
-        double tf = brineFreezingKelvin(s);
-        if (tK >= tf) return 1.0;
-        double sb = brineSalinityPsu(tK);
-        if (!Double.isFinite(sb) || sb <= 0.0) return 0.0;
         double fsm = solidSaltFraction(tK);
-        return Math.max(0.0, Math.min(1.0, (1.0 - fsm) * s / sb));
+        double mineral = fsm * s / 1000.0 * (1 + hydrationWaterPerSaltKgKg(tK));
+        return liquidShare(s, tK, fsm, mineral);
     }
 
     /** 卤水比焓 J/kg（相对 0°C 液态水；与冰混合焓同一口径）。 */
@@ -107,8 +113,7 @@ public final class BulkIceThermo {
     /**
      * 海冰比焓 J/kg（参考 0°C 液态水为 0；负值=需输入能量才能融化）。
      *
-     * <p>含固相盐平衡：基线为全盐溶解的冰+卤水混合焓，再叠加
-     * (1) 析盐带出的额外纯冰冻结项；(2) 析盐/融盐反应焓（Toner logK 导出）。
+     * <p>卤水与水合矿物共享总质量上限，其余为纯冰；溶解反应焓单独计入。
      * 两者都来自外部热力学模型，不含拟合/调参；推导见 BulkIceSaltPhase 与
      * 工作目录/中期/P28-固相盐析出溶解-文献与数据-2026-12-15.md。
      */
@@ -118,18 +123,12 @@ public final class BulkIceThermo {
         double hIce = -OceanConstants.L_FUSION + OceanConstants.C_ICE * tc;
         double hBrine = OceanConstants.C_OCEAN * tc;
         if (s <= 0.0) return hIce;
-        double phi0 = allDissolvedBrineFraction(s, tK);
         double fsm = solidSaltFraction(tK);
-        double sb = brineSalinityPsu(tK);
-        double phiBr = Double.isFinite(sb) && sb > 0.0
-                ? Math.max(0.0, Math.min(1.0, (1.0 - fsm) * s / sb)) : 0.0;
         double solidSalt = fsm * s / 1000.0;                 // kg salt / kg bulk ice
         double mineralMass = solidSalt * (1.0 + hydrationWaterPerSaltKgKg(tK));
-        double extraIce = phi0 - phiBr - mineralMass;       // 析盐后多出的纯冰
-        double h = (1.0 - phi0) * hIce + phi0 * hBrine;
-        h += extraIce * (hIce - hBrine);
-        h -= solidSalt * dissolutionEnthalpyJkgSalt(tK);
-        return h;
+        double liquid = liquidShare(s, tK, fsm, mineralMass);
+        return (1 - mineralMass - liquid) * hIce + (liquid + mineralMass) * hBrine
+                - solidSalt * dissolutionEnthalpyJkgSalt(tK);
     }
 
     /** 雪（纯冰）比焓 J/kg。 */
@@ -225,11 +224,14 @@ public final class BulkIceThermo {
     /** 给定冰柱内能和盐度，反解温度（单调二分到机器精度附近）。 */
     public static double iceTemperatureK(double energyJm2, double volumeM, double salinityPsu) {
         double s = Math.max(0.0, salinityPsu);
-        double tHi = FreezingPoint.kelvin(s);
+        double tHi = liquidEndpoint(s);
         if (!(volumeM > 0.0) || !Double.isFinite(energyJm2)) return tHi;
         double targetSpecific = energyJm2 / (OceanConstants.RHO_ICE * volumeM);
         double hHi = iceSpecificEnthalpyJkg(s, tHi);
-        if (targetSpecific >= hHi) return tHi; // 全液态/融化，相变活动集交给调用方
+        // Above the saline liquid endpoint, dissolved brine carries sensible heat.
+        // Pure ice remains pinned at 0 C until its latent interval is exhausted.
+        if (targetSpecific >= hHi) return s > 0
+                ? Math.max(tHi, T_ZERO_C + targetSpecific / OceanConstants.C_OCEAN) : tHi;
         double lo = T_MIN_K, hi = tHi;
         for (int it = 0; it < 90; it++) {
             double mid = 0.5 * (lo + hi);

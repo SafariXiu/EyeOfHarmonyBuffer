@@ -6,6 +6,7 @@ import com.EyeOfHarmonyBuffer.sim.atmos.Atmosphere;
 import com.EyeOfHarmonyBuffer.sim.atmos.PrecipField;
 import com.EyeOfHarmonyBuffer.sim.atmos.Radiation;   // ★ S1a（§385）
 import com.EyeOfHarmonyBuffer.sim.litho.PlateField;
+import com.EyeOfHarmonyBuffer.sim2.land.GeoContext;
 import com.EyeOfHarmonyBuffer.sim.world.WorldContract;
 import com.EyeOfHarmonyBuffer.space.talos.chunk.continent_layer.OrographyField;
 import com.EyeOfHarmonyBuffer.space.talos.chunk.util.WindowKey;
@@ -568,6 +569,7 @@ public final class SimClimate {
         h = h * 31 + (AIRT_SEALEVEL ? 1 : 0);   // D8-b 的 A/B 开关（改了结果 ⇒ 必须进指纹）
         // §216.7：海陆年均对比进不进 p'。默认 false 时 p' 解析不变，但**打开时会变** ⇒ 必须进指纹。
         h = h * 31 + (Atmosphere.LANDS_ANNUAL_IN_PRESSURE ? 1 : 0);
+        h = h * 31 + 0x50325704L;  // Water-limited bucket evaporation.
         // ★ 2026-11-27（Q1/Q2/Q3 落地）：下面六个开关都会改输出 ⟹ 必须进指纹（D58 准入判据）。
         //   全部**条件式折入**：默认 false 时 h 完全不变，历史指纹逐位保持。
         //   ⚠ 2026-11-27 更正（N5 反例）：原四行写成 `h*31 + (X?1:0)` —— FLAG=false 时仍乘 31，
@@ -575,8 +577,7 @@ public final class SimClimate {
         //     （常量互不相同，避免「A 开」与「B 开」撞成同一个指纹）。
         if (Atmosphere.ALBEDO_NO_DOUBLE_ICE) h = h * 31 + 0x7A172L;   // Q1：海冰反照率不再重复计冰
         if (Atmosphere.POLE_AS_POINT) h = h * 31 + 0x7A173L;          // Q3：极线取单值
-        if (SoilMoisture.RUNOFF_SIGNED_ON) h = h * 31 + 0x7A174L;     // Q2：径流取有符号 P-E
-        if (SoilMoisture.RUNOFF_LAND_ONLY) h = h * 31 + 0x7A175L;     // Q2：径流只在陆地
+        h = h * 31 + 0x50325702L;  // Local bucket overflow is not a sea-surface source.
         if (PrecipField.PRECIP_CLOSURE_ON) {                        // Q2：降水归一化（含因子）
             h = h * 31 + 0x7A170L;
             h = h * 31 + Double.doubleToLongBits(PrecipField.PRECIP_SCALE);
@@ -1183,7 +1184,7 @@ public final class SimClimate {
         double lee = bl(f.lee, k00, k10, k01, k11, tx, tz);
 
         // 地表温度 = 插值出来的海平面温度 - 该列**自己的**精确高程 x 直减 x kappa
-        double elev = PlateField.elevationWithCell(x, z, seed, PlateField.PLATE_CELL);
+        double elev = GeoContext.forLegacySeed(seed).elevationM(x, z, PlateField.PLATE_CELL);
         double tSfc = tSea - Atmosphere.GAMMA * Math.max(0.0, elev) * kap;
 
         double lat = WorldContract.latOf(z);
@@ -1378,7 +1379,8 @@ public final class SimClimate {
     /** 单个粗格点。抽成方法只为让循环体可读（内联由 JIT 负责）。 */
     private static void solveNode(Field f, int k, int x, int z, double lat, double tzm, long seed, int pc) {
         double kap = Atmosphere.kappaMemo(x, z, seed, pc);   // ★ §373：与 kappaAt 逐位相同（P566 已证）
-        double elev = PlateField.elevationWithCell(x, z, seed, pc);
+        GeoContext geo = GeoContext.forLegacySeed(seed);
+        double elev = geo.elevationM(x, z, pc);
         // ⚠⚠ 审计 D56（2026-09-13，接线当天抓到的口径分裂）：
         // 这里原来是 sstAnomAt(x, z)，读的是**已废弃**的 SimClimate.SST_PROVIDER（恒 null ⇒ 恒 0）。
         // 而同一个函数的 tSea（下面几行）走的是 Atmosphere.surfaceTemp ⇒ 含**活的**
@@ -1429,10 +1431,10 @@ public final class SimClimate {
 
         // 迎风抬升 / 背风下沉：tanh 饱和（零阈值；SLOPE_SCALE = 2% 坡度 -> 0.76）
         int st = SLOPE_STEP;
-        double gx = (PlateField.elevationWithCell(x + st, z, seed, pc)
-                   - PlateField.elevationWithCell(x - st, z, seed, pc)) / (2.0 * st);
-        double gz = (PlateField.elevationWithCell(x, z + st, seed, pc)
-                   - PlateField.elevationWithCell(x, z - st, seed, pc)) / (2.0 * st);
+        double gx = (geo.elevationM(Math.addExact(x, st), z, pc)
+                   - geo.elevationM(Math.subtractExact(x, st), z, pc)) / (2.0 * st);
+        double gz = (geo.elevationM(x, Math.addExact(z, st), pc)
+                   - geo.elevationM(x, Math.subtractExact(z, st), pc)) / (2.0 * st);
         double sp = Math.hypot(ux, uz);
         double dot = sp > 1.0e-9 ? (ux * gx + uz * gz) / sp : 0.0;
         f.up[k] = sat(dot);
@@ -1643,8 +1645,7 @@ public final class SimClimate {
         int k00 = (j + 1) * f.sx + (i + 1), k10 = k00 + 1, k01 = k00 + f.sx, k11 = k01 + 1;
         double kap = bl(f.kap, k00, k10, k01, k11, tx, tz);
         double tSea = bl(f.tSea, k00, k10, k01, k11, tx, tz);
-        double elev = PlateField.elevationWithCell(x, z, SimTerrain.seedOf(worldSeedInt),
-                                                  PlateField.PLATE_CELL);
+        double elev = GeoContext.forLegacySeed(SimTerrain.seedOf(worldSeedInt)).elevationM(x, z, PlateField.PLATE_CELL);
         return tSea - Atmosphere.GAMMA * Math.max(0.0, elev) * kap;
     }
 

@@ -131,6 +131,7 @@ public final class ZonalLandProfile {
     }
 
     private static double[] computeElev(long ws) {
+        GeoContext geo = GeoContext.forLegacySeed(ws);
         final double span = 4.0 * WorldContract.MAX_D;      // 40,000 km —— 与 compute() 同一窗口
         final double x0 = 0.0;
         final double dx = span / (X_SAMPLES - 1);
@@ -142,9 +143,9 @@ public final class ZonalLandProfile {
             int land = 0;
             for (int j = 0; j < X_SAMPLES; j++) {
                 double x = x0 + j * dx;
-                if (LandV3.isLand(ws, x, z)) {
+                if (geo.landMask(x, z)) {
                     land++;
-                    sum += LandV3.height(ws, x, z);
+                    sum += geo.elevationM(x, z);
                 }
             }
             out[i] = land == 0 ? 0.0 : sum / land;
@@ -176,8 +177,9 @@ public final class ZonalLandProfile {
     }
 
     private static double[] compute(long ws) {
+        GeoContext geo = GeoContext.forLegacySeed(ws);
         final double span = 4.0 * WorldContract.MAX_D;      // 40,000 km
-        // Same canonical window as LandV3.landFracActual(): [0, 40,000 km).
+        // Legacy transect includes both endpoints; X is not periodic.
         final double x0 = 0.0;
         final double dx = span / (X_SAMPLES - 1);
         double[] out = new double[N];
@@ -187,7 +189,7 @@ public final class ZonalLandProfile {
             double z = WorldContract.zOfLat(deg);
             int land = 0;
             for (int j = 0; j < X_SAMPLES; j++) {
-                if (LandV3.isLand(ws, x0 + j * dx, z)) land++;
+                if (geo.landMask(x0 + j * dx, z)) land++;
             }
             out[i] = land / (double) X_SAMPLES;
             double w = Math.cos(Math.toRadians(deg));

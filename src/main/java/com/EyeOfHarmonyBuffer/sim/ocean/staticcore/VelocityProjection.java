@@ -121,8 +121,8 @@ public final class VelocityProjection {
     public static double levelDivFace(OceanGrid g, OceanState st, int i, int j, int k) {
         return v2HDiv(g, st, i, j, k);
     }
-    /** 2026-11-20（审计修复，**默认 ON**）：投影后逐行除去净经向体积输运（见 {@link #closeMeridional}）。 */
-    public static boolean CLOSE_MERIDIONAL = true;
+    /** Inert legacy diagnostic source compatibility. Does not select a production path. */
+    @Deprecated public static boolean CLOSE_MERIDIONAL = true;
     /** 面速度是否已被投影（divFlux/diagAdv 据此切换分支）。 */
     public static boolean FACES_READY = false;
     /** MAC X1 branch: default false; parent flux fixed, pressure gauge. */
@@ -247,7 +247,7 @@ public final class VelocityProjection {
      * ★ 2026-12-08（A0-⑥-5 唯一实现）：**散度只有这一个函数**。
      *
      * <p>此前仓库里有三套散度（faceDiv 3-D / perLevelProject 内联 2-D / v2HDiv 2-D），
-     * 其中 v2HDiv 与 applyLcos 会在 j=1 / ny-2 把经向面**置零**（半球网格的"极点面"），
+     * 其中 v2HDiv 与 projectColumns 会在 j=1 / ny-2 把经向面**置零**（半球网格的"极点面"），
      * 而 perLevelProject 不置零 ⟹ 在 guard-row 全周期网格上，那两行其实是**赤道接缝**，
      * 置零等于在赤道放墙，深度积分那一级于是永远无法在接缝处把散度消掉（实测残留 11.5）。
      *
@@ -266,11 +266,11 @@ public final class VelocityProjection {
             if (j == 1) cs = 0.0;
             if (j == g.ny - 2) cn = 0.0;
         }
-        double h = (st.uF[qq] - st.uF[st.idx(g.westOf(i), j, k)]) / (g.dx * cj)
+        double h = (st.uF[qq] - st.westFace(i,j,k)) / (g.dx * cj)
                  + (cn * st.vF[qq] - cs * st.vF[st.idx(i, j - 1, k)]) / (g.dy * cj);
         if (mode == DIV_H) return h;
         double wT = (k > 0) ? st.wF[st.idx(i, j, k - 1)]
-                : (FREE_SURFACE_W && SURF_W != null ? SURF_W[j * g.nx + i] : 0.0);
+                : (FREE_SURFACE_W ? st.surfaceW[g.idx(i,j)] : 0.0);
         return h + (wT - st.wF[qq]) / g.dz[k];
     }
 
@@ -448,127 +448,6 @@ public final class VelocityProjection {
     // ------------------------------------------------------------------
     // 泊松求解（CG + 垂直三对角预条件）
     // ------------------------------------------------------------------
-
-    // ------------------------------------------------------------------
-    // 正压（2D）投影：先去掉深度积分散度，降低 3D 算子的条件数
-    // ------------------------------------------------------------------
-
-    private static void apply2D(OceanGrid g, boolean[] wet2, double[] phi, double[] out) {
-        int nx = g.nx, ny = g.ny;
-        double dx2 = g.dx * g.dx, dy2 = g.dy * g.dy;
-        for (int j = 1; j < ny - 1; j++)
-            for (int i = 0; i < nx; i++) {
-                int c = j * nx + i;
-                if (!wet2[c]) continue;
-                int iE = (i + 1 == nx) ? 0 : i + 1;
-                int iW = (i == 0) ? nx - 1 : i - 1;
-                double cc = phi[c];
-                double pe = wet2[j * nx + iE] ? phi[j * nx + iE] : cc;
-                double pw = wet2[j * nx + iW] ? phi[j * nx + iW] : cc;
-                double pn = wet2[(j + 1) * nx + i] ? phi[(j + 1) * nx + i] : cc;
-                double ps = wet2[(j - 1) * nx + i] ? phi[(j - 1) * nx + i] : cc;
-                // REP-METRIC: spherical Laplacian (2D).
-                // ★★ 2026-12-11（F-3f，条件数）：用与全仓其它地方一致的**极区下限 0.05**。
-                //   原来这里是 1e-6 ⟹ 极区算子系数比赤道大 1e6 倍、矩阵元素跨 1e12 量级
-                //   ⟹ Jacobi-PCG 要 ~1000 次迭代（实测 72×72 也要 679–749 次）。
-                //   0.05 不是新常数：AdvectionDiffusionSolver/DeepBudget 等处的面积权用的就是它。
-                double cj = Math.max(0.05, g.cosLat(j));
-                double cn = (j == ny - 2) ? 0.0 : 0.5 * (g.cosLat(j) + g.cosLat(j + 1));
-                double cs = (j == 1) ? 0.0 : 0.5 * (g.cosLat(j) + g.cosLat(j - 1));
-                out[c] = -((pe + pw - 2.0 * cc) / (dx2 * cj * cj)
-                         + (cn * (pn - cc) - cs * (cc - ps)) / (dy2 * cj));
-            }
-    }
-
-    /** 2D 子求解器诊断。 */
-    public static int LAST_2D_ITER = 0;
-    public static double LAST_2D_REL = 0.0;
-
-    /** 2D 泊松：L2 Φ = b（Neumann；x 周期、y 墙），按 2D 连通分量减均值。 */
-    private static double[] solve2D(OceanGrid g, double[] b, int maxIter) {
-        int nx = g.nx, ny = g.ny, n2 = nx * ny;
-        boolean[] wet2 = new boolean[n2];
-        for (int j = 0; j < ny; j++)
-            for (int i = 0; i < nx; i++) wet2[j * nx + i] = g.isWet(i, j);
-
-        int[] comp = new int[n2];
-        java.util.Arrays.fill(comp, -1);
-        int[] stack = new int[n2];
-        int nc = 0;
-        for (int j = 1; j < ny - 1; j++)
-            for (int i = 0; i < nx; i++) {
-                int s0 = j * nx + i;
-                if (!wet2[s0] || comp[s0] >= 0) continue;
-                nc++;
-                int top = 0;
-                stack[top++] = s0;
-                comp[s0] = nc - 1;
-                while (top > 0) {
-                    int c = stack[--top];
-                    int jj = c / nx, ii = c % nx;
-                    int[] di = {1, -1, 0, 0};
-                    int[] dj = {0, 0, 1, -1};
-                    for (int t = 0; t < 4; t++) {
-                        int i2 = ii + di[t], j2 = jj + dj[t];
-                        if (j2 < 1 || j2 >= ny - 1) continue;
-                        int iw = i2 % nx;
-                        if (iw < 0) iw += nx;
-                        int s2 = j2 * nx + iw;
-                        if (!wet2[s2] || comp[s2] >= 0) continue;
-                        comp[s2] = nc - 1;
-                        stack[top++] = s2;
-                    }
-                }
-            }
-        double[] csum = new double[Math.max(1, nc)];
-        double[] ccnt = new double[Math.max(1, nc)];
-        for (int c = 0; c < n2; c++) {
-            if (comp[c] < 0) continue;
-            csum[comp[c]] += b[c];
-            ccnt[comp[c]] += 1.0;
-        }
-        double[] cmean = new double[Math.max(1, nc)];
-        for (int c = 0; c < nc; c++) cmean[c] = ccnt[c] > 0 ? csum[c] / ccnt[c] : 0.0;
-
-        double[] phi = new double[n2], r = new double[n2], p = new double[n2], ap = new double[n2];
-        double r0 = 0.0;
-        for (int c = 0; c < n2; c++) {
-            if (comp[c] < 0) continue;
-            r[c] = b[c] - cmean[comp[c]];
-            p[c] = r[c];
-            r0 += g.cellAreaM2(c / nx) * r[c] * r[c];
-        }
-        r0 = Math.sqrt(r0);
-        if (r0 <= 0.0) return phi;
-        double rz = r0 * r0;
-        int it2 = 0;
-        double rel2 = 1.0;
-        for (; it2 < maxIter; it2++) {
-            apply2D(g, wet2, p, ap);
-            double pap = 0.0;
-            for (int c = 0; c < n2; c++) pap += g.cellAreaM2(c / nx) * p[c] * ap[c];
-            if (Math.abs(pap) < 1e-300) break;
-            double alpha = rz / pap;
-            double rn = 0.0;
-            for (int c = 0; c < n2; c++) {
-                if (comp[c] < 0) continue;
-                phi[c] += alpha * p[c];
-                r[c] -= alpha * ap[c];
-                rn += g.cellAreaM2(c / nx) * r[c] * r[c];
-            }
-            rel2 = Math.sqrt(rn) / r0;
-            if (rel2 <= 1e-8) break;
-            double beta = rn / rz;
-            rz = rn;
-            for (int c = 0; c < n2; c++) {
-                if (comp[c] < 0) continue;
-                p[c] = r[c] + beta * p[c];
-            }
-        }
-        LAST_2D_ITER = it2;
-        LAST_2D_REL = rel2;
-        return phi;
-    }
 
     public static double[] solvePoisson(OceanGrid g, OceanState st, double[] div,
                                         double mean, int maxIter) {
@@ -1152,23 +1031,21 @@ public final class VelocityProjection {
      * 模型本来就有 SteadyFreeSurfaceSolver 在处理 eta；把它接进面速度才是自洽的。
      */
     public static boolean FREE_SURFACE_W = true;
-    /** 每个 (i,j) 的自由面垂直速度 [m/s]，由 V2 投影按列精确给出。 */
-    private static double[] SURF_W = null;
-    /** Free-surface vertical velocity at (i,j) [m/s]; 0 when the free-surface option is off. */
-    /** REP-L: rigid-lid tracer test -- when true, surfW() returns 0 everywhere. */
+    /** Rigid-lid tracer diagnostic only. */
     public static boolean TRACER_RIGID_LID = false;
-    public static double surfW(int i, int j, int nx) {
-        if (TRACER_RIGID_LID) return 0.0;
-        if (!FREE_SURFACE_W || SURF_W == null) return 0.0;
-        return SURF_W[j * nx + i];
+    public static double surfW(OceanState st, int i, int j) {
+        return FREE_SURFACE_W && !TRACER_RIGID_LID ? st.surfaceW[st.grid.idx(i,j)] : 0.0;
     }
     /** 2D CG iteration cap and reported figures for the V2 path. */
     public static int V2_MAX_ITER = 20000;
     public static int V2_ITER = 0;
     public static double V2_RES = 0.0;
     public static boolean V2_CONVERGED = false;
+    /** Diagnostic only: incompatible basin offsets removed from the Neumann RHS, not physical sinks. */
+    public static int V2_BASINS;
+    public static double V2_INCOMPATIBLE_KG_S, V2_MAX_BASIN_KG_M2_S;
 
-    private static void v2FaceFromCells(OceanGrid g, OceanState st) {
+    static void v2FaceFromCells(OceanGrid g, OceanState st) {
         int nx = g.nx, ny = g.ny;
         for (int j = 1; j < ny - 1; j++)
             for (int i = 0; i < nx; i++) {
@@ -1184,42 +1061,6 @@ public final class VelocityProjection {
 
     private static int VP_DIAG_CALLS = 0;
 
-    /** Remove the barotropic harmonic throughflow from face vF: one row-mean correction at a time. */
-    private static double subtractFaceNetRows(OceanGrid g, OceanState st) {
-        int nx = g.nx, ny = g.ny;
-        double maxNet = 0.0;
-        for (int j = 1; j < ny - 1; j++) {
-            double net = 0.0, area = 0.0;
-            double cf = 0.5 * (g.cosLat(j) + g.cosLat(Math.min(ny - 1, j + 1)));
-            for (int i = 0; i < nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                int wl = g.wetLayers[g.idx(i, j)];
-                for (int k = 0; k < wl; k++) {
-                    if (!g.isWet(i, j + 1, k)) continue;
-                    int q = st.idx(i, j, k);
-                    double vf = st.vF[q];
-                    if (!Double.isFinite(vf)) continue;
-                    double a = g.dx * cf * g.dz[k];
-                    net += vf * a;
-                    area += a;
-                }
-            }
-            if (area <= 0.0) continue;
-            if (Math.abs(net) > Math.abs(maxNet)) maxNet = net;
-            double vbar = net / area;
-            for (int i = 0; i < nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                int wl = g.wetLayers[g.idx(i, j)];
-                for (int k = 0; k < wl; k++) {
-                    if (!g.isWet(i, j + 1, k)) continue;
-                    int q = st.idx(i, j, k);
-                    if (Double.isFinite(st.vF[q])) st.vF[q] -= vbar;
-                }
-            }
-        }
-        return maxNet;
-    }
-
     /** Rebuild cell velocities from the projected face velocities (face/center consistency). */
     private static void syncCellsFromFaces(OceanGrid g, OceanState st) {
         int nx = g.nx, ny = g.ny;
@@ -1230,10 +1071,11 @@ public final class VelocityProjection {
                 int iE = g.eastOf(i), iW = g.westOf(i);
                 for (int k = 0; k < wl; k++) {
                     int q = st.idx(i, j, k);
-                    double ue = g.isWet(iE, j, k) ? st.uF[q] : 0.0;
-                    double uw = g.isWet(iW, j, k) ? st.uF[st.idx(iW, j, k)] : 0.0;
+                    double ue = (st.westBoundary != null && i == nx-1) || g.isWet(iE,j,k) ? st.uF[q] : 0.0;
+                    double uw = st.westFace(i,j,k);
                     double vn = g.isWet(i, j + 1, k) ? st.vF[q] : 0.0;
-                    double vs = (j - 1 >= 1 && g.isWet(i, j - 1, k)) ? st.vF[st.idx(i, j - 1, k)] : 0.0;
+                    double vs = ((g.zSeam || j > 1) && g.isWet(i, j - 1, k))
+                            ? st.vF[st.idx(i, j - 1, k)] : 0.0;
                     st.u[q] = 0.5 * (ue + uw);
                     st.v[q] = 0.5 * (vn + vs);
                 }
@@ -1254,7 +1096,7 @@ public final class VelocityProjection {
                 int wl = g.wetLayers[g.idx(i, j)];
                 for (int k = 0; k < wl; k++) {
                     int q = st.idx(i, j, k);
-                    double wTop = (k > 0) ? st.wF[st.idx(i, j, k - 1)] : surfW(i, j, g.nx);
+                    double wTop = (k > 0) ? st.wF[st.idx(i, j, k - 1)] : surfW(st, i, j);
                     double wBot = st.wF[q];
                     st.w[q] = 0.5 * (wTop + wBot);
                 }
@@ -1306,95 +1148,58 @@ public final class VelocityProjection {
         return div(g, st, i, j, k, DIV_H);
     }
 
-    /**
-     * V2 projection. Returns max|div| before the correction (same contract as {@link #project}).
-     */
-    /** REP-E20: L_cos p = -[(pE+pW-2p)/(dx^2 cos) + (cn(pN-p) - cs(p-pS))/(dy^2 cos)], p=0 at dry neighbours. */
-    static void applyLcos(OceanGrid g, boolean[] wet2, double[] src, double[] dst, int nx, int ny, int n2) {
-        for (int j = 1; j < ny - 1; j++)
-            for (int i = 0; i < nx; i++) {
-                int c = j * nx + i;
-                if (!wet2[c]) { dst[c] = 0.0; continue; }
-                int iE = g.eastOf(i), iW = g.westOf(i);
-                double cc = src[c];
-                double pe = wet2[j * nx + iE] ? src[j * nx + iE] : cc;
-                double pw = wet2[j * nx + iW] ? src[j * nx + iW] : cc;
-                double pn = wet2[(j + 1) * nx + i] ? src[(j + 1) * nx + i] : cc;
-                double ps = wet2[(j - 1) * nx + i] ? src[(j - 1) * nx + i] : cc;
-                // ★★ 2026-12-11（F-3f，条件数）：用与全仓其它地方一致的**极区下限 0.05**。
-                //   原来这里是 1e-6 ⟹ 极区算子系数比赤道大 1e6 倍、矩阵元素跨 1e12 量级
-                //   ⟹ Jacobi-PCG 要 ~1000 次迭代（实测 72×72 也要 679–749 次）。
-                //   0.05 不是新常数：AdvectionDiffusionSolver/DeepBudget 等处的面积权用的就是它。
-                double cj = Math.max(0.05, g.cosLat(j));
-                // E21: operator must match v2HDiv EXACTLY, otherwise the correction cannot cancel
-                // the divergence. 2026-12-08: the pole-face zeroing applies ONLY to the half-cycle
-                // grid; on the guard-row window j=1 / ny-2 are the equator seam, not poles.
-                double cn = 0.5 * (g.cosLat(j) + g.cosLat(Math.min(ny - 1, j + 1)));
-                double cs = 0.5 * (g.cosLat(j) + g.cosLat(Math.max(0, j - 1)));
-                if (!g.zSeam) {
-                    if (j == ny - 2) cn = 0.0;
-                    if (j == 1) cs = 0.0;
-                }
-                dst[c] = -((pe + pw - 2.0 * cc) / (g.dx * g.dx * cj)
-                         + (cn * (pn - cc) - cs * (cc - ps)) / (g.dy * g.dy * cj));
-            }
-    }
-
-    /**
-     * IC(0) precond: solve (LLᵀ) z = r with the incomplete Cholesky factors of THIS operator.
-     * <p>只使用 {@link #perLevelProject} 已经建好的那套系数（同一个离散算子），不引入任何外部数据。
-     * <p>周期回卷边（x 的 i=0/nx-1、zSeam 的 j=1/ny-2）在 IC(0) 的定义里就是被丢弃的填充。
-     */
-    private static void icPrecond(OceanGrid g, boolean[] wetK, double[] icL,
-                                  double[] tmp, double[] out, double[] r, int nx, int ny) {
-        for (int j = 1; j < ny - 1; j++) {
-            double cj = Math.max(0.05, g.cosLat(j));
-            double cs = 0.5 * (g.cosLat(j) + g.cosLat(Math.max(0, j - 1)));
-            double cE = 1.0 / (g.dx * g.dx * cj);
-            double cS = cs / (g.dy * g.dy * cj);
-            for (int i = 0; i < nx; i++) {
-                int c = j * nx + i;
-                if (!wetK[c]) { tmp[c] = 0.0; continue; }
-                double v = r[c];
-                int iW = (i == 0) ? -1 : i - 1;
-                if (iW >= 0 && wetK[j * nx + iW] && icL[j * nx + iW] > 0.0)
-                    v -= (cE / icL[j * nx + iW]) * tmp[j * nx + iW];
-                if (j > 1 && wetK[(j - 1) * nx + i] && icL[(j - 1) * nx + i] > 0.0)
-                    v -= (cS / icL[(j - 1) * nx + i]) * tmp[(j - 1) * nx + i];
-                tmp[c] = v / icL[c];
+    // -div(Hface grad) is symmetric in the cell-area inner product. The Neumann
+    // null space has one constant per connected basin, not one per latitude.
+    // Face transports use the depth shared by the two adjacent columns.
+    private static double[] pressure(OceanGrid g, int[] basin, int count, double[] east,
+                                     double[] north, double[] rhs, int maxIter, boolean main) {
+        int nx=g.nx, n=rhs.length;
+        double[] sum=new double[count], area=new double[count];
+        for(int q=0;q<n;q++) if(basin[q]>=0) {
+            double a=g.cellAreaM2(q/nx); sum[basin[q]]+=rhs[q]*a; area[basin[q]]+=a;
+        }
+        if (main) {
+            V2_BASINS = count;
+            V2_INCOMPATIBLE_KG_S = 0;
+            V2_MAX_BASIN_KG_M2_S = 0;
+            for (int b = 0; b < count; b++) {
+                double mismatch = Math.abs(sum[b]) * AdvectionDiffusionSolver.RHO0;
+                V2_INCOMPATIBLE_KG_S += mismatch;
+                V2_MAX_BASIN_KG_M2_S = Math.max(V2_MAX_BASIN_KG_M2_S, mismatch / area[b]);
             }
         }
-        for (int j = ny - 2; j >= 1; j--) {
-            double cj = Math.max(0.05, g.cosLat(j));
-            double cn = 0.5 * (g.cosLat(j) + g.cosLat(Math.min(ny - 1, j + 1)));
-            double cE = 1.0 / (g.dx * g.dx * cj);
-            double cN = cn / (g.dy * g.dy * cj);
-            for (int i = nx - 1; i >= 0; i--) {
-                int c = j * nx + i;
-                if (!wetK[c]) { out[c] = 0.0; continue; }
-                double v = tmp[c];
-                int iE = (i == nx - 1) ? -1 : i + 1;
-                if (iE >= 0 && wetK[j * nx + iE])
-                    v -= (cE / icL[c]) * out[j * nx + iE];
-                if (j < ny - 2 && wetK[(j + 1) * nx + i])
-                    v -= (cN / icL[c]) * out[(j + 1) * nx + i];
-                out[c] = v / icL[c];
-            }
+        double[] p=new double[n], ap=new double[n], phi=new double[n];
+        double r0sq=0;
+        for(int q=0;q<n;q++) if(basin[q]>=0) {
+            p[q]=rhs[q]-=sum[basin[q]]/area[basin[q]];
+            r0sq+=g.cellAreaM2(q/nx)*p[q]*p[q];
         }
+        double r0=Math.sqrt(r0sq), rn=r0, rz=r0sq;
+        int it=0; boolean conv=r0<1e-30;
+        for(;it<Math.max(V2_MAX_ITER,maxIter)&&!conv;it++) {
+            double pap=0;
+            for(int q=nx;q<n-nx;q++) if(basin[q]>=0) {
+                int j=q/nx, i=q%nx, e=j*nx+g.eastOf(i), w=j*nx+g.westOf(i);
+                int u=g.pressureRow(j+1)*nx+i, d=g.pressureRow(j-1)*nx+i;
+                double x=east[q]*(p[q]-p[e])+east[w]*(p[q]-p[w]);
+                double y=north[q]*(p[q]-p[u])+north[d]*(p[q]-p[d]);
+                ap[q]=(x/(g.dx*g.dx)+y/(g.dy*g.dy))/g.cosLat(j);
+                pap+=g.cellAreaM2(j)*p[q]*ap[q];
+            }
+            if(!(pap>1e-300)) break;
+            double alpha=rz/pap, sq=0;
+            for(int q=nx;q<n-nx;q++) if(basin[q]>=0) {
+                phi[q]+=alpha*p[q]; rhs[q]-=alpha*ap[q];
+                sq+=g.cellAreaM2(q/nx)*rhs[q]*rhs[q];
+            }
+            rn=Math.sqrt(sq); if(rn<=1e-10*r0){conv=true;break;}
+            for(int q=nx;q<n-nx;q++) if(basin[q]>=0)p[q]=rhs[q]+(sq/rz)*p[q];
+            rz=sq;
+        }
+        if(main){V2_ITER=it;V2_RES=rn;V2_CONVERGED=conv;}
+        if(!conv)throw new IllegalStateException("pressure residual="+rn+" start="+r0);
+        return phi;
     }
-
-    /** E42: per-level 2D projection. REP_PCG proved maxDiv goes 2.1e-6 -> 1.7e-18 on this grid
-     *  with a Jacobi-preconditioned CG in the area metric. Each level is solved on its own mask,
-     *  so the depth-uniform limitation of the column formulation disappears. */
-    /**
-     * ★ 2026-12-08（诊断臂，默认关）：逐层打印 CG 迭代数/收敛标志/修正后的层内最大散度。
-     * <p>用途：定位「perLevelProject 之后仍有 div=44」是哪一层、是不是没收敛。
-     * <p>只打印，不参与计算；生产保持 false。
-     */
-    public static boolean PERLEVEL_DIAG = Boolean.getBoolean("eoh.perlevel_diag");
-    /** F-3f 临时仪器计数。 */
-    private static int F3_K = 0;
-
 
     public static double projectV2(OceanGrid g, OceanState st, int maxIter) {
         return projectV2(g, st, maxIter, true);
@@ -1407,10 +1212,26 @@ public final class VelocityProjection {
      * 探针 `EDDYDEAD` 实测 MAX_AFTER_REPROJECT = 0.000000e+00（即 GM 在生产里是空操作）。
      */
     public static double projectV2(OceanGrid g, OceanState st, int maxIter, boolean rebuildFaces) {
+        st.westBoundary = null;
+        return projectColumns(g,st,maxIter,rebuildFaces);
+    }
+
+    static double projectColumns(OceanGrid g, OceanState st, int maxIter, boolean rebuildFaces) {
+        boolean open = st.westBoundary != null;
         int nx = g.nx, ny = g.ny, nz = g.nz;
         int n2 = nx * ny;
         boolean vpdiag = Boolean.getBoolean("eoh.vproj.diag") && VP_DIAG_CALLS++ < 3;
         if (rebuildFaces) v2FaceFromCells(g, st);
+        // REP-H2: mask EVERY face by BOTH sides (V2 path; faces owned by dry cells were stale).
+        for (int j = 0; j < ny; j++)
+            for (int i = 0; i < nx; i++)
+                for (int k = 0; k < nz; k++) {
+                    int qq = q(g, i, j, k);
+                    if (!g.isWet(i,j,k) || (!(open && i==nx-1) && !g.isWet(g.eastOf(i),j,k))) st.uF[qq] = 0.0;
+                    if (!g.isWet(i,j,k) || !g.isWet(i,j+1,k) || (open && (j==0 || j==ny-2))) st.vF[qq] = 0.0;
+                    if (!(g.isWet(i, j, k) && g.isWet(i, j, k + 1))) st.wF[qq] = 0.0;
+                }
+        g.syncProjectedFaces(st);
         diagNetVF(g, st, "afterFaceFromCells", vpdiag);
         sealSeabed(g, st);
         // E42 per-level divergence projection removed: layer horizontal divergence is
@@ -1443,7 +1264,9 @@ public final class VelocityProjection {
                 H[j * nx + i] = h;
             }
 
-        // ---- 2D CG on L phi = -S/H, L = -laplacian (SPD, Neumann, x periodic) ----
+        // A nonzero winding of a closed walk identifies a basin supporting a free throughflow.
+        int[] lift = new int[n2];
+        boolean[] wrap = new boolean[n2];
         int nC = 0;
         int[] comp2 = new int[n2];
         java.util.Arrays.fill(comp2, -1);
@@ -1462,11 +1285,18 @@ public final class VelocityProjection {
                         int[] di = {1, -1, 0, 0};
                         int[] dj = {0, 0, 1, -1};
                         for (int t = 0; t < 4; t++) {
-                            int i2 = ii + di[t], j2 = jj + dj[t];
+                            int i2 = ii + di[t], j2 = g.pressureRow(jj + dj[t]);
                             if (j2 < 1 || j2 >= ny - 1) continue;
+                            if (open && (i2 < 0 || i2 >= nx)) continue;
                             int iw = ((i2 % nx) + nx) % nx;
                             int s2 = j2 * nx + iw;
-                            if (!wet2[s2] || comp2[s2] >= 0) continue;
+                        if (!wet2[s2]) continue;
+                        int next = lift[c] + dj[t];
+                        if (comp2[s2] >= 0) {
+                            if (lift[s2] != next) wrap[nC] = true;
+                            continue;
+                        }
+                        lift[s2] = next;
                             comp2[s2] = nC;
                             stack[top++] = s2;
                         }
@@ -1474,125 +1304,52 @@ public final class VelocityProjection {
                     nC++;
                 }
         }
-        int ncUse = Math.max(1, nC);
-        double[] csum = new double[ncUse];
-        double[] ccnt = new double[ncUse];
-        for (int c = 0; c < n2; c++) {
-            if (comp2[c] < 0) continue;
-            // compatibility of div(H grad phi) = S requires sum(S) = 0 (holds exactly by
-            // telescoping over a closed basin); S/H was WRONG here and left a per-column
-            // imbalance that leaked into the top cell (measured divAfter 4.18e-07).
-            csum[comp2[c]] += S[c];
-            ccnt[comp2[c]] += 1.0;
+        double[] east=new double[n2], north=new double[n2], rhs=new double[n2];
+        for(int q=nx;q<n2-nx;q++) if(wet2[q]) {
+            int j=q/nx,i=q%nx,u=g.pressureRow(j+1)*nx+i;
+            east[q]=(open && i==nx-1) ? 0 : Math.min(H[q],H[j*nx+g.eastOf(i)]);
+            north[q]=Math.min(H[q],H[u])*0.5*(g.cosLat(j)+g.cosLat(j+1));
+            rhs[q]=-S[q]-(FW_SURF==null?0:FW_SURF[q]/AdvectionDiffusionSolver.RHO0);
         }
-        double[] cmean = new double[ncUse];
-        for (int c = 0; c < nC; c++) cmean[c] = ccnt[c] > 0 ? csum[c] / ccnt[c] : 0.0;
-
-        double[] phi = new double[n2], r2 = new double[n2], p2 = new double[n2], ap2 = new double[n2];
-        // REP-E20: matched pair, solved properly.  REP_PROJ2 verified  D_col = H * L_cos(phi),
-        // so cancelling D_col = -S needs L_cos phi = -S/H  (E18 had -S, i.e. H times too large).
-        // The system is singular up to one constant PER CONNECTED COMPONENT, so the right-hand side
-        // must be made compatible in the AREA metric, per component.  Solver: CG with the same area
-        // inner product everywhere (REP_CG: 1178 iterations to 9.5e-11 on this operator).
-        for (int c = 0; c < n2; c++) {
-            if (comp2[c] < 0) continue;
-            // ★ P4 实验：列积分散度的目标不是 0，而是表面淡水体积通量 T=-fw/rho
-            //   （R&M 式(2) natural）。perLevelProject 若已给出该目标，这里 S-T≈0 ⟹ 不再修正。
-            double tgtCol = 0.0;
-            if (FW_SURF != null && c < FW_SURF.length) {
-                tgtCol = -FW_SURF[c] / AdvectionDiffusionSolver.RHO0;
+        double[] phi=pressure(g,comp2,nC,east,north,rhs,maxIter,true);
+        double[] hx=new double[n2], hy=new double[n2], net=new double[nC], norm=new double[nC];
+        boolean hasLoop = false;
+        for (int b = 0; b < nC; b++) hasLoop |= wrap[b];
+        if (hasLoop) {
+            // Project unit +j velocity onto the divergence-free subspace.
+            for(int q=nx;q<n2-nx;q++) if(wet2[q]&&wrap[comp2[q]]) {
+                int d=g.pressureRow(q/nx-1)*nx+q%nx;
+                rhs[q]=-(north[q]-north[d])/(g.dy*g.cosLat(q/nx));
+            } else rhs[q]=0;
+            double[] psi=pressure(g,comp2,nC,east,north,rhs,maxIter,false);
+            for(int q=nx;q<n2-nx;q++) if(wet2[q]&&wrap[comp2[q]]) {
+                int j=q/nx,i=q%nx,u=g.pressureRow(j+1)*nx+i;
+                hx[q]=-(psi[j*nx+g.eastOf(i)]-psi[q])/g.dx;
+                hy[q]=1-(psi[u]-psi[q])/g.dy;
+                norm[comp2[q]]+=north[q]*hy[q];
             }
-            r2[c] = -(S[c] - tgtCol) / (H[c] > 0.0 ? H[c] : 1.0);
         }
-        double[] mSum = new double[ncUse], mArea = new double[ncUse];
-        for (int c = 0; c < n2; c++) {
-            if (comp2[c] < 0) continue;
-            double ar = g.cellAreaM2(c / nx);
-            mSum[comp2[c]] += ar * r2[c];
-            mArea[comp2[c]] += ar;
-        }
-        for (int c = 0; c < n2; c++) {
-            if (comp2[c] < 0) continue;
-            r2[c] -= mArea[comp2[c]] > 0.0 ? mSum[comp2[c]] / mArea[comp2[c]] : 0.0;
-            p2[c] = r2[c];
-        }
-        double r0sq = 0.0;
-        for (int c = 0; c < n2; c++) if (comp2[c] >= 0) r0sq += g.cellAreaM2(c / nx) * r2[c] * r2[c];
-        double r0 = Math.sqrt(r0sq);
-        int it = 0, cap = Math.max(V2_MAX_ITER, maxIter);
-        boolean conv = r0 < 1.0e-30;
-        double rn = r0, rz = r0sq;
-        for (; it < cap && !conv; it++) {
-            applyLcos(g, wet2, p2, ap2, nx, ny, n2);
-            double pap = 0.0;
-            for (int c = 0; c < n2; c++) if (comp2[c] >= 0) pap += g.cellAreaM2(c / nx) * p2[c] * ap2[c];
-            if (Math.abs(pap) < 1.0e-300) break;
-            double alpha = rz / pap;
-            double rnsq = 0.0;
-            for (int c = 0; c < n2; c++) {
-                if (comp2[c] < 0) continue;
-                phi[c] += alpha * p2[c];
-                r2[c] -= alpha * ap2[c];
-                rnsq += g.cellAreaM2(c / nx) * r2[c] * r2[c];
+        for(int c=nx;c<n2-nx;c++) if(wet2[c]) {
+            int j=c/nx,i=c%nx,u=g.pressureRow(j+1)*nx+i;
+            double du=(phi[j*nx+g.eastOf(i)]-phi[c])/g.dx, dv=(phi[u]-phi[c])/g.dy;
+            for(int k=0;k<g.wetLayers[c];k++){
+                int q=st.idx(i,j,k);
+                if(east[c]>0) st.uF[q]-=k<g.wetLayers[j*nx+g.eastOf(i)] ? du : 0;
+                if(north[c]>0 && g.isWet(i,j+1,k)){st.vF[q]-=dv;net[comp2[c]]+=g.dz[k]*st.vF[q];}
             }
-            rn = Math.sqrt(rnsq);
-            if (rn <= 1.0e-10 * r0) { conv = true; break; }
-            double beta = rnsq / rz;
-            rz = rnsq;
-            for (int c = 0; c < n2; c++) if (comp2[c] >= 0) p2[c] = r2[c] + beta * p2[c];
         }
-        V2_ITER = it;
-        V2_RES = rn;
-        V2_CONVERGED = conv;
-
-        // ---- apply the depth-uniform horizontal correction ----
-        for (int j = 1; j < ny - 1; j++)
-            for (int i = 0; i < nx; i++) {
-                int c = j * nx + i;
-                if (!wet2[c]) continue;
-                int iE = g.eastOf(i);
-                double pE = wet2[j * nx + iE] ? phi[j * nx + iE] : phi[c];
-                double pN = wet2[(j + 1) * nx + i] ? phi[(j + 1) * nx + i] : phi[c];
-                int wl = g.wetLayers[c];
-                for (int k = 0; k < wl; k++) {
-                    int qq = q(g, i, j, k);
-                    st.uF[qq] -= (pE - phi[c]) / g.dx;
-                    st.vF[qq] -= (pN - phi[c]) / g.dy;
-                }
+        for(int c=nx;c<n2-nx;c++) if(wet2[c]&&wrap[comp2[c]]) {
+            int j = c / nx, i = c % nx;
+            if (!(norm[comp2[c]] > 0)) throw new IllegalStateException("degenerate periodic mode");
+            double amp = net[comp2[c]] / norm[comp2[c]];
+            for(int k=0;k<g.wetLayers[c];k++){
+                int q=st.idx(i,j,k);
+                if(g.isWet(g.eastOf(i),j,k))st.uF[q]-=amp*hx[c];
+                if(g.isWet(i,j+1,k))st.vF[q]-=amp*hy[c];
             }
-        diagNetVF(g, st, "afterColumnCorrect", vpdiag);
-
-        // ---- w by exact upward integration of the corrected horizontal divergence ----
-        for (int j = 1; j < ny - 1; j++)
-            for (int i = 0; i < nx; i++) {
-                int c = j * nx + i;
-                if (!wet2[c]) continue;
-                int wl = g.wetLayers[c];
-                double w = 0.0;                       // seabed: zero normal flow
-                st.wF[q(g, i, j, wl - 1)] = 0.0;
-                for (int k = wl - 2; k >= 0; k--) {
-                    // wF[k-1] = wF[k] - hdiv(k)*dz(k)  (w positive up, wF[k] = bottom face of k)
-                    w -= v2HDiv(g, st, i, j, k + 1) * g.dz[k + 1];
-                    st.wF[q(g, i, j, k)] = w;
-                }
-                if (SURF_W == null || SURF_W.length != nx * ny) SURF_W = new double[nx * ny];
-                // surface face: w(top of k=0) = wF[0] - hdiv(0)*dz(0)  -- the free-surface velocity
-                SURF_W[c] = w - v2HDiv(g, st, i, j, 0) * g.dz[0];
-            }
-        sealSeabed(g, st);
-        // REP-H2: mask EVERY face by BOTH sides (V2 path; faces owned by dry cells were stale).
-        for (int j = 0; j < ny; j++)
-            for (int i = 0; i < nx; i++)
-                for (int k = 0; k < nz; k++) {
-                    int qq = q(g, i, j, k);
-                    if (!(g.isWet(i, j, k) && g.isWet(g.eastOf(i), j, k))) st.uF[qq] = 0.0;
-                    if (!(g.isWet(i, j, k) && g.isWet(i, j + 1, k))) st.vF[qq] = 0.0;
-                    if (!(g.isWet(i, j, k) && g.isWet(i, j, k + 1))) st.wF[qq] = 0.0;
-                }
-        // Closure: remove the barotropic harmonic face throughflow and restore
-        // per-level divergence-free faces.  This is part of the projection, not a post-step.
-        double maxNet = subtractFaceNetRows(g, st);
-        if (vpdiag) diagNetVF(g, st, "afterFaceNetClosure0", vpdiag);
+        }
+        g.syncProjectedFaces(st);
+        diagNetVF(g, st, "afterHarmonicClosure", vpdiag);
         syncCellsFromFaces(g, st);
         recomputeVerticalVelocity(g, st);
         diagNetVF(g, st, "afterRecomputeW", vpdiag);
@@ -1665,21 +1422,10 @@ public final class VelocityProjection {
             }
         }
     }
-    /**
-     * ★★★ 2026-11-20（审计修复，默认 ON）：**逐行除去净经向体积输运**。
-     *
-     * <p>投影的 v 修正是 `(pN − phi)/dy`（沿 y 的差分）；沿一整圈 x 求和 = `∂/∂y(Σφ)`，一般不为 0，
-     * 于是每个纬度圈被加进一条"全海盆一起往北/往南"的净输运（实测 +31.3° = +140.7 Sv）。
-     * 闭合海盆里它必须为 0（只能由 E−P 平衡，1e-4 Sv 量级）⟹ 这里把它的纬向平均扣掉。
-     *
-     * <p>纯约束、无新常数。同时在面速度 `vF` 上做同样的扣除，避免面/心不一致。
-     */
-/**
-     * REP-E8 (2026-11-29): rebuild wF and SURF_W from the current face field so that every column
-     * closes. Must be called AFTER everything that touches vF (notably closeMeridional), otherwise
-     * the tracers see the pre-correction vertical velocity and the column leaks heat.
-     */
+
+    /** Recover bottom and surface faces from this state after modifying horizontal faces. */
     public static void recomputeVerticalVelocity(OceanGrid g, OceanState st) {
+        g.syncProjectedFaces(st);
         int nx = g.nx, ny = g.ny;
         for (int j = 1; j < ny - 1; j++)
             for (int i = 0; i < nx; i++) {
@@ -1693,47 +1439,9 @@ public final class VelocityProjection {
                     w -= v2HDiv(g, st, i, j, k + 1) * g.dz[k + 1];
                     st.wF[q(g, i, j, k)] = w;
                 }
-                if (SURF_W == null || SURF_W.length != nx * ny) SURF_W = new double[nx * ny];
-                SURF_W[c] = w - v2HDiv(g, st, i, j, 0) * g.dz[0];
+                st.surfaceW[c] = w - v2HDiv(g, st, i, j, 0) * g.dz[0];
             }
         syncCellWFromFaces(g, st);
-    }
-
-    public static void closeMeridional(OceanGrid g, OceanState st) {
-        int nx = g.nx, ny = g.ny, nz = g.nz;
-        for (int j = 1; j < ny - 1; j++) {
-            double net = 0.0, area = 0.0;   // 体积输运 (m3/s) 与断面积 (m2) —— 必须按 dz 加权
-            for (int i = 0; i < nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                int wl = g.wetLayers[j * nx + i];
-                for (int k = 0; k < wl; k++) {
-                    int qq = st.idx(i, j, k);
-                    if (!Double.isFinite(st.v[qq])) continue;
-                    net += st.v[qq] * g.dx * g.dz[k];
-                    area += g.dx * g.dz[k];
-                }
-            }
-            if (area <= 0.0) continue;
-            double vbar = net / area;
-            for (int i = 0; i < nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                int wl = g.wetLayers[j * nx + i];
-                for (int k = 0; k < wl; k++) {
-                    int qq = st.idx(i, j, k);
-                    if (Double.isFinite(st.v[qq])) st.v[qq] -= vbar;
-                    if (Double.isFinite(st.vF[qq])) st.vF[qq] -= vbar;
-                }
-            }
-        }
-        // REP-K: the meridional correction can re-open the pole face -> re-mask both-side wetness.
-        for (int j = 0; j < ny; j++)
-            for (int i = 0; i < nx; i++)
-                for (int k = 0; k < nz; k++) {
-                    int qq = q(g, i, j, k);
-                    if (!(g.isWet(i, j, k) && g.isWet(i, j + 1, k))) st.vF[qq] = 0.0;
-                }
-        // REP-E8: vF changed above -> rebuild the vertical velocities so the columns still close.
-        recomputeVerticalVelocity(g, st);
     }
 
     /** 调用计数（2026-12-07：验证投影是否真的跑到）。 */
@@ -1774,7 +1482,7 @@ public final class VelocityProjection {
         //   与 BarotropicSolver:165 的 psi 守卫同步是同一类修复（那里只修了 psi）。
         if (g.zSeam) st.fillDryGhosts();
         if (OPEN_X && OPEN_PARENT != null) {
-            double rOpen = OpenXMACBridge.project(g, st, OPEN_PARENT, maxIter, 1.0e-8);
+            double rOpen = OpenXMACBridge.project(g, st, OPEN_PARENT, maxIter, 1.0e-8, rebuildFaces);
             fillMomDiv(g, st);
             return rOpen;
         }
@@ -1826,95 +1534,7 @@ public final class VelocityProjection {
             }
         LAST_DIV_BEFORE = maxDiv(g, st);
 
-        // 3b) 正压分裂：先用 2D 泊松去掉深度积分的散度（条件数 ~1e4）。
-        double[] b2 = new double[nx * ny];
-        for (int j = 1; j < ny - 1; j++)
-            for (int i = 0; i < nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                int wl = g.wetLayers[j * nx + i];
-                double s = 0.0, hh = 0.0;
-                for (int k = 0; k < wl; k++) {
-                    s += div[q(g, i, j, k)] * g.dz[k];
-                    hh += g.dz[k];
-                }
-                // 修正是深度均匀的：深度积分散度变化 = -H·laplacian(phi)。
-                // 要抵消 s 需 laplacian(phi) = s/H；apply2D = -laplacian ⟹ RHS = -s/H。
-                b2[j * nx + i] = -s / Math.max(1.0, hh);
-            }
-        // 2D 正压分裂暂关（旧实现的应用层有未解 bug）；全 3D 交给下面的 MG。
-        double[] phi2 = new double[nx * ny];
-        if (System.getProperty("eoh.projdebug") != null) {
-            double maxB = 0.0, maxPhi = 0.0;
-            for (int c = 0; c < nx * ny; c++) {
-                maxB = Math.max(maxB, Math.abs(b2[c]));
-                maxPhi = Math.max(maxPhi, Math.abs(phi2[c]));
-            }
-            System.out.println("DBG2 maxB2=" + maxB + " maxPhi2=" + maxPhi
-                    + " it2=" + LAST_2D_ITER + " rel2=" + LAST_2D_REL);
-        }
-        for (int j = 1; j < ny - 1; j++)
-            for (int i = 0; i < nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                int js = j * nx + i;
-                int iE = (i + 1 == nx) ? 0 : i + 1;
-                double c = phi2[js];
-                double pe = g.isWet(iE, j) ? phi2[j * nx + iE] : c;
-                double pn = g.isWet(i, j + 1) ? phi2[(j + 1) * nx + i] : c;
-                int wl = g.wetLayers[js];
-                for (int k = 0; k < wl; k++) {
-                    int qq = q(g, i, j, k);
-                    // 经验判定：面速度朝向与 u=-dphi/dx 的符号约定相反（见 PROJTEST 的
-                    // sBefore/pred/sAfterCol 三点对比），故此处用 +。
-                    double cjm = Math.max(1.0e-6, g.cosLat(j));
-                    st.uF[qq] += (pe - c) / (dx * cjm);
-                    st.vF[qq] += (pn - c) / dy;
-                }
-            }
-        // 重新计算剩余（斜压）散度
-        for (int j = 1; j < ny - 1; j++)
-            for (int i = 0; i < nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                int wl = g.wetLayers[j * nx + i];
-                for (int k = 0; k < wl; k++) div[q(g, i, j, k)] = faceDiv(g, st, i, j, k);
-            }
-        if (System.getProperty("eoh.projdebug") != null) {
-            double maxCol = 0.0;
-            int bi = -1, bj = -1;
-            for (int j = 1; j < ny - 1; j++)
-                for (int i = 0; i < nx; i++) {
-                    if (!g.isWet(i, j)) continue;
-                    int wl = g.wetLayers[j * nx + i];
-                    double s = 0.0;
-                    for (int k = 0; k < wl; k++) s += div[q(g, i, j, k)] * g.dz[k];
-                    if (Math.abs(s) > maxCol) {
-                        maxCol = Math.abs(s);
-                        bi = i;
-                        bj = j;
-                    }
-                }
-            System.out.println("DBG2 maxColDivAfter2D=" + maxCol);
-            if (bi >= 0) {
-                int js = bj * nx + bi;
-                double c = phi2[js];
-                int iE = (bi + 1 == nx) ? 0 : bi + 1;
-                int iW = (bi == 0) ? nx - 1 : bi - 1;
-                double pe = phi2[bj * nx + iE], pw = phi2[bj * nx + iW];
-                double pn = phi2[(bj + 1) * nx + bi], ps = phi2[(bj - 1) * nx + bi];
-                double lap2 = (pe + pw - 2.0 * c) / (dx * dx) + (pn + ps - 2.0 * c) / (dy * dy);
-                int wl = g.wetLayers[js];
-                double hh = 0.0;
-                for (int k = 0; k < wl; k++) hh += g.dz[k];
-                double sBefore = -b2[js] * hh;
-                double sAfterCol = 0.0;
-                for (int k = 0; k < wl; k++) sAfterCol += div[q(g, bi, bj, k)] * g.dz[k];
-                System.out.println("DBG2 col i=" + bi + " j=" + bj
-                        + " sBefore=" + sBefore + " b2=" + b2[js]
-                        + " lap2=" + lap2 + " sAfterCol=" + sAfterCol
-                        + " maxCol=" + maxCol
-                        + " pred=" + (sBefore - hh * lap2));
-            }
-        }
-
+        // Solve directly on the 3D wet mask; div already contains the face divergence.
         // 4) 解 L phi = div（按连通分量减均值）
         double[] phi;
         if (SOLVER_HYBRID) {

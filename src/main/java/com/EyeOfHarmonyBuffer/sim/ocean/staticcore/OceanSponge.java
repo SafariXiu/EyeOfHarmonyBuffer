@@ -22,6 +22,8 @@ public final class OceanSponge {
     public static long APPLY_COUNT = 0;
     /** 最近一次的最大松弛权重（诊断用；应约为 1）。 */
     public static double LAST_MAX_W = 0.0;
+    /** Actual relaxation increments over physical wet layers, positive into tile. */
+    public static double LAST_HEAT_J, LAST_SALT_KG;
 
     // ── S0.4 诊断（2026-11-24）───────────────────────────────────────────────
     /** 本方法调用里：父解在该格点有值 / 需要外推 / 外推也找不到 的 (i,j,k) 计数。 */
@@ -62,13 +64,14 @@ public final class OceanSponge {
      */
     public static void apply(OceanGrid g, OceanState st, OceanParent parent,
                              int band, boolean periodicX) {
+        LAST_HEAT_J = LAST_SALT_KG = 0;
         if (parent == null || band <= 0) return;
         APPLY_COUNT++;
         LAST_BC_DIRECT = 0; LAST_BC_EXTRAP = 0; LAST_BC_MISSING = 0;
         double maxW = 0.0;
         for (int j = 0; j < g.ny; j++) {
             int dy = Math.min(j, g.ny - 1 - j);
-            if (dy >= band) continue;
+            if (periodicX && dy >= band) continue;
             for (int i = 0; i < g.nx; i++) {
                 if (!g.isWet(i, j)) continue;
                 int dx = periodicX ? Integer.MAX_VALUE : Math.min(i, g.nx - 1 - i);
@@ -94,9 +97,15 @@ public final class OceanSponge {
                         if (!Double.isFinite(pt)) { LAST_BC_MISSING++; continue; }
                         LAST_BC_EXTRAP++;
                     }
+                    double oldT = st.t[q], oldS = st.s[q];
                     st.t[q] = (1.0 - w) * st.t[q] + w * pt;
                     double ps = parent.salinityPsu(px, pz, k);
                     if (Double.isFinite(ps)) st.s[q] = (1.0 - w) * st.s[q] + w * ps;
+                    if (j > 0 && j < g.ny-1) {
+                        double mass = g.cellAreaM2(j)*g.dz[k]*OceanConstants.RHO_REF;
+                        LAST_HEAT_J += mass*OceanConstants.C_OCEAN*(st.t[q]-oldT);
+                        LAST_SALT_KG += mass*1e-3*(st.s[q]-oldS);
+                    }
                     double pu = parent.uMs(px, pz, k);
                     if (Double.isFinite(pu)) st.u[q] = (1.0 - w) * st.u[q] + w * pu;
                     double pv = parent.vMs(px, pz, k);

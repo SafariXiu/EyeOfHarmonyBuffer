@@ -738,14 +738,15 @@ public final class SimTerrain {
         //   elev 仍用于【连续量】（水深/高度），只有布尔分支换成单一来源。
         // ★★★★★★★ B 方案：统一剖面（在硬分支之前返回）
         if (USE_CF_PROFILE) {
-            long cfWs = ((long) worldSeedInt) & 0xFFFFFFFFL;
-            double sig = com.EyeOfHarmonyBuffer.sim2.land.LandV3.coastDist(cfWs, x, z);
+            com.EyeOfHarmonyBuffer.sim2.land.GeoContext geo =
+                    com.EyeOfHarmonyBuffer.sim2.land.GeoContext.fromLegacyUnsigned(worldSeedInt);
+            double sig = geo.legacyHeightCoastDistanceM(x, z);
             // ★★★★★★★ 2026-10-08（用户裁决：高度分两层口径）
             //   ① 海陆分布层输出【原生米】—— 气候层读的就是它（PlateField.elevation -> height），
             //      多少米就是多少米，不再有任何增益；
             //   ② 地形层把同一个米值乘【一个系数】ELEV_TO_BLK 换成 MC 的格。
             //   ⟹ 造山项已并入 height()（米），本处不再单独加，避免重复计算。
-            double hM = com.EyeOfHarmonyBuffer.sim2.land.LandV3.height(cfWs, x, z);
+            double hM = geo.elevationM(x, z);
             // ★★★★★★★ 2026-10-08：**造山项**（山脉改由海陆分布层派生）
             //
             // 【为什么必须加在这里】本分支在第 634 行直接 return ⟹ 上面第 601 行算的

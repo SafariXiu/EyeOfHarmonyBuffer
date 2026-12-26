@@ -297,10 +297,34 @@ public final class VerticalColumn {
     /** 云量 [0,1]、液水路径 [kg/m²]、长波质量吸收系数 [m²/kg]。 */
     public double cloudFrac = 0.0, cloudLwpKgM2 = 0.0, cloudKappaM2Kg = 0.0;
 
-    /** 云的长波光学厚度（未乘云量；调用方负责物理取值）。 */
-    private double cloudTau() {
+    // Linear deposition onto the two bracketing layer centres: sum(weights)=1 and
+    // sum(z*weights)=height inside the grid. The nearest index remains the SW diagnostic.
+    private int primary = -1, adjacent = -1;
+    private double adjacentWeight;
+
+    void placeCloud(double height) {
+        if (!Double.isFinite(height)) throw new IllegalArgumentException("nonfinite cloud height");
+        int k = 0;
+        while (k < N-1 && z[k] > height) k++;
+        primary = k; adjacent = -1; adjacentWeight = 0;
+        if (k > 0 && z[k] < height) {
+            double above = z[k-1] - height, below = height - z[k];
+            if (!(above >= 0 && below > 0)) throw new IllegalStateException("invalid cloud bracket");
+            primary = above <= below ? k-1 : k;
+            adjacent = primary == k ? k-1 : k;
+            adjacentWeight = Math.min(above,below)/(above+below);
+        }
+        cloudLayer = primary;
+    }
+
+    private double cloudTau(int layer) {
         if (!CLOUD_LW_ON || cloudLayer < 0) return 0.0;
-        return Math.max(0.0, cloudKappaM2Kg * cloudLwpKgM2 * cloudFrac);
+        boolean split = primary == cloudLayer && adjacent >= 0;
+        if (layer != cloudLayer && (!split || layer != adjacent)) return 0.0;
+        double total = Math.max(0.0, cloudKappaM2Kg * cloudLwpKgM2 * cloudFrac);
+        if (!split) return total;
+        double part = total * adjacentWeight;
+        return layer == adjacent ? part : total - part;
     }
 
     // ---- 云短波（研究臂；默认关） ----
@@ -417,6 +441,7 @@ public final class VerticalColumn {
 
     /** 用地面条件初始化（初值不重要，RCE 会忘掉它）。 */
     public void init(double tSfcK, double qSfcKgKg, double betaIn, double wind) {
+        primary = adjacent = -1; adjacentWeight = 0;
         tSfc = tSfcK; beta = betaIn; windSpeed = wind;
         // ⚠ §500 记账：首版初值是【干绝热】p^κ ⇒ 顶层 80 K，辐射立刻炸。
         // 改用【等温标高估 z + 模型自己的线性递减率 + 200 K 底】，再夹到饱和以内。
@@ -472,7 +497,7 @@ public final class VerticalColumn {
         tauE[0] = 0.0;
         for (int k = 0; k < N; k++) {
             double dTau = MASS[k] * (K_M + K_W * q[k]);
-            if (k == cloudLayer) dTau += cloudTau();
+            dTau += cloudTau(k);
             tauE[k + 1] = tauE[k] + dTau;
         }
         double f = 0.0;
@@ -497,7 +522,7 @@ public final class VerticalColumn {
                 double tau = MASS[k] * (RadBands.kappa(RadBands.H2O, band, tK, pMb) * q[k]
                         + RadBands.kappa(RadBands.CO2, band, tK, pMb) * CO2_VMR
                         + RadBands.kappa(RadBands.O3, band, tK, pMb) * o3Vmr(z[k]) * O3_SCALE);
-                if (k == cloudLayer) tau += cloudTau();
+                tau += cloudTau(k);
                 tr[k] = Math.exp(-tau);
                 bb[k] = RadBands.planckBand(band, tK);
             }
@@ -574,7 +599,7 @@ public final class VerticalColumn {
         tauE[0] = 0.0;
         for (int k = 0; k < N; k++) {
             double dTau = MASS[k] * (K_M + K_W * q[k]);
-            if (k == cloudLayer) dTau += cloudTau();
+            dTau += cloudTau(k);
             tauE[k + 1] = tauE[k] + dTau;
         }
         for (int k = 0; k < N; k++) tr[k] = Math.exp(-(tauE[k + 1] - tauE[k]));

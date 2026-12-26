@@ -55,6 +55,31 @@ public final class BulkIceThermalStep {
                                                           double qBaseIntoIceWm2,
                                                           DoubleUnaryOperator atmFluxWm2,
                                                           int maxIter, double tol) {
+        // Algebraically eliminate empty placeholder layers from the transient system.
+        if (state != null && state.nIceLayers == 2
+                && (state.layerVolumeM[0] == 0) != (state.layerVolumeM[1] == 0)) {
+            int k = state.layerVolumeM[0] > 0 ? 0 : 1;
+            BulkIceState one = new BulkIceState(1);
+            one.areaFraction = state.areaFraction;
+            one.layerVolumeM[0] = state.layerVolumeM[k];
+            one.layerEnergyJm2[0] = state.layerEnergyJm2[k];
+            one.layerSaltKgM2[0] = state.layerSaltKgM2[k];
+            one.snowVolumeM = state.snowVolumeM;
+            one.snowEnergyJm2 = state.snowEnergyJm2;
+            one.meltWaterVolumeM = state.meltWaterVolumeM;
+            one.meltWaterEnergyJm2 = state.meltWaterEnergyJm2;
+            FluxPhaseResult result = phaseStepWithBottomFlux(one, dt, qBaseIntoIceWm2, atmFluxWm2, maxIter, tol);
+            if (result.ok) {
+                state.layerVolumeM[k] = one.layerVolumeM[0];
+                state.layerEnergyJm2[k] = one.layerEnergyJm2[0];
+                state.layerSaltKgM2[k] = one.layerSaltKgM2[0];
+                state.snowVolumeM = one.snowVolumeM;
+                state.snowEnergyJm2 = one.snowEnergyJm2;
+                state.meltWaterVolumeM = one.meltWaterVolumeM;
+                state.meltWaterEnergyJm2 = one.meltWaterEnergyJm2;
+            }
+            return result;
+        }
         AdvectionDiffusionSolver.P28_CTX_SUB = 0;
         boolean entryOk = state != null && dt > 0.0 && state.areaFraction > 0.0
                 && Double.isFinite(qBaseIntoIceWm2) && atmFluxWm2 != null
@@ -67,10 +92,31 @@ public final class BulkIceThermalStep {
         boolean meltwaterSurface = AdvectionDiffusionSolver.branchTape(
                 AdvectionDiffusionSolver.BT_PHASE_MW, state.meltWaterVolumeM > 1.0e-12);
         double fixedSurfaceK = meltwaterSurface ? BulkIceThermo.T_ZERO_C : Double.NaN;
+        BulkIceState prior = meltwaterSurface ? state.copy() : null;
+        double initialFilmHeat = prior == null ? 0 : prior.meltWaterEnergyJm2
+                + prior.meltWaterMassKgM2() * OceanConstants.L_FUSION;
         double[] qMelt = new double[1];
         if (!implicitHeatStepInternal(state, dt, Double.NaN, atmFluxWm2, maxIter, tol,
-                !meltwaterSurface, qMelt, qBaseIntoIceWm2, fixedSurfaceK)) {
-            return new FluxPhaseResult(false, 0.0, 0.0, 0.0, 0.0, Double.NaN);
+                !meltwaterSurface, qMelt, qBaseIntoIceWm2, fixedSurfaceK)
+                && !(!meltwaterSurface
+                && solveSnowColumn(state, dt, qBaseIntoIceWm2, atmFluxWm2, tol, qMelt))) {
+            // Retry the same storage equations on the melting branch. Accept only if
+            // the solved surface can actually supply nonnegative melt energy.
+            if (meltwaterSurface) return new FluxPhaseResult(false, 0, 0, 0, 0, Double.NaN);
+            BulkIceState trial = state.copy();
+            double hs = trial.snowVolumeM / trial.areaFraction;
+            boolean snow = hs > 1.0e-12;
+            double tm = snow ? BulkIceThermo.T_ZERO_C : BulkIceThermo.freezingKelvin(trial.layerSalinityPsu(0));
+            if (!implicitHeatStepInternal(trial, dt, Double.NaN, atmFluxWm2, maxIter, tol,
+                    false, null, qBaseIntoIceWm2, tm)) return new FluxPhaseResult(false, 0, 0, 0, 0, Double.NaN);
+            double top = snow ? trial.snowTemperatureK() : trial.layerTemperatureK(0);
+            double g = BulkIceThermal.topConductanceWm2K(new double[]{trial.layerVolumeM[0] / trial.areaFraction}, hs);
+            double melt = atmFluxWm2.applyAsDouble(tm) - g * (tm - top);
+            if (!(melt >= 0) || !Double.isFinite(melt) || top > tm)
+                return new FluxPhaseResult(false, 0, 0, 0, 0, Double.NaN);
+            qMelt[0] = melt;
+            System.arraycopy(trial.layerEnergyJm2, 0, state.layerEnergyJm2, 0, state.nIceLayers);
+            state.snowEnergyJm2 = trial.snowEnergyJm2;
         }
         int nIce = state.nIceLayers;
         double area = state.areaFraction;
@@ -88,6 +134,28 @@ public final class BulkIceThermalStep {
             double qIntoIce = gTop * (BulkIceThermo.T_ZERO_C - tTop);
             double f0 = atmFluxWm2.applyAsDouble(BulkIceThermo.T_ZERO_C);
             double qNet = f0 - qIntoIce;
+            // Exhausted liquid cannot keep the surface pinned for the whole step.
+            // Solve the dry branch from the initial state, crediting the exact enthalpy
+            // released by freezing the film at 0 C as a boundary source, once.
+            if (qNet < 0
+                    && -qNet * area * dt > initialFilmHeat) {
+                BulkIceState dry = prior;
+                double mass = dry.meltWaterMassKgM2();
+                dry.layerVolumeM[0] += mass / OceanConstants.RHO_ICE;
+                dry.layerEnergyJm2[0] -= mass * OceanConstants.L_FUSION;
+                dry.meltWaterVolumeM = dry.meltWaterEnergyJm2 = 0;
+                double release = initialFilmHeat / (area * dt);
+                FluxPhaseResult alt = phaseStepWithBottomFlux(dry, dt, qBaseIntoIceWm2,
+                        temp -> atmFluxWm2.applyAsDouble(temp) + release, maxIter, tol);
+                if (alt.ok && alt.tSfK <= BulkIceThermo.T_ZERO_C && alt.qMeltWm2 == 0) {
+                    System.arraycopy(dry.layerVolumeM, 0, state.layerVolumeM, 0, nIce);
+                    System.arraycopy(dry.layerEnergyJm2, 0, state.layerEnergyJm2, 0, nIce);
+                    System.arraycopy(dry.layerSaltKgM2, 0, state.layerSaltKgM2, 0, nIce);
+                    state.snowEnergyJm2 = dry.snowEnergyJm2;
+                    state.meltWaterVolumeM = state.meltWaterEnergyJm2 = 0;
+                    return alt;
+                }
+            }
             AdvectionDiffusionSolver.HeatTrace ht=AdvectionDiffusionSolver.currentHeatTrace();
             if (ht!=null && ht.currentPhase!=null) {
                 ht.currentPhase[26]=qIntoIce; ht.currentPhase[27]=qNet;
@@ -144,6 +212,45 @@ public final class BulkIceThermalStep {
                                             int maxIter, double tol) {
         return implicitHeatStepInternal(state, dt, tfK, atmFluxWm2, maxIter, tol, false, null,
                 Double.NaN, Double.NaN);
+    }
+
+    // Pure ice and snow have linear sensible storage. Eliminate the ice node
+    // from backward Euler, then bracket the snow-node balance on its physical interval.
+    private static boolean solveSnowColumn(BulkIceState b, double dt, double bottom,
+                                           DoubleUnaryOperator air, double tol, double[] melt) {
+        if (b.nIceLayers != 1 || b.layerSaltKgM2[0] != 0 || !(b.layerVolumeM[0] > 0)) return false;
+        double area = b.areaFraction, hs = b.snowVolumeM / area;
+        if (!(hs > 1e-12)) return false;
+        double hi = b.layerVolumeM[0] / area;
+        double g = 2 * OceanConstants.K_SNOW / hs;
+        double link = 2 / (hs / OceanConstants.K_SNOW + Math.max(hi, 1e-6) / OceanConstants.K_ICE);
+        double ci = hi * OceanConstants.RHO_ICE * OceanConstants.C_ICE / dt;
+        double cs = hs * OceanConstants.RHO_SNOW * OceanConstants.C_ICE / dt;
+        double tm = BulkIceThermo.T_ZERO_C;
+        double ti0 = tm + (b.layerEnergyJm2[0] / (b.layerVolumeM[0] * OceanConstants.RHO_ICE)
+                + OceanConstants.L_FUSION) / OceanConstants.C_ICE;
+        double ts0 = b.snowTemperatureK();
+        DoubleUnaryOperator ice = ts -> (ci * ti0 + link * ts + bottom) / (ci + link);
+        DoubleUnaryOperator balance = ts -> {
+            double skin = BulkIceThermal.surfaceStateKAndMeltWm2(ts, g, air, tm)[0];
+            return cs * (ts - ts0) + link * (ts - ice.applyAsDouble(ts)) - g * (skin - ts);
+        };
+        double lo = 180, high = tm;
+        if (!(balance.applyAsDouble(lo) <= 0 && balance.applyAsDouble(high) >= 0)) return false;
+        while (Math.nextUp(lo) < high) {
+            double mid = (lo + high) / 2;
+            if (balance.applyAsDouble(mid) > 0) high = mid; else lo = mid;
+        }
+        double ts = Math.abs(balance.applyAsDouble(lo)) < Math.abs(balance.applyAsDouble(high)) ? lo : high;
+        double ti = ice.applyAsDouble(ts);
+        double[] skin = BulkIceThermal.surfaceStateKAndMeltWm2(ts, g, air, tm);
+        double err = air.applyAsDouble(skin[0]) - g * (skin[0] - ts) - skin[1];
+        if (!(ti >= 180 && ti <= tm && Math.abs(err) * area < tol
+                && Math.abs(balance.applyAsDouble(ts)) * area < tol)) return false;
+        b.layerEnergyJm2[0] = BulkIceThermo.iceEnergyJm2(b.layerVolumeM[0], 0, ti);
+        b.snowEnergyJm2 = BulkIceThermo.snowEnergyJm2(b.snowVolumeM, ts);
+        melt[0] = skin[1];
+        return true;
     }
 
     private static boolean implicitHeatStepInternal(BulkIceState state, double dt, double tfK,
@@ -255,6 +362,9 @@ public final class BulkIceThermalStep {
             }
             if (!accepted) {
                 if (sample!=null) sample[8]=-it-1;
+                if (Double.isFinite(fixedSurfaceK) && Double.isFinite(qBaseIntoIceWm2)
+                        && fixedFilmIncrements(state, hThick, hasSnow ? hsThick : 0, fixedSurfaceK,
+                                qBaseIntoIceWm2, dt, maxIter, tol)) return true;
                 DIAG_FAIL_LINE++; return false;
             }
         }
@@ -262,10 +372,40 @@ public final class BulkIceThermalStep {
         return false;
     }
 
-    // Probe scope only. No change to the phase criterion or Newton tolerance.
-    private static final ThreadLocal<Boolean> SNOW_BALANCE=new ThreadLocal<>();
-    public static void probeSnowBalance(boolean enabled) {
-        if (enabled) SNOW_BALANCE.set(true); else SNOW_BALANCE.remove();
+    // A short pinned-film step can stall in T because E(T)-Eold loses digits.
+    // Iterate in energy increments, verifying the same implicit flux equation at
+    // the temperatures recovered from the stored energies. No tolerance change.
+    private static boolean fixedFilmIncrements(BulkIceState state, double[] h, double hs,
+            double surface, double base, double dt, int maxIter, double tol) {
+        int n = h.length;
+        for (double v : state.layerVolumeM) if (!(v > 0)) return false;
+        BulkIceState trial = state.copy();
+        double[] temperatures = new double[n], increment = new double[n + (hs > 0 ? 1 : 0)];
+        for (int it = 0; it < maxIter; it++) {
+            for (int k = 0; k < n; k++) {
+                temperatures[k] = trial.layerTemperatureK(k);
+                if (!(temperatures[k] >= 180 && temperatures[k] < BulkIceThermo.liquidEndpoint(trial.layerSalinityPsu(k))))
+                    return false;
+            }
+            double snow = hs > 0 ? trial.snowTemperatureK() : 0;
+            if (hs > 0 && !(snow >= 180 && snow <= BulkIceThermo.T_ZERO_C)) return false;
+            double[] flux = BulkIceThermal.conductionResidualNFlux(h, temperatures, hs, snow, surface, base);
+            double norm2 = 0;
+            for (int k = 0; k < increment.length; k++) {
+                double residual = increment[k] / dt - state.areaFraction * flux[k];
+                norm2 += residual * residual;
+                increment[k] = dt * state.areaFraction * flux[k];
+            }
+            if (!Double.isFinite(norm2)) return false;
+            if (it > 0 && Math.sqrt(norm2) < tol) {
+                System.arraycopy(trial.layerEnergyJm2, 0, state.layerEnergyJm2, 0, n);
+                state.snowEnergyJm2 = trial.snowEnergyJm2;
+                return true;
+            }
+            for (int k = 0; k < n; k++) trial.layerEnergyJm2[k] = state.layerEnergyJm2[k] + increment[k];
+            if (hs > 0) trial.snowEnergyJm2 = state.snowEnergyJm2 + increment[n];
+        }
+        return false;
     }
 
     private static double[] residual(BulkIceState state, double[] t, boolean hasSnow,
@@ -291,7 +431,7 @@ public final class BulkIceThermalStep {
                             tSnow, qBaseIntoIceWm2, atmFluxWm2, tMelt)
                     : BulkIceThermal.steadyResidualN(hThick, tIce, hasSnow ? hsThick : 0.0,
                             tSnow, tfK, atmFluxWm2, tMelt);
-            if (hasSnow && Boolean.TRUE.equals(SNOW_BALANCE.get())) {
+            if (hasSnow) {
                 // At a free surface root F_atm = G_top (Ts - T_snow). For a thin
                 // snow layer the RHS loses digits. Exclude clamps and non-roots.
                 double gTop=BulkIceThermal.topConductanceWm2K(hThick,hsThick);

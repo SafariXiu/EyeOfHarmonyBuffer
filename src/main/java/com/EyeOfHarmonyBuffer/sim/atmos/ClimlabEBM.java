@@ -325,6 +325,8 @@ public final class ClimlabEBM {
      * ⟹ 同 JVM 两次构建不再逐位相同（NIDEM 实测 A=383C61A5… B=D3CC44E3…）。
      */
     public static synchronized void resetSelfRadiationState() {
+        cache37 = null;
+        cache37OHT = null;
         SELF_STATE_READY = false;
         CLOUD_FRAC_19 = null;
         CLOUD_LWP_19 = null;
@@ -336,6 +338,8 @@ public final class ClimlabEBM {
         WORLD_CELL = cell;
         WORLD_GRAD = gradStep;
         SELF_STATE_READY = false;
+        cache37 = null;
+        cache37OHT = null;
     }
 
     private static volatile boolean SELF_STATE_READY = false;
@@ -418,6 +422,15 @@ public final class ClimlabEBM {
         }
         double[] pCons = com.EyeOfHarmonyBuffer.sim.zonal.ZonalWaterBudget.precipitation(
                 latDeg, w, e, HadleyCell::wZmSolved);
+        if (Boolean.getBoolean("eoh.auditEbm37")) {
+            double flat=0, spherical=0, weight=0;
+            for (int i=1;i<n-1;i++) {
+                double c=Math.cos(Math.toRadians(latDeg[i]));
+                flat+=pCons[i]-e[i]; spherical+=c*(pCons[i]-e[i]); weight+=c;
+            }
+            System.out.printf(java.util.Locale.ROOT,"INPUT_WATER planeMmDay=%.12g cosineMmDay=%.12g%n",
+                    flat/(n-2),spherical/weight);
+        }
         double tauC = PrecipField.TERRAIN_TAU_C;
         double[] lwp19 = new double[n];
         for (int i = 0; i < n; i++) lwp19[i] = Math.max(0.0, pCons[i]) / 86400.0 * tauC;
@@ -483,6 +496,8 @@ public final class ClimlabEBM {
                 double[] tNew = sampleT37();
                 double dT = 0.0;
                 for (int i = 0; i < tNew.length; i++) dT = Math.max(dT, Math.abs(tNew[i] - tPrev[i]));
+                if (Boolean.getBoolean("eoh.auditEbm37")) System.out.printf(java.util.Locale.ROOT,
+                        "EBM_ALBEDO pass=%d maxDeltaK=%.12g stopped=%b%n",it+1,dT,dT<ALB_TOL);
                 if (System.getenv("EOH_SELF_DEBUG") != null) {
                     System.out.println(String.format(java.util.Locale.ROOT,
                             "WORLDALB it=%d maxdT=%.6f T0=%.3f T45=%.3f", it, dT, tNew[18], tNew[9]));
@@ -580,14 +595,7 @@ public final class ClimlabEBM {
         double cLwp = useProfile ? interp19(CLOUD_LWP_19, latDeg) : EBM_CLOUD_LWP_KG_M2;
         boolean cloud = (EBM_CLOUD_LW_ON || SELF_RADIATION_ON) && cFrac > 0.0 && cLwp > 0.0;
         if (!cloud) { vc.cloudLayer = -1; return false; }
-        double zc = PrecipField.Z_CT_COND;
-        int kBest = 0;
-        double dz = Double.MAX_VALUE;
-        for (int k = 0; k < VerticalColumn.N; k++) {
-            double d = Math.abs(vc.z[k] - zc);
-            if (d < dz) { dz = d; kBest = k; }
-        }
-        vc.cloudLayer = kBest;
+        vc.placeCloud(PrecipField.Z_CT_COND);
         vc.cloudFrac = cFrac;
         vc.cloudLwpKgM2 = cLwp;
         vc.cloudKappaM2Kg = CLOUD_KAPPA_LW;
@@ -982,7 +990,12 @@ public final class ClimlabEBM {
         for (int i = 0; i < n; i++) t[i] = EBM_T_INIT;
         double[] lo = new double[n], di = new double[n], up = new double[n], rh = new double[n];
         double[] c2 = new double[n], d2 = new double[n], tn = new double[n];
-        for (int it = 0; it < 200; it++) {
+        boolean stopped = false;
+        double change = Double.POSITIVE_INFINITY;
+        boolean audit = Boolean.getBoolean("eoh.auditEbm37");
+        int[] auditCloud = audit && !SELF_STATE_BUILDING ? new int[n] : null;
+        double[] auditOlr = auditCloud != null ? new double[n] : null;
+        for (int it = 0; it <= 200; it++) {
             // ★ 2026-11-18（去地球表·第 2 刀）：把 solve() 里已有的【物性 OLR】分支原样接到
             //   生产真正走的 37 点核心上。此前 EBM_PHYS_LW 只接在 solve()（19 点、只解北半球），
             //   而生产走 solve37OHT -> 本方法 ⟹ 那个开关对生产【零效果】（NTABLEAB 实测 0.00 K）。
@@ -994,6 +1007,11 @@ public final class ClimlabEBM {
             final boolean physOn = EBM_PHYS_LW || SELF_RADIATION_ON;
             final boolean vcolOn = EBM_OLR_VCOL_ON || SELF_RADIATION_ON;
             final boolean rampOn = EBM_ICE_RAMP_ON || SELF_RADIATION_ON;
+            // Read-only, default off. Average the actual interior energy equations,
+            // excluding the two Neumann rows. These weights describe this operator only.
+            double weights=0, sumT=0, asr=0, olrSum=0, extra=0, mix=0, noIce=0;
+            double planeMix=0, planeRadiation=0, planeT=0, planeOht=0;
+            int frozen=0;
             final double tfK = (physOn && !EBM_TF_LEGACY) ? 273.15 : TF_C + 273.15;
             final double aiUse = Double.isNaN(EBM_AI_OVERRIDE) ? AI : EBM_AI_OVERRIDE;
             final double alFree = EBM_ALB_FREE_OVERRIDE;
@@ -1025,6 +1043,10 @@ public final class ClimlabEBM {
                 double rhv;
                 if (physOn) {
                     double olr = vcolOn ? vcolOlr(t[i], Math.toDegrees(lat[i])) : physicalOlr(t[i]);
+                    if (auditCloud != null) {
+                        auditCloud[i] = vcolOn ? TL_VCOL.get().cloudLayer : -1;
+                        auditOlr[i] = olr;
+                    }
                     rhv = (1.0 - al) * s - (olr + EBM_OLR_OFFSET_W) + B_OLR * t[i];
                 } else {
                     double f = (1.0 - al) * s - A_OLR;
@@ -1039,10 +1061,52 @@ public final class ClimlabEBM {
                 lo[i] = -am; up[i] = -ap; di[i] = B_OLR + am + ap;
                 // ★ P2-2：OHT 通道的【反对称辐合】作为额外源项 ✓（qExtra=null 时逐位不变 ✓）
                 rh[i] = rhv + (qExtra == null ? 0.0 : qExtra[i]);
+                if (audit && i>0 && i<n-1) {
+                    weights += c; sumT += c*t[i];
+                    asr += c*(1-al)*s; noIce += c*(1-alFreeNow)*s;
+                    olrSum += c*((1-al)*s+B_OLR*t[i]-rhv);
+                    extra += c*(qExtra==null ? 0 : qExtra[i]);
+                    mix += c*(am*(t[i-1]-t[i])+ap*(t[i+1]-t[i]));
+                    planeMix += am*(t[i-1]-t[i])+ap*(t[i+1]-t[i]);
+                    planeRadiation += rhv-B_OLR*t[i];
+                    planeT += t[i]; planeOht += qExtra==null ? 0 : qExtra[i];
+                    if (t[i]<tfK) frozen++;
+                }
             }
+            if (audit) System.out.printf(java.util.Locale.ROOT,
+                    "EBM_BUDGET build=%b physical=%b column=%b ramp=%b iter=%d meanK=%.9g eqK=%.9g cold=%d sw=%.9g noIce=%.9g lw=%.9g oht=%.9g mix=%.9g net=%.9g%n",
+                    SELF_STATE_BUILDING,physOn,vcolOn,rampOn,it,sumT/weights,t[n/2],frozen,
+                    asr/weights,noIce/weights,olrSum/weights,extra/weights,mix/weights,
+                    (asr-olrSum+extra+mix)/weights);
             // 两端极地 Neumann（-90 与 +90 ✓）；赤道是内部点 ✓
             di[0] = 1.0; up[0] = -1.0; lo[0] = 0.0; rh[0] = 0.0;
             di[n - 1] = 1.0; lo[n - 1] = -1.0; up[n - 1] = 0.0; rh[n - 1] = 0.0;
+            if (audit && !SELF_STATE_BUILDING) {
+                double peak=0; int worst=1;
+                for (int i=1;i<n-1;i++) {
+                    double value=lo[i]*t[i-1]+di[i]*t[i]+up[i]*t[i+1]-rh[i];
+                    if (Math.abs(value)>Math.abs(peak)) { worst=i; peak=value; }
+                }
+                System.out.printf(java.util.Locale.ROOT,"INPUT_LOCAL iter=%d worst=%d residual=%.15g t=%s cloud=%s olr=%s%n",
+                        it,worst,peak,java.util.Arrays.toString(t),java.util.Arrays.toString(auditCloud),
+                        java.util.Arrays.toString(auditOlr));
+            }
+            // Reassemble the nonlinear equation at the accepted temperature, without another update.
+            if (stopped || it == 200) {
+                if (audit && !SELF_STATE_BUILDING) System.out.printf(java.util.Locale.ROOT,
+                        "INPUT_METRIC meanK=%.9g mixWm2=%.12g radiationWm2=%.12g ohtWm2=%.12g cosineMixWm2=%.12g%n",
+                        planeT/(n-2),planeMix/(n-2),planeRadiation/(n-2),planeOht/(n-2),mix/weights);
+                double residual = 0;
+                for (int i=1; i<n-1; i++) residual = Math.max(residual,
+                        Math.abs(lo[i]*t[i-1]+di[i]*t[i]+up[i]*t[i+1]-rh[i]));
+                double boundary = Math.max(Math.abs(t[0]-t[1]),Math.abs(t[n-1]-t[n-2]));
+                if (audit) System.out.printf(java.util.Locale.ROOT,
+                        "EBM37 oht=%b steps=%d stopped=%b updateK=%g residualWm2=%g boundaryK=%g%n",
+                        qExtra!=null,it,stopped,change,residual,boundary);
+                if (!stopped || !Double.isFinite(residual+boundary))
+                    throw new IllegalStateException("EBM37_UNCONVERGED steps="+it+" update="+change+" residual="+residual);
+                break;
+            }
             c2[0] = up[0] / di[0]; d2[0] = rh[0] / di[0];
             for (int i = 1; i < n; i++) {
                 double den = di[i] - lo[i] * c2[i - 1];
@@ -1053,7 +1117,8 @@ public final class ClimlabEBM {
             for (int i = n - 2; i >= 0; i--) tn[i] = d2[i] - c2[i] * tn[i + 1];
             double mx = 0.0;
             for (int i = 0; i < n; i++) { mx = Math.max(mx, Math.abs(tn[i] - t[i])); t[i] = tn[i]; }
-            if (mx < 1.0e-6) break;
+            change = mx;
+            stopped = mx < 1.0e-6;
         }
         int ice = 0;
         final double tfGuard37 = (EBM_PHYS_LW || SELF_RADIATION_ON) ? 273.15 : TF_C + 273.15;
@@ -1073,8 +1138,8 @@ public final class ClimlabEBM {
             throw new IllegalStateException("ClimlabEBM.solve37: 解落在【雪球支】(" + ice + "/" + n
                 + " 个冰格点)。两半球 EBM 仍应是暖支 —— 请检查常数与非对称项是否被改动。");
         }
-        cache37 = t;
-        return cache37;
+        // Only the caller knows which forcing this field belongs to.
+        return t;
     }
 
     // ================================================================================

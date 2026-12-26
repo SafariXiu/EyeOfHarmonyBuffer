@@ -3,7 +3,6 @@ package com.EyeOfHarmonyBuffer.sim.ocean;
 import com.EyeOfHarmonyBuffer.sim.atmos.Atmosphere;
 import com.EyeOfHarmonyBuffer.sim.atmos.AtmosphereBoundaryLayer1D;
 import com.EyeOfHarmonyBuffer.sim.atmos.PrecipField;
-import com.EyeOfHarmonyBuffer.sim.atmos.SoilMoisture;
 import com.EyeOfHarmonyBuffer.sim.atmos.Radiation;
 import com.EyeOfHarmonyBuffer.sim.ocean.staticcore.AdvectionDiffusionSolver;
 import com.EyeOfHarmonyBuffer.sim.ocean.staticcore.OceanConstants;
@@ -50,10 +49,27 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
     public static double ABL_MAX_THETA = Double.NEGATIVE_INFINITY;
     public static double ABL_LAST_BEFORE = Double.NaN, ABL_LAST_AFTER = Double.NaN;
 
+    private final boolean allWetFixture;
+
     public DiagnosticSeaSurfaceForcing(long seed, int cell, int gradStep) {
+        this(seed, cell, gradStep, false);
+    }
+
+    /** Test fixture only: the prescribed all-wet ocean has no land lapse-rate term. */
+    public static DiagnosticSeaSurfaceForcing allWetFixture(long seed, int cell, int gradStep) {
+        return new DiagnosticSeaSurfaceForcing(seed, cell, gradStep, true);
+    }
+
+    private DiagnosticSeaSurfaceForcing(long seed, int cell, int gradStep, boolean allWetFixture) {
+        this.allWetFixture = allWetFixture;
         this.seed = seed;
         this.cell = cell;
         this.gradStep = gradStep;
+    }
+
+    private double freeTemperature(int x, int z, double theta) {
+        if (!allWetFixture) return Atmosphere.surfaceTemp(x, z, seed, cell, theta);
+        return Atmosphere.seaSurfaceTemp(WorldContract.latOf(z), theta) + Atmosphere.sstAnom(x, z, theta);
     }
 
     private static long key(int x, int z, double theta) {
@@ -80,7 +96,7 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         AtmosphereBoundaryLayer1D c = ABL.get(k);
         if (c != null) return c;
         c = new AtmosphereBoundaryLayer1D(new double[]{2.0, 10.0, 30.0});
-        double tclim = Atmosphere.surfaceTemp(x, z, seed, cell, theta);
+        double tclim = freeTemperature(x, z, theta);
         if (!Double.isFinite(tclim)) return null;
         double qclim = PrecipField.qAir(tclim);
         double[] uv = Atmosphere.windAt(x, z, seed, cell, theta, gradStep);
@@ -105,7 +121,7 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         ABL_ADV_CALLS++;
         ABL_LAST_BEFORE = c.theta[0];
         com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStart(9);
-        double freeT = Atmosphere.surfaceTemp(x, z, seed, cell, theta);
+        double freeT = freeTemperature(x, z, theta);
         com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStop(9);
         com.EyeOfHarmonyBuffer.sim.ocean.staticcore.StaticOceanSolver.profStart(10);
         double freeQ = PrecipField.qAir(freeT);
@@ -135,7 +151,7 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         AtmosphereBoundaryLayer1D c = ABL.get(ablKey(x, z));
         if (c == null) c = ablFor(x, z, theta);
         if (c == null || !Double.isFinite(c.theta[0])) return;
-        double freeT = Atmosphere.surfaceTemp(x, z, seed, cell, theta);
+        double freeT = freeTemperature(x, z, theta);
         double freeQ = PrecipField.qAir(freeT);
         double[] uv = Atmosphere.windAt(x, z, seed, cell, theta, gradStep);
         double[] at = atmo(x, z, theta);
@@ -258,7 +274,7 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         if (taBoxed != null) {
             ta = taBoxed;
         } else {
-            ta = Atmosphere.surfaceTemp(x, z, seed, cell, theta);
+            ta = freeTemperature(x, z, theta);
             if (TSURF.size() > 200000) TSURF.clear();
             TSURF.put(kt, ta);
         }
@@ -430,6 +446,8 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
                             double snowThicknessM, double pondFraction) {
         double[] c = componentsWith(at, x, z, theta, sstK, iceFraction,
                 iceThicknessM, snowThicknessM, pondFraction);
+        AdvectionDiffusionSolver.SurfaceAudit audit = AdvectionDiffusionSolver.surfaceAudit();
+        if (audit != null && iceFraction == 0) audit.capture(c);
         return c[0] - c[1] - c[2] - c[3];
     }
 
@@ -553,16 +571,15 @@ public final class DiagnosticSeaSurfaceForcing implements SeaSurfaceForcing {
         double ta = at[0], qa = at[1], chv = at[2];
         double eMmDay = Radiation.potentialEvapMmDay(sstK, qa, chv);
         double pMinusE = (pMmDay - eMmDay) / 86400.0;
-        double runoff = SoilMoisture.runoffKgM2SAt(x, z, seed, cell, gradStep);
-        double fw = pMinusE + runoff;
+        // This is a sea-surface flux. Local land bucket overflow has no ocean destination here.
         // ★ 2026-11-27（Q2 水循环闭合取证）：三项分解，探针每次调用后读取。
         LAST_P_MMDAY = pMmDay;
         LAST_E_MMDAY = eMmDay;
-        LAST_RUNOFF_KGM2S = runoff;
+        LAST_RUNOFF_KGM2S = 0.0;
         LAST_QS = com.EyeOfHarmonyBuffer.sim.atmos.PrecipField.qSat(sstK);
         LAST_QA = qa;
         LAST_CHV = chv;
         LAST_TS = sstK;
-        return FW_ZERO_MEAN ? fw - FW_MEAN_KGM2S : fw;
+        return FW_ZERO_MEAN ? pMinusE - FW_MEAN_KGM2S : pMinusE;
     }
 }

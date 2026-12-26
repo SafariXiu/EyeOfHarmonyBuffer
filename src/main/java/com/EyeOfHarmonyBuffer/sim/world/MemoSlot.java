@@ -37,4 +37,12 @@ public final class MemoSlot<T> extends ThreadLocal<T> {
         if (World.inSolve()) return init.get();
         return super.get();
     }
+
+    @Override public void set(T value) {
+        if (!World.inSolve()) super.set(value);
+    }
+
+    @Override public void remove() {
+        if (!World.inSolve()) super.remove();
+    }
 }

@@ -18,6 +18,7 @@ public final class OceanRegionKey {
     public final int landVersion;
     public final int solverVersion;
     public final int quality;
+    public final long solveIdentity;
 
     public OceanRegionKey(int worldSeed, int regionX, int regionZ,
                           int landVersion, int solverVersion, int quality) {
@@ -27,6 +28,7 @@ public final class OceanRegionKey {
         this.landVersion = landVersion;
         this.solverVersion = solverVersion;
         this.quality = quality;
+        this.solveIdentity = StaticOceanProduction.solveFlagsHash();
     }
 
     @Override public boolean equals(Object o) {
@@ -34,7 +36,7 @@ public final class OceanRegionKey {
         OceanRegionKey k = (OceanRegionKey) o;
         return worldSeed == k.worldSeed && regionX == k.regionX && regionZ == k.regionZ
             && landVersion == k.landVersion && solverVersion == k.solverVersion
-            && quality == k.quality;
+            && quality == k.quality && solveIdentity == k.solveIdentity;
     }
 
     @Override public int hashCode() {
@@ -44,11 +46,12 @@ public final class OceanRegionKey {
         h = 31 * h + landVersion;
         h = 31 * h + solverVersion;
         h = 31 * h + quality;
+        h = 31 * h + Long.hashCode(solveIdentity);
         return h;
     }
 
     @Override public String toString() {
         return "OceanRegionKey(seed=" + worldSeed + ",r=" + regionX + "," + regionZ
-            + ",land=" + landVersion + ",solver=" + solverVersion + ",q=" + quality + ")";
+            + ",land=" + landVersion + ",solver=" + solverVersion + ",q=" + quality + ",identity=" + Long.toHexString(solveIdentity) + ")";
     }
 }

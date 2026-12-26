@@ -1,6 +1,6 @@
 package com.EyeOfHarmonyBuffer.sim.ocean.staticcore;
 
-import com.EyeOfHarmonyBuffer.sim.litho.PlateField;
+import com.EyeOfHarmonyBuffer.sim2.land.GeoContext;
 import com.EyeOfHarmonyBuffer.sim.world.PlanetMetric;
 import com.EyeOfHarmonyBuffer.sim.world.WorldContract;
 
@@ -108,16 +108,26 @@ public final class OceanGrid {
         return new OceanGrid(nx, ny, nz, dx, dy, dz, wet, wetLayers, x0, z0, sphere);
     }
 
+    static OceanGrid restoreCached(int nx, int ny, int nz, double dx, double dy, double[] dz,
+                                   boolean[] wet, int[] layers, int x0, int z0, boolean sphere, boolean periodic) {
+        return new OceanGrid(nx, ny, nz, dx, dy, dz, wet, layers, x0, z0, sphere, periodic);
+    }
+
     private OceanGrid(int nx, int ny, int nz, double dx, double dy,
                       double[] dz, boolean[] wet, int[] wetLayers, int x0, int z0,
                       boolean sphere) {
+        this(nx, ny, nz, dx, dy, dz, wet, wetLayers, x0, z0, sphere, false);
+    }
+
+    private OceanGrid(int nx, int ny, int nz, double dx, double dy,
+                      double[] dz, boolean[] wet, int[] wetLayers, int x0, int z0,
+                      boolean sphere, boolean periodicFaces) {
         this.nx = nx; this.ny = ny; this.nz = nz;
         this.dx = dx; this.dy = dy; this.dz = dz;
         this.wet = wet; this.wetLayers = wetLayers; this.x0 = x0; this.z0 = z0;
         this.sphere = sphere;
-        // ★ 2026-12-08（guard-row 全周期）：由几何唯一确定，**不需要额外字段或落盘**：
-        //   ny = 2·WORLD_NY + 2 且 z0 < 0 ⟹ j=0 / j=ny-1 是接缝守卫行（行 1..ny-2 是物理周期）。
-        this.zSeam = (ny == 2 * WORLD_NY + 2) && z0 < 0;
+        // Topology belongs to the factory, not to the coincidence of a patch height and origin.
+        this.zSeam = periodicFaces;
         this.zCenter = new double[nz];
         double zc = 0.0;
         for (int k = 0; k < nz; k++) { zCenter[k] = zc + 0.5 * dz[k]; zc += dz[k]; }
@@ -127,9 +137,11 @@ public final class OceanGrid {
      * 阶段 3：按 LandV3 的负高程算每列有效层数（整层法；partial cell 以后再做）。
      * <p>BATHY_ON=false 时直接返回总层数 ⟹ 与阶段 2 逐位相同。
      */
-    private static int layersFor(long seed, int cell, int x, int z, double[] dz) {
+    private static int layersFor(GeoContext geo, int cell, double x, double z, double[] dz) {
+        int xM = GeoContext.nearestMetre(x), zM = GeoContext.nearestMetre(z);
+        if (geo.landMask(xM, zM)) return 0;
         if (!BATHY_ON || !BATHY_MASK_ON) return dz.length;
-        double depth = -PlateField.elevationWithCell(x, z, seed, cell);
+        double depth = -geo.elevationM(xM, zM, cell);
         if (!(depth > 0.0)) return 0;
         double cum = 0.0;
         int n = 0;
@@ -158,7 +170,9 @@ public final class OceanGrid {
      */
     public static OceanGrid patch(int worldSeed, int cell, int x0, int z0,
                                   int nx, int ny, double widthM, double heightM, boolean openY) {
-        long seed = com.EyeOfHarmonyBuffer.sim.runtime.SimTerrain.seedOf(worldSeed);
+        GeoContext geo = GeoContext.forLegacySeed(com.EyeOfHarmonyBuffer.sim.runtime.SimTerrain.seedOf(worldSeed));
+        GeoContext.nearestMetre(x0 + (nx - 0.5) * (widthM / nx));
+        GeoContext.nearestMetre(z0 + (ny - 0.5) * (heightM / ny));
         double dx = widthM / nx, dy = heightM / ny;
         boolean[] wet = new boolean[nx * ny];
         int[] wl = new int[nx * ny];
@@ -168,9 +182,7 @@ public final class OceanGrid {
             for (int i = 0; i < nx; i++) {
                 double x = x0 + (i + 0.5) * dx;
                 boolean wall = !openY && (j == 0 || j == ny - 1);
-                boolean land = PlateField.isLandWithCell(
-                    (int) Math.round(x), (int) Math.round(z), seed, cell);
-                int n = (wall || land) ? 0 : layersFor(seed, cell, (int) Math.round(x), (int) Math.round(z), dz);
+                int n = wall ? 0 : layersFor(geo, cell, x, z, dz);
                 wl[j * nx + i] = n;
                 wet[j * nx + i] = n > 0;
             }
@@ -188,8 +200,40 @@ public final class OceanGrid {
         return new OceanGrid(NX, NY, NZ, WIDTH_M / NX, HEIGHT_M / NY, DZ, wet, wl, x0, z0);
     }
 
-    /** guard-row 全周期窗口？由几何推导（见构造函数）。 */
+    /** Full-cycle grids have two guard rows, never extra pressure unknowns. */
     public final boolean zSeam;
+
+    private static void mirrorGuards(int nx, int ny, boolean[] mask, int[] layers) {
+        for (int guard : new int[]{0, ny - 1}) {
+            int src = guard == 0 ? ny - 2 : 1;
+            System.arraycopy(mask, src * nx, mask, guard * nx, nx);
+            System.arraycopy(layers, src * nx, layers, guard * nx, nx);
+        }
+    }
+
+    /** Build a periodic planar fixture without mutating its input geometry. */
+    public OceanGrid withPeriodicFaces() {
+        if (sphere || ny < 4) throw new IllegalArgumentException("requires planar guard rows");
+        if (zSeam) return this;
+        boolean[] mask = wet.clone();
+        int[] layers = wetLayers.clone();
+        mirrorGuards(nx, ny, mask, layers);
+        return new OceanGrid(nx, ny, nz, dx, dy, dz.clone(), mask, layers, x0, z0, false, true);
+    }
+
+    // Pressure unknowns exist only on physical rows, never on a guard.
+    int pressureRow(int j) {
+        if (!zSeam) return j;
+        return j == 0 ? ny - 2 : j == ny - 1 ? 1 : j;
+    }
+
+    void syncProjectedFaces(OceanState st) {
+        if (!zSeam) return;
+        for (int k = 0; k < nz; k++) {
+            System.arraycopy(st.vF, st.idx(0, ny - 2, k), st.vF, st.idx(0, 0, k), nx);
+            System.arraycopy(st.vF, st.idx(0, 1, k), st.vF, st.idx(0, ny - 1, k), nx);
+        }
+    }
 
     /**
      * ★ 2026-12-08（施工第 2 步）：**接缝同步**——把物理周期两端的值写进守卫行。
@@ -223,6 +267,7 @@ public final class OceanGrid {
             System.arraycopy(st.wF, qs, st.wF, qd, n2);
         }
         int js = src * nx, jd = dst * nx;
+        System.arraycopy(st.surfaceW, js, st.surfaceW, jd, n2);
         System.arraycopy(st.iceFraction, js, st.iceFraction, jd, n2);
         System.arraycopy(st.iceThickness, js, st.iceThickness, jd, n2);
         System.arraycopy(st.snowThickness, js, st.snowThickness, jd, n2);
@@ -366,14 +411,11 @@ public final class OceanGrid {
      * <p>★ 关键简化：整周期窗口里**网格 z 就是世界 z**（0…40,000 km），
      * 因此 terrain/水深直接用 `PlateField(x, z)` 采样，**不需要** `zOfLat` 的任何支映射。
      *
-     * <p>行数 = 2 × {@link #WORLD_NY}（默认 144），格距 = HEIGHT/Z_CYCLE / 144（与历史一致）。
-     * 极点行**不置干**（极点是一条线，不是墙）；赤道在 j=0 与 j=ny-1 的接缝两侧。
-     *
-     * <p>⚠ 里程碑边界：本方法只**造网格**。Z 方向仍是 `j=1..ny-2` 的循环边界（187 处），
-     * 在把 j 环绕与循环上下界改完之前，**不要**用它跑求解。
+     * 物理行 1..2*WORLD_NY。两端守卫复制对侧湿格、有效层数与状态，不另行采样地形。
      */
     public static OceanGrid fullCycle(int worldSeed, int cell, double x0M) {
-        long seed = com.EyeOfHarmonyBuffer.sim.runtime.SimTerrain.seedOf(worldSeed);
+        GeoContext geo = GeoContext.forLegacySeed(com.EyeOfHarmonyBuffer.sim.runtime.SimTerrain.seedOf(worldSeed));
+        int originX = GeoContext.nearestMetre(x0M);
         final int nxs = WORLD_NX;
         final int nPhys = 2 * WORLD_NY;          // 物理周期 = 144 行
         final int nys = nPhys + 2;                // ★ guard-row：j=0 与 j=ny-1 是接缝守卫
@@ -383,20 +425,19 @@ public final class OceanGrid {
         boolean[] wet = new boolean[nxs * nys];
         int[] wl = new int[nxs * nys];
         double[] dz = BATHY_ON ? DZ_BATHY : DZ;
-        for (int j = 0; j < nys; j++) {
-            double z = z0i + (j + 0.5) * dy;      // 网格 z == 世界 z（含守卫行）
+        for (int j = 1; j <= nPhys; j++) {
+            double z = z0i + (j + 0.5) * dy;
             for (int i = 0; i < nxs; i++) {
                 double x = x0M + (i + 0.5) * dx;
-                boolean land = PlateField.isLandWithCell((int) Math.round(x), (int) Math.round(z), seed, cell);
                 // ★ 极点**不置干**：极点在平面公式里是一条线（折叠），不是墙。
-                int n = land ? 0
-                        : layersFor(seed, cell, (int) Math.round(x), (int) Math.round(z), dz);
+                int n = layersFor(geo, cell, x, z, dz);
                 wl[j * nxs + i] = n;
                 wet[j * nxs + i] = n > 0;
             }
         }
+        mirrorGuards(nxs, nys, wet, wl);
         return new OceanGrid(nxs, nys, dz.length, dx, dy, dz, wet, wl,
-                (int) Math.round(x0M), z0i);
+                originX, z0i, false, true);
     }
 
     public int wetCount() {

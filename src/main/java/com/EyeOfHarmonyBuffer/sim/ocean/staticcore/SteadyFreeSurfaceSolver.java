@@ -318,32 +318,4 @@ public final class SteadyFreeSurfaceSolver {
         }
         return maxNet;
     }
-
-    private static void subtractRowMeanV(OceanGrid g, OceanState st) {
-        int nx = g.nx, ny = g.ny;
-        for (int j = 1; j < ny - 1; j++) {
-            double net = 0.0, area = 0.0;
-            for (int i = 0; i < nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                int wl = g.wetLayers[g.idx(i, j)];
-                double ar = g.dx * g.cosLat(j);
-                for (int k = 0; k < wl; k++) {
-                    int q = st.idx(i, j, k);
-                    if (!Double.isFinite(st.v[q])) continue;
-                    net += st.v[q] * ar * g.dz[k];
-                    area += ar * g.dz[k];
-                }
-            }
-            if (area <= 0.0) continue;
-            double vbar = net / area;
-            for (int i = 0; i < nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                int wl = g.wetLayers[g.idx(i, j)];
-                for (int k = 0; k < wl; k++) {
-                    int q = st.idx(i, j, k);
-                    if (Double.isFinite(st.v[q])) st.v[q] -= vbar;
-                }
-            }
-        }
-    }
 }

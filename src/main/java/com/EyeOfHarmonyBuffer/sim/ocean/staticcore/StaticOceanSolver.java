@@ -12,7 +12,7 @@ import com.EyeOfHarmonyBuffer.sim.world.WorldContract;
  * 依次求稳态（热启动：保留上一季的 T/S/h），最后输出**年平均场**。
  * <p>★ 2026-11-02（KT + 多年）：h 由 Kraus–Turner 卷吸方程时间积分（见
  * {@code AdvectionDiffusionSolver}），不再用"B&lt;0 就 h=hLimit"的瞬时整柱对流；
- * 并按年循环至 {@link #SEASONAL_CONV_K} 收敛（{@link #SEASONAL_YEARS} 为上限）。
+ * 候选推进以 {@link #SEASONAL_YEARS} 为上限；年际 RMS 提前结束不构成年度稳态证明。
  *
  * <p>生产默认不调用；只生成一次，后续走缓存。
  */
@@ -33,7 +33,7 @@ public final class StaticOceanSolver {
      * </ul>
      * 两者都改变解 ⟹ 必须让所有 v9 缓存失效。</p>
      */
-    public static final int SOLVER_VERSION = 20;  // Correct barotropic grid spacing, RHS and velocity reconstruction.
+    public static final int SOLVER_VERSION = 21;  // Conservative phase delivery and complete thermal state.
 
     /**
      * 季节采样数：4 = 季（默认）；12 = 月。
@@ -121,32 +121,9 @@ public final class StaticOceanSolver {
     public static final boolean[] LAST_T_FALLBACK = new boolean[64];
     public static int LAST_T_RES_N = 0;
 
-    /**
-     * 多年循环的最大年数。
-     * <p>★ 2026-11-02 实测（seed 0，4 季/年，KT + 分层 KV + 冰）：
-     * 跑 2 年会进入**雪球态**——T=270.65..287.29 K、冰盖 6636/7946（83.5%）、
-     * 平均冰厚 22.45 m、h 均值 1008 m、MOC=359.9 Sv。
-     * 机理：深层仍可整柱不稳定 → KT 的 ΔT 被 0.05 下限放大 → h 仍会跳到 hLimit；
-     *      冰反照率正反馈再把整个海洋冻住。这是**真发现**，但默认不能跑成雪球。
-     * ⟹ 默认 1 年；2+ 年作为诊断开关（SEASONAL_YEARS=2/3）。
-     */
-    /**
-     * ★★★★★ 2026-11-23（平衡解改造）：多年循环的**安全上限**（不再是"跑满 N 年"）。
-     *
-     * <p>真正的停止由 {@link #SEASONAL_RMS_TOL} 决定：面积加权 RMS_T < 1e-3 K/年。
-     * 实测从初值 0.375 K/年出发、比值 ≈0.90/年 ⟹ 约 **60 年**收敛；
-     * 上限只是防止病态世界无限跑（150 年是 2.5 倍余量）。
-     *
-     * <p>历史：2026-11-20 曾把 20 当"上限"，但当时用的是**不会收敛的判据**
-     * （逐点 maxDT 停在 1.8 K、全球热含量停在 1.4e-4）⟹ 每次都撞 20 年帽。
-     */
+    /** Candidate integration cap. Reaching it is not convergence. */
     public static int SEASONAL_YEARS = 20;
-    //
-    // ★ 2026-11-23（CD 报告，重要）：判据已改成面积加权 RMS_T（见 SEASONAL_RMS_TOL），
-    //   但实测它**到不了 1e-3**：RMS_T 从 0.375 降到 y=20 的 0.104 之后**回升并平台在 0.11**。
-    //   ⟹ 这套模型**没有年映射的不动点**（年际变率下限约 0.11 K RMS），
-    //   所以"迭代到判据"不成立，20 年仍是**临时**上限（与旧成本相同，不是回归）。
-    //   下一步必须先定位这个 0.11 K 的年际振荡来源，再谈真正的稳态。
+    // Failure of repeated time stepping to contract does not prove that no annual root exists.
 
     /**
      * ★ 2026-11-17（B1）：深层稳态 —— 每年结束后，对 {@code zCenter >= DEEP_STEADY_Z0} 的层
@@ -203,70 +180,9 @@ public final class StaticOceanSolver {
     /** 年映射实验用的**逐季**快照（每个季节走完抓一份，用来二分定位分叉点）。null = 不存。 */
     public static java.util.List<OceanState> MAP_SEASON_CAPTURE = null;
 
-    /**
-     * 把 src 的**预后场**拷进 dst（年映射的状态向量）。
-     *
-     * <p>纳入：t / s / 冰厚 / 冰密集度 / 雪厚 / 混合层深 / eta / psi。
-     * 其余（u,v,w,uF,vF,wF,冰速,应力）在模型里每季由 T,S 与冰**诊断**得到，不进状态向量。
-     * 若实测证明还需要它们，再往这里加（下一轮就靠这个测试决定）。
-     */
+    /** Annual snapshots must carry the same layer inventories and activation as the source. */
     public static void copyPrognostic(OceanState src, OceanState dst) {
-        System.arraycopy(src.t, 0, dst.t, 0, src.t.length);
-        System.arraycopy(src.s, 0, dst.s, 0, src.s.length);
-        int n2 = Math.min(src.iceThickness.length, dst.iceThickness.length);
-        System.arraycopy(src.iceThickness, 0, dst.iceThickness, 0, n2);
-        System.arraycopy(src.iceFraction, 0, dst.iceFraction, 0, n2);
-        System.arraycopy(src.snowThickness, 0, dst.snowThickness, 0, n2);
-        System.arraycopy(src.iceFreshThickness, 0, dst.iceFreshThickness, 0, n2);
-        System.arraycopy(src.mixedLayerDepth, 0, dst.mixedLayerDepth, 0, n2);
-        System.arraycopy(src.wAtm, 0, dst.wAtm, 0, n2);   // ★ 2026-12-10（W-1）：W 是预报量，必须随状态走
-        System.arraycopy(src.eta, 0, dst.eta, 0, n2);
-        int np = Math.min(src.psi.length, dst.psi.length);
-        System.arraycopy(src.psi, 0, dst.psi, 0, np);
-        // ★ 2026-11-23（实测发现）：**冰的分布状态也必须进状态向量** ——
-        //   第一版只拷 t,s,冰厚/密集度,MLD,eta,psi，一年映射仍不纯（max|diff|=150）。
-        //   ITD/FSD 是逐类别数组，是冰的"记忆"，漏了它们映射必然不是函数。
-        int idt = Math.min(src.itd.area.length, dst.itd.area.length);
-        for (int c = 0; c < idt; c++) {
-            System.arraycopy(src.itd.area[c], 0, dst.itd.area[c], 0, src.itd.area[c].length);
-            System.arraycopy(src.itd.volume[c], 0, dst.itd.volume[c], 0, src.itd.volume[c].length);
-            System.arraycopy(src.itd.snow[c], 0, dst.itd.snow[c], 0, src.itd.snow[c].length);
-            System.arraycopy(src.itd.fresh[c], 0, dst.itd.fresh[c], 0, src.itd.fresh[c].length);
-        }
-        dst.itd.initialized = src.itd.initialized;
-        int ifs = Math.min(src.fsd.area.length, dst.fsd.area.length);
-        for (int c = 0; c < ifs; c++)
-            System.arraycopy(src.fsd.area[c], 0, dst.fsd.area[c], 0, src.fsd.area[c].length);
-        dst.fsd.initialized = src.fsd.initialized;
-        // ★ 2026-11-23（补全）：**所有**逐格数组都拷 —— 尤其是混合层卷吸的历史项
-        //   hTOld/hTNew（实测 MLD 差 150 m 就是它）以及 surfaceLayer / 冰速 / 应力。
-        //   只拷"看起来重要"的字段是错的：状态的定义应当由【代码是否读它跨步】决定。
-        int nn = Math.min(src.t.length, dst.t.length);
-        System.arraycopy(src.u, 0, dst.u, 0, nn);
-        System.arraycopy(src.v, 0, dst.v, 0, nn);
-        System.arraycopy(src.w, 0, dst.w, 0, nn);
-        System.arraycopy(src.uBaroclinic, 0, dst.uBaroclinic, 0, nn);
-        System.arraycopy(src.vBaroclinic, 0, dst.vBaroclinic, 0, nn);
-        System.arraycopy(src.uF, 0, dst.uF, 0, nn);
-        System.arraycopy(src.vF, 0, dst.vF, 0, nn);
-        System.arraycopy(src.wF, 0, dst.wF, 0, nn);
-        int m2 = Math.min(src.eta.length, dst.eta.length);
-        System.arraycopy(src.surfaceLayer, 0, dst.surfaceLayer, 0, m2);
-        System.arraycopy(src.hTOld, 0, dst.hTOld, 0, m2);
-        System.arraycopy(src.hTNew, 0, dst.hTNew, 0, m2);
-        System.arraycopy(src.meltPondArea, 0, dst.meltPondArea, 0, m2);
-        System.arraycopy(src.meltPondDepth, 0, dst.meltPondDepth, 0, m2);
-        System.arraycopy(src.iceSurfaceTemp, 0, dst.iceSurfaceTemp, 0, m2);
-        System.arraycopy(src.iceU, 0, dst.iceU, 0, m2);
-        System.arraycopy(src.iceV, 0, dst.iceV, 0, m2);
-        System.arraycopy(src.sig1, 0, dst.sig1, 0, m2);
-        System.arraycopy(src.sig2, 0, dst.sig2, 0, m2);
-        System.arraycopy(src.sig12, 0, dst.sig12, 0, m2);
-        System.arraycopy(src.iceSaltFlux, 0, dst.iceSaltFlux, 0, m2);
-        System.arraycopy(src.snowMeltFlux, 0, dst.snowMeltFlux, 0, m2);
-        System.arraycopy(src.iceFreshFlux, 0, dst.iceFreshFlux, 0, m2);
-        System.arraycopy(src.iceReturnFreshWater, 0, dst.iceReturnFreshWater, 0, m2);
-        System.arraycopy(src.snowToIceSeason, 0, dst.snowToIceSeason, 0, m2);
+        copyState(src, dst);
     }
     /** 深层稳态的起始深度（m）；该深度以上不动。 */
     public static double DEEP_STEADY_Z0 = 1000.0;
@@ -367,7 +283,7 @@ public final class StaticOceanSolver {
      * 盐度体积加权 rms 变化、冰体积变化。**四季求和 = 年映射的 ΔH**，可与 AUDIT19 独立交叉校验。
      *
      * <p>为什么放在季循环而不是 {@code solveFluxBoundary}：T 在该函数之外还会被
-     * 「盐度步之后的冰点重钳」（FREEZE_SURFACE_ON，见本文件季循环内）改动；只测函数内部会漏这一项。
+     * 盐度步之后的相变处理改动；只测函数内部会漏这一项。
      */
     public static boolean SEASON_RES_DIAG = false;
     /** [nseas][6]：15° 带柱积分净加热（W/m²，按湿面积归一；正 = 海洋得热）。 */
@@ -478,27 +394,12 @@ public final class StaticOceanSolver {
         if (a < 60.0) return 34.3;
         return 34.0;
     }
-    /** 收敛判据：相邻两年年平均 T 的最大差 [K]。 */
-    public static double SEASONAL_CONV_K = 0.05;
-    /** ★ 2026-11-07（R3 诊断）：最近一次 solve 的年际 max|dT| 与实际跑了几年。 */
+    /** Inert historical probe fields, not solver tolerances. */
+    @Deprecated public static double SEASONAL_CONV_K = 0.05;
+    @Deprecated public static int SEASONAL_CONV_MODE = 1;
+    @Deprecated public static double SEASONAL_CONV_REL = 1.0e-4;
     public static double LAST_MAX_DT = 0.0;
-    /**
-     * ★ 2026-11-20（收敛判据，用户问题后的结论）：0 = 旧判据（逐点 maxDT < {@link #SEASONAL_CONV_K}）；
-     * 1 = **统计判据**：全球热含量年变化率 `|dH/H| < SEASONAL_CONV_REL`。
-     *
-     * <p>为什么需要：40 年实测（`NLONG40`）显示赤道海洋存在 **1.8–3.2 K 的年际振荡**（极限环），
-     * 逐点 `maxDT → 0` 永远不成立；但**全球热含量**是振荡不敏感的量，用它才能判定「统计稳态」。
-     */
-    public static int SEASONAL_CONV_MODE = 1;   // ★ 2026-11-20 用户裁决：生产用统计判据
-    /** 统计判据的相对阈值（每年 |dH/H|）。1e-4 对应全球热含量 1e4 年才翻倍量级。 */
-    public static double SEASONAL_CONV_REL = 1.0e-4;
-
-    /**
-     * ★★★★★ 2026-11-23（平衡解改造）：**稳态判据 = 面积加权 RMS_T < 本值（K/年）**。
-     *
-     * <p>实测（CB/CA 报告）：初值 0.375 K/年 → 14 年 0.111 → 比值 ≈0.90/年；
-     * 到 1e-3 约需 60 年（≈18 min）。这取代了旧的"跑满 N 年"上限。
-     */
+    /** Early stopping for candidate integration, not the L1/L2 steady-state gate. */
     public static double SEASONAL_RMS_TOL = 1.0e-3;
     /** 最近一次的年映射残差 RMS_T（K/年）。 */
     public static double LAST_RMS_T = Double.NaN;
@@ -516,7 +417,7 @@ public final class StaticOceanSolver {
     public static double LAST_MAX_DS = 0.0;
 
     public static double LAST_RESID_T = 0.0, LAST_RESID_S = 0.0;
-    /** 最近一年的全球热含量相对变化（{@link #SEASONAL_CONV_MODE}=1 时用）。 */
+    /** Relative heat-content change, diagnostic only. */
     public static double LAST_CONV_REL = Double.NaN;
     /** Dimensionless year-over-year state residual: maxDT / annual amplitude. */
     public static double LAST_REL_DT = 0.0;
@@ -794,12 +695,17 @@ public final class StaticOceanSolver {
         }
     }
 
+    // An open regional tile must sample its own world coordinates, not the global box.
+    public static SeaSurfaceForcing forcingForWindow(SeaSurfaceForcing forcing, boolean regional) {
+        return regional ? forcing : new PeriodicSeaSurfaceForcing(forcing);
+    }
+
     public static OceanSolution solve(OceanGrid grid, int worldSeed,
                                       SeaSurfaceForcing forcing, double theta,
                                       int landVersion, int season, int advMaxIter,
                                       OceanParent parent, int spongeCells, DeepInit deepInit) {
         VelocityProjection.OPEN_PARENT = parent;
-        SeaSurfaceForcing periodic = new PeriodicSeaSurfaceForcing(forcing);
+        SeaSurfaceForcing periodic = forcingForWindow(forcing, parent != null);
         int nx = grid.nx, ny = grid.ny, nz = grid.nz;
         int n3 = nx * ny * nz, n2 = nx * ny;
         // 2026-12-09（T1 计时）：给 YEAR_PROGRESS 加累计秒数——否则整段日志没有时间戳，
@@ -851,7 +757,6 @@ public final class StaticOceanSolver {
                 for (int k = 0; k < nz; k++) {
                     int q = st.idx(i, j, k);
                     double frac = Math.min(1.0, (dep + 0.5 * grid.dz[k]) / hTotal);
-                    st.t[q] = ts + (deepT - ts) * frac;
                     if (st.s[q] == 0.0) {
                         if (S_PROFILE_INIT_ON) {
                             double latDeg = Math.toDegrees(grid.latAt(j));
@@ -861,6 +766,10 @@ public final class StaticOceanSolver {
                             st.s[q] = 35.0;
                         }
                     }
+                    // This analytic seed contains liquid only. Construct it inside the local
+                    // phase domain before any budget starts; never project a supplied restart here.
+                    double liquidus = FreezingPoint.kelvin(st.s[q]);
+                    st.t[q] = Math.max(liquidus, ts + (deepT - ts) * frac);
                     dep += grid.dz[k];
                 }
             }
@@ -1016,6 +925,8 @@ public final class StaticOceanSolver {
                 // ★★ 2026-12-10（W-1）：把预报的柱水汽 W 推进一季 —— 必须在任何淡水通量被用之前，
                 //   因为 P/E 都由这次推进给出（`AtmosWater` 是唯一实现）。
                 AtmosWater.advance(grid, st, periodic, th, AdvectionDiffusionSolver.SEASON_SECONDS);
+                AdvectionDiffusionSolver.SurfaceAudit surfaceAudit = AdvectionDiffusionSolver.surfaceAudit();
+                if (surfaceAudit != null) surfaceAudit.beginSeason(st);
                 seasonResBegin(grid, st, si, nseas);   // A3 诊断臂（默认关）
                 baro = BarotropicSolver.update(grid, st, periodic, th, parent);
                 if (DEBUG_FINITE) { String b = firstNonFinite(grid, st); if (b != null) System.out.println("NONFINITE_STAGE baro yr=" + yr + " si=" + si + " " + b); }
@@ -1103,8 +1014,10 @@ public final class StaticOceanSolver {
                     if (DEBUG_FINITE) { String b = firstNonFinite(grid, st); if (b != null) System.out.println("NONFINITE_STAGE T yr=" + yr + " si=" + si + " " + b); }
                     if (PROGNOSTIC_S_ON) {
                         profStart(2);
+                        if (surfaceAudit != null) surfaceAudit.beforeSalt(st);
                         double dSalt = PrognosticSalinity.run(grid, st, periodic, th,
                                 AdvectionDiffusionSolver.SEASON_SECONDS, AdvectionDiffusionSolver.SUBSTEPS);
+                        if (surfaceAudit != null) surfaceAudit.afterSalt();
                         profStop(2);
                         sR = new AdvectionDiffusionSolver.Result(0, Math.abs(dSalt));
                     } else {
@@ -1121,22 +1034,21 @@ public final class StaticOceanSolver {
                     profStop(3);
                     traceWF(grid, st, "postDenseOverflow", yr, si);
                     if (DEBUG_FINITE) { String b = firstNonFinite(grid, st); if (b != null) System.out.println("NONFINITE_STAGE S yr=" + yr + " si=" + si + " " + b); }
-                    // ★ 2026-11-03（stage 3 步序）：盐度改变了 S ⟹ 表层 Tf 变了，重钳。
-                    if (AdvectionDiffusionSolver.FREEZE_SURFACE_ON) {
-                        for (int j = 1; j < ny - 1; j++)
-                            for (int i = 0; i < nx; i++) {
-                                if (!grid.isWet(i, j)) continue;
-                                int q0 = st.idx(i, j, 0);
-                                double tf = FreezingPoint.kelvin(st.s[q0]);
-                                // ★ 2026-11-18（A3）：这一句**把水加热到冰点却从不记账** ⟹ 账本少一笔正项。
-                                double tOld = st.t[q0];
-                                if (tOld < tf) {
-                                    st.t[q0] = tf;
-                                    if (DeepBudget.ON) DeepBudget.add(DeepBudget.band(grid, j), DeepBudget.T_ML, 0,
-                                            (tf - tOld) * grid.dz[0] * Math.max(0.05, grid.cosLat(j)));
-                                }
+                    // Salt dilution shifts the freezing point. Transfer latent heat, not a temperature clamp.
+                    for (int j = 1; j < ny - 1; j++)
+                        for (int i = 0; i < nx; i++) {
+                            if (!grid.isWet(i, j)) continue;
+                            int q0 = st.idx(i, j, 0);
+                            double tf = FreezingPoint.kelvin(st.s[q0]);
+                            double tOld = st.t[q0];
+                            if (tOld < tf) {
+                                double oldSalt = st.s[q0];
+                                double frozen = AdvectionDiffusionSolver.postSaltFreeze(st, q0);
+                                if (surfaceAudit != null) surfaceAudit.freezing(frozen, oldSalt, grid.cellAreaM2(j));
+                                if (DeepBudget.ON) DeepBudget.add(DeepBudget.band(grid, j), DeepBudget.T_ML, 0,
+                                        (st.t[q0] - tOld) * grid.dz[0] * Math.max(0.05, grid.cosLat(j)));
                             }
-                    }
+                        }
                     if (SALT_TRACE) System.out.println("SALT_TRACE end    yr=" + yr + " si=" + si + " " + saltTotal(grid, st));
                     if (Boolean.getBoolean("f3.seasontrace")) {
                         // ★ F-3 临时仪器：逐季峰值，用来定位 T 从哪一季开始失稳。
@@ -1189,6 +1101,8 @@ public final class StaticOceanSolver {
                 }
                 traceWF(grid, st, "postSeasonEnd", yr, si);
                 seasonResEnd(grid, st, si, nseas, AdvectionDiffusionSolver.SEASON_SECONDS);   // A3 诊断臂（默认关）
+                if (surfaceAudit != null) surfaceAudit.report(grid, yr, si, AdvectionDiffusionSolver.SEASON_SECONDS);
+                if (surfaceAudit != null) surfaceAudit.inventory(st, yr, si, AdvectionDiffusionSolver.SEASON_SECONDS);
                 // ★ 2026-11-06：存下**本季**的表层 T（每年覆盖 ⇒ 最后年的值即收敛后的年循环）。
                 {
                     double[] snap = new double[n2];
@@ -1516,21 +1430,14 @@ public final class StaticOceanSolver {
         java.util.Arrays.fill(st.w, 0.0);
         baro = BarotropicSolver.update(grid, st, periodic, (nseas == 1) ? theta : 0.0, parent);
         traceWF(grid, st, "yearEndPostBaro", -1, -1);
-        if (AdvectionDiffusionSolver.FREEZE_SURFACE_ON) {
-            for (int j = 1; j < ny - 1; j++)
-                for (int i = 0; i < nx; i++) {
-                    if (!grid.isWet(i, j)) continue;
-                    int q0 = st.idx(i, j, 0);
-                    double tf = FreezingPoint.kelvin(st.s[q0]);
-                    // ★ 2026-11-18（A3）：年末这次"加热到冰点"同样没记账，一并补上（只动账本）。
-                    double tOld = st.t[q0];
-                    if (tOld < tf) {
-                        st.t[q0] = tf;
-                        if (DeepBudget.ON) DeepBudget.add(DeepBudget.band(grid, j), DeepBudget.T_ML, 0,
-                                (tf - tOld) * grid.dz[0] * Math.max(0.05, grid.cosLat(j)));
-                    }
-                }
-        }
+        // A time average is not an extra season. Never create ice or inject heat into it.
+        for (int j = 1; j < ny - 1; j++)
+            for (int i = 0; i < nx; i++) {
+                if (!grid.isWet(i, j)) continue;
+                int q0 = st.idx(i, j, 0);
+                double tf = FreezingPoint.kelvin(st.s[q0]);
+                if (st.t[q0] < tf) throw new IllegalStateException("annual mean below freezing js=" + q0);
+            }
         applyMomentum(grid, st);
         WaterMassTransformation.applyG1(grid, st, forcing, (nseas == 1) ? theta : 0.0, 40);
         traceWF(grid, st, "yearEndPostMomentum", -1, -1);
@@ -1592,18 +1499,9 @@ public final class StaticOceanSolver {
     /** ★ 2026-11-27（P1 盐收支取证）：逐 stage 打印总盐。默认 false ⟹ 逐位不变。 */
     public static boolean SALT_TRACE = false;
 
-    /** 体积加权总盐 Σ area*dz*S（psu*m^3 的量级），只用于诊断。 */
+    /** Ocean salinity integral (psu m³); excludes periodic guards and sub-bottom ghosts. */
     public static double saltTotal(OceanGrid g, OceanState st) {
-        double s = 0;
-        for (int j = 0; j < g.ny; j++) {
-            double ar = g.cellAreaM2(j);
-            for (int i = 0; i < g.nx; i++) {
-                if (!g.isWet(i, j)) continue;
-                int wl = Math.min(g.nz, g.wetLayers[g.idx(i, j)]);
-                for (int k = 0; k < wl; k++) s += ar * g.dz[k] * st.s[st.idx(i, j, k)];
-            }
-        }
-        return s;
+        return PrognosticSalinity.total(g, st);
     }
 
     /** Copy a full OceanState into another state on the same grid (diagnostic annual map). */
@@ -1637,10 +1535,29 @@ public final class StaticOceanSolver {
         System.arraycopy(src.iceFreshFlux, 0, dst.iceFreshFlux, 0, src.iceFreshFlux.length);
         System.arraycopy(src.iceReturnFreshWater, 0, dst.iceReturnFreshWater, 0, src.iceReturnFreshWater.length);
         System.arraycopy(src.snowToIceSeason, 0, dst.snowToIceSeason, 0, src.snowToIceSeason.length);
-        System.arraycopy(src.psi, 0, dst.psi, 0, src.psi.length);
+        if (src.psi == null) dst.psi = null;
+        else {
+            if (dst.psi == null || dst.psi.length != src.psi.length) dst.psi = new double[src.psi.length];
+            System.arraycopy(src.psi, 0, dst.psi, 0, src.psi.length);
+        }
+        System.arraycopy(src.wAtm, 0, dst.wAtm, 0, src.wAtm.length);
+        System.arraycopy(src.meltPondArea, 0, dst.meltPondArea, 0, src.meltPondArea.length);
+        System.arraycopy(src.meltPondDepth, 0, dst.meltPondDepth, 0, src.meltPondDepth.length);
+        System.arraycopy(src.iceSurfaceTemp, 0, dst.iceSurfaceTemp, 0, src.iceSurfaceTemp.length);
+        System.arraycopy(src.iceReturnWater, 0, dst.iceReturnWater, 0, src.iceReturnWater.length);
+        System.arraycopy(src.bulkIceWaterFlux, 0, dst.bulkIceWaterFlux, 0, src.bulkIceWaterFlux.length);
+        System.arraycopy(src.bulkIceSaltFlux, 0, dst.bulkIceSaltFlux, 0, src.bulkIceSaltFlux.length);
+        System.arraycopy(src.bulkIceEnthalpyFlux, 0, dst.bulkIceEnthalpyFlux, 0, src.bulkIceEnthalpyFlux.length);
+        System.arraycopy(src.uEF, 0, dst.uEF, 0, src.uEF.length);
+        System.arraycopy(src.vEF, 0, dst.vEF, 0, src.vEF.length);
+        System.arraycopy(src.wEF, 0, dst.wEF, 0, src.wEF.length);
         System.arraycopy(src.uF, 0, dst.uF, 0, src.uF.length);
         System.arraycopy(src.vF, 0, dst.vF, 0, src.vF.length);
         System.arraycopy(src.wF, 0, dst.wF, 0, src.wF.length);
+        System.arraycopy(src.surfaceW, 0, dst.surfaceW, 0, src.surfaceW.length);
+        dst.westBoundary = src.westBoundary == null ? null : src.westBoundary.clone();
+        dst.inflowTemperature = src.inflowTemperature == null ? null : src.inflowTemperature.clone();
+        dst.inflowSalinity = src.inflowSalinity == null ? null : src.inflowSalinity.clone();
         for (int c = 0; c < IceThicknessDistribution.NCAT; c++) {
             System.arraycopy(src.itd.area[c], 0, dst.itd.area[c], 0, src.itd.area[c].length);
             System.arraycopy(src.itd.volume[c], 0, dst.itd.volume[c], 0, src.itd.volume[c].length);
@@ -1648,6 +1565,10 @@ public final class StaticOceanSolver {
             System.arraycopy(src.itd.fresh[c], 0, dst.itd.fresh[c], 0, src.itd.fresh[c].length);
         }
         dst.itd.initialized = src.itd.initialized;
+        dst.itd.copyThermoFrom(src.itd);
+        dst.fsd.initialized = src.fsd.initialized;
+        for (int k = 0; k < src.fsd.area.length; k++)
+            System.arraycopy(src.fsd.area[k], 0, dst.fsd.area[k], 0, src.fsd.area[k].length);
     }
 
     /** 定位第一个非有限格（DEBUG_FINITE 用；默认路径零开销）。 */

@@ -35,7 +35,7 @@ public final class BulkIcePhase {
                 state.snowVolumeM = Math.max(0.0, state.snowVolumeM - dm / OceanConstants.RHO_SNOW);
                 state.snowEnergyJm2 -= h * dm;
                 fresh += dm;
-                if (state.snowVolumeM <= 1.0e-12) { state.snowVolumeM = 0.0; state.snowEnergyJm2 = 0.0; }
+                if (state.snowVolumeM <= 0.0) { state.snowVolumeM = 0.0; state.snowEnergyJm2 = 0.0; }
             }
         }
 
@@ -77,11 +77,12 @@ public final class BulkIcePhase {
         double saltRemoved = state.layerSaltKgM2[k] * frac;
         double freshMass = dm - saltRemoved;
         state.layerVolumeM[k] = Math.max(0.0, v * (1.0 - frac));
-        state.layerEnergyJm2[k] -= h * dm;
+        // Remove the same fraction of volume and stored enthalpy, including near exhaustion.
+        state.layerEnergyJm2[k] *= 1.0 - frac;
         state.layerSaltKgM2[k] = Math.max(0.0, state.layerSaltKgM2[k] - saltRemoved);
         acc[0] += freshMass;
         acc[1] += saltRemoved;
-        if (state.layerVolumeM[k] <= 1.0e-12) {
+        if (state.layerVolumeM[k] <= 0.0) {
             state.layerVolumeM[k] = 0.0;
             state.layerEnergyJm2[k] = 0.0;
             state.layerSaltKgM2[k] = 0.0;
@@ -134,20 +135,38 @@ public final class BulkIcePhase {
     }
 
     /**
-     * 全融活动集（层内无固相）：若某层内能已达到/超过其 bulk 盐度液相线上的全液态焓
-     * （BulkIceThermo 达到 Tf(S_bulk) 时 brineFraction=1，无固相），则整层液态内容物
-     * 返回海洋并清空该层。返回海洋侧获得的 {waterKgM2, saltKgM2, enthalpyJm2}；
-     * 质量/盐/能量由层内状态直接转移，严格守恒；不引入经验剖面/调参。
+     * 纯冰在融点按焓确定固液比例，液态部分以零参考焓离开；全融后剩余热随水交付。
+     * 含盐层达到全液态焓才整层交付。返回 {waterKgM2, saltKgM2, enthalpyJm2}。
      */
     public static double[] drainFullyLiquidLayers(BulkIceState state) {
         double[] out = new double[]{0.0, 0.0, 0.0};
         if (state == null) return out;
         for (int k = 0; k < state.nIceLayers; k++) {
             double v = state.layerVolumeM[k];
-            if (!(v > 1.0e-12)) continue;
+            if (!(v > 0.0)) continue;
+            // At zero salinity both phases coexist at 0 C. The solid endpoint is
+            // -mL, not the liquid endpoint. Liquid exits at zero reference enthalpy.
+            if (state.layerSaltKgM2[k] == 0.0) {
+                double energy = state.layerEnergyJm2[k];
+                double mass = OceanConstants.RHO_ICE * v;
+                if (energy <= -mass * OceanConstants.L_FUSION) continue;
+                if (energy < 0.0) {
+                    double solid = -energy / OceanConstants.L_FUSION;
+                    out[0] += mass - solid;
+                    state.layerVolumeM[k] = solid / OceanConstants.RHO_ICE;
+                    continue;
+                }
+                out[0] += mass;
+                out[2] += energy;
+                state.layerVolumeM[k] = 0.0;
+                state.layerEnergyJm2[k] = 0.0;
+                continue;
+            }
+            // Keep the saline inversion cutoff separate from the analytic pure-ice case.
+            if (v <= 1.0e-12) continue;
             double sBulk = state.layerSalinityPsu(k);
-            double tf = BulkIceThermo.brineFreezingKelvin(sBulk);
-            double hLiq = BulkIceThermo.iceSpecificEnthalpyJkg(sBulk, tf);
+            double tf = BulkIceThermo.liquidEndpoint(sBulk);
+            double hLiq = BulkIceThermo.brineSpecificEnthalpyJkg(tf);
             double eLiq = OceanConstants.RHO_ICE * v * hLiq;
             double tol = 1.0e-9 * Math.max(1.0, Math.abs(eLiq));
             AdvectionDiffusionSolver.P28_CTX_SUB = 20 + k;
@@ -165,7 +184,7 @@ public final class BulkIcePhase {
         }
         AdvectionDiffusionSolver.P28_CTX_SUB = 30;
         if (AdvectionDiffusionSolver.branchTape(
-                AdvectionDiffusionSolver.BT_DRAIN_AREA, state.totalIceVolumeM() <= 1.0e-12)) {
+                AdvectionDiffusionSolver.BT_DRAIN_AREA, state.totalIceVolumeM() <= 0.0)) {
             state.areaFraction = 0.0;
         }
         return out;
@@ -186,7 +205,7 @@ public final class BulkIcePhase {
         double h = BulkIceThermo.snowSpecificEnthalpyJkg(ts);
         state.snowVolumeM = Math.max(0.0, state.snowVolumeM - m / OceanConstants.RHO_SNOW);
         state.snowEnergyJm2 -= m * h;
-        if (state.snowVolumeM <= 1.0e-12) {
+        if (state.snowVolumeM <= 0.0) {
             state.snowVolumeM = 0.0;
             state.snowEnergyJm2 = 0.0;
         }
@@ -253,7 +272,7 @@ public final class BulkIcePhase {
         state.meltWaterVolumeM = Math.max(0.0,
                 state.meltWaterVolumeM - dm / OceanConstants.RHO_FRESH);
         state.meltWaterEnergyJm2 = eLeft;
-        if (state.meltWaterVolumeM <= 1.0e-12) {
+        if (state.meltWaterVolumeM <= 0.0) {
             state.meltWaterVolumeM = 0.0;
             state.meltWaterEnergyJm2 = 0.0;
         }

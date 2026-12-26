@@ -133,7 +133,7 @@ public final class PrognosticT {
                     if (!g.isWet(i, j)) continue;
                     for (int k = 0; k < nz; k++) {
                         int q = st.idx(i, j, k);
-                        double d = AdvectionDiffusionSolver.divFlux(g, st, st.t, i, j, k);
+                        double d = AdvectionDiffusionSolver.divTemperature(g, st, i, j, k);
                         if (AdvectionDiffusionSolver.ADVECTIVE_FORM) {
                             d -= st.t[q] * AdvectionDiffusionSolver.divU(g, st, i, j, k);
                         }
@@ -265,6 +265,12 @@ public final class PrognosticT {
                         if (!skipClamp && v < tf) {
                             double deficit = tf - v;
                             LAST_DEFICIT += deficit;
+                            AdvectionDiffusionSolver.SurfaceAudit obs = AdvectionDiffusionSolver.surfaceAudit();
+                            if (obs != null && k < g.wetLayers[js]) {
+                                double heat = deficit * dz * g.cellAreaM2(j) * OceanConstants.RHO_REF * OceanConstants.C_OCEAN;
+                                obs.explicitClampJ += heat;
+                                if (step == 0) obs.firstClampJ += heat;
+                            }
                             if (DeepBudget.ON && k < g.wetLayers[g.idx(i, j)])
                                 DeepBudget.add(bandJ, DeepBudget.T_FRZ_LOOP, k, deficit * dz * cosJ);
                             if (FREEZE_LEDGER_ON) {
@@ -346,7 +352,7 @@ public final class PrognosticT {
                     if (!g.isWet(i, j)) continue;
                     for (int k = 0; k < nz; k++) {
                         int q = st.idx(i, j, k);
-                        double d = AdvectionDiffusionSolver.divFlux(g, st, st.t, i, j, k);
+                        double d = AdvectionDiffusionSolver.divTemperature(g, st, i, j, k);
                         if (AdvectionDiffusionSolver.ADVECTIVE_FORM) {
                             d -= st.t[q] * AdvectionDiffusionSolver.divU(g, st, i, j, k);
                         }
@@ -418,7 +424,13 @@ public final class PrognosticT {
                         double v = tn[q];
                         if (k > 0) {
                             double tf = FreezingPoint.kelvin(st.s[q]);
-                            if (!skipClamp && v < tf) v = tf;          // 只钳制；不做潜热记账（见 javadoc）
+                        if (!skipClamp && v < tf) {
+                            // Below, tn is written rather than v. This is potential, NOT delivered heat.
+                            AdvectionDiffusionSolver.SurfaceAudit obs = AdvectionDiffusionSolver.surfaceAudit();
+                            if (obs != null) obs.implicitRejectedClampJ += (tf-v) * g.dz[k]
+                                    * g.cellAreaM2(j) * OceanConstants.RHO_REF * OceanConstants.C_OCEAN;
+                            v = tf;
+                        }
                         }
                         if (!Double.isFinite(v)) v = st.t[q];
                         maxd = Math.max(maxd, Math.abs(v - st.t[q]));

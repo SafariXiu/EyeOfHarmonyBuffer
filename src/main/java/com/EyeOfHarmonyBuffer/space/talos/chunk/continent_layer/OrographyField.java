@@ -1,5 +1,6 @@
 package com.EyeOfHarmonyBuffer.space.talos.chunk.continent_layer;
 
+import com.EyeOfHarmonyBuffer.sim2.land.GeoContext;
 import java.util.Arrays;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -101,8 +102,12 @@ public final class OrographyField {
     private static final int CALIBRATE_Z_SPAN = 200_000;   // ★ 2026-10-08 回退：地形层与行星尺度无关（TILE/CELL 服务 MC 分辨率与地形质量）
 
     /** 每种子标定结果缓存。 */
-    private static final ConcurrentHashMap<Integer, Cutoffs> CUTOFF_CACHE =
-        new ConcurrentHashMap<Integer, Cutoffs>();
+    private static final class Calibration {
+        final long generation;
+        final ConcurrentHashMap<Integer, Cutoffs> bySeed = new ConcurrentHashMap<>();
+        Calibration(long generation) { this.generation = generation; }
+    }
+    private static volatile Calibration calibration = new Calibration(-1);
 
     /** 分位阈值组（dev 升序 + 条件海拔，避免 0 值并列塌陷）。 */
     private static final class Cutoffs {
@@ -181,11 +186,16 @@ public final class OrographyField {
     //   relieveFromDev 需要 coastDist，而 sample 也算一次 ⟹ 同一坐标被重复调用。
     //   且 V2BiomeField.solve / LandformField.solve 会在相邻瓦片重复采样同一区域。
     //   ⟹ ThreadLocal 记忆化（多线程各自一份，无锁）
-    private static final ThreadLocal<java.util.HashMap<Long, OroSample>> SAMPLE_MEMO =
-        ThreadLocal.withInitial(java.util.HashMap::new);
+    private static final class SampleMemo {
+        final int seed;
+        final long generation = com.EyeOfHarmonyBuffer.sim2.land.LandV3.heightGeneration();
+        final java.util.HashMap<Long, OroSample> points = new java.util.HashMap<>();
+        SampleMemo(int seed) { this.seed = seed; }
+    }
+    private static final ThreadLocal<SampleMemo> SAMPLE_MEMO = new ThreadLocal<>();
     public static boolean SAMPLE_MEMO_ON = true;
 
-    public static void clearSampleMemo() { SAMPLE_MEMO.get().clear(); }
+    public static void clearSampleMemo() { SAMPLE_MEMO.remove(); }
 
     /** 单点采样（世界 block 坐标，任意范围）。 */
     public static OroSample sample(int x, int z, int worldSeedInt) {
@@ -193,7 +203,13 @@ public final class OrographyField {
         long mkey = 0;
         java.util.HashMap<Long, OroSample> memo = null;
         if (SAMPLE_MEMO_ON) {
-            memo = SAMPLE_MEMO.get();
+            SampleMemo scope = SAMPLE_MEMO.get();
+            if (scope == null || scope.seed != worldSeedInt
+                    || scope.generation != com.EyeOfHarmonyBuffer.sim2.land.LandV3.heightGeneration()) {
+                scope = new SampleMemo(worldSeedInt);
+                SAMPLE_MEMO.set(scope);
+            }
+            memo = scope.points;
             mkey = (((long) x) << 32) ^ (z & 0xFFFFFFFFL);
             OroSample hit = memo.get(mkey);
             if (hit != null) return hit;
@@ -203,21 +219,15 @@ public final class OrographyField {
         return res; }
 
     private static OroSample sampleRaw(int x, int z, int worldSeedInt) {
-        // ★★★★★★★ 2026-10-08 修复【两套口径】：陆海判定必须用【同一个函数】
-        //
-        // 【原 bug】这里用 `landResidual > 0`（= 高度符号）判陆海，
-        //   而 `SimTerrain.compose` 用 `PlateField.isLand`（B 方案后 = landScore ≥ 0.5）。
-        //   后果：`/talos_tp hill` 说「陆」，传送过去却是**深海**（实测）。
-        // 【为什么不能用高度符号】新架构里 height = (base+hfeat)×gain（连续混合），
-        //   高度符号**不再等价于**陆海。
-        // 【正解】直接调 `TalosLandField.isLand` ⟹ 与 compose 逐位一致。
-        if (!com.EyeOfHarmonyBuffer.sim.litho.PlateField.isLand((double) x, (double) z, wsOf(worldSeedInt))) {
+        // Land identity is the legacy mask, not the sign of relief or shore distance.
+        GeoContext geo = GeoContext.fromLegacyUnsigned(worldSeedInt);
+        if (!geo.landMask(x, z)) {
             return new OroSample(false, 0.0, 0.0, 0.0, KIND_LOWLAND, 0.0, 0.0, 0.0); }
-        double r = com.EyeOfHarmonyBuffer.sim2.land.LandV3.height(wsOf(worldSeedInt), x, z);
+        double r = geo.elevationM(x, z);
         Cutoffs c = cutoffsFor(worldSeedInt);
         double elevation = elevation01(r, worldSeedInt);
         double dev = ridgeDev(x, z, worldSeedInt);
-        double d = com.EyeOfHarmonyBuffer.sim2.land.LandV3.coastDist(wsOf(worldSeedInt), x, z);   // 陆上 <0
+        double d = geo.legacyHeightCoastDistanceM(x, z);
         double relief = reliefFromDev(x, z, worldSeedInt, dev, d);   // 含贴岸淡化，与 relief01() 同口径
 
         // ★★★★★★★ 2026-10-08 修复：kind 改由【实际造山】判，不再用 dev。
@@ -290,7 +300,7 @@ public final class OrographyField {
 
     /** 山地强度核心（调用方已有 dev 时用，避免重复算 medNoise）。 */
     private static double reliefFromDev(int x, int z, int worldSeedInt, double dev) {
-        double d = com.EyeOfHarmonyBuffer.sim2.land.LandV3.coastDist(wsOf(worldSeedInt), x, z);   // 陆上 <0
+        double d = GeoContext.fromLegacyUnsigned(worldSeedInt).legacyHeightCoastDistanceM(x, z);   // 陆上 <0
         return reliefFromDev(x, z, worldSeedInt, dev, d);
     }
 
@@ -307,11 +317,15 @@ public final class OrographyField {
     // ======== 按种子标定（dev 升序分位 + 条件海拔分位） ========
 
     private static Cutoffs cutoffsFor(int worldSeedInt) {
-        Cutoffs c = CUTOFF_CACHE.get(worldSeedInt);
-        if (c != null) {
-            return c;
+        long generation = com.EyeOfHarmonyBuffer.sim2.land.LandV3.heightGeneration();
+        Calibration current = calibration;
+        if (current.generation != generation) {
+            synchronized (OrographyField.class) {
+                current = calibration;
+                if (current.generation != generation) calibration = current = new Calibration(generation);
+            }
         }
-        return CUTOFF_CACHE.computeIfAbsent(worldSeedInt, OrographyField::calibrate);
+        return current.bySeed.computeIfAbsent(worldSeedInt, OrographyField::calibrate);
     }
 
     private static Cutoffs calibrate(int worldSeedInt) {
@@ -323,7 +337,7 @@ public final class OrographyField {
         int m = 0;
         for (int z = 0; z < CALIBRATE_Z_SPAN; z += CALIBRATE_STRIDE) {
             for (int x = 0; x < CALIBRATE_X_SPAN; x += CALIBRATE_STRIDE) {
-                double r = com.EyeOfHarmonyBuffer.sim2.land.LandV3.height(wsOf(worldSeedInt), x, z);
+                double r = GeoContext.fromLegacyUnsigned(worldSeedInt).elevationM(x, z);
                 if (!(r > 0.0)) {
                     continue;
                 }

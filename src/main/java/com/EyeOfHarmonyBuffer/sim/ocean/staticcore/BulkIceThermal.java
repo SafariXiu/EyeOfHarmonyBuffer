@@ -15,6 +15,60 @@ public final class BulkIceThermal {
 
     private BulkIceThermal() {}
 
+    /** A failed boundary is not a converged internal conduction solution. */
+    public static final class SurfaceFailure extends IllegalStateException {
+        public final String reason;
+        SurfaceFailure(String reason, double temperature, double balance) {
+            super("ICE_SURFACE_" + reason + " T=" + temperature + " balanceWm2=" + balance);
+            this.reason = reason;
+        }
+        private SurfaceFailure(SurfaceFailure cause, String context) {
+            super(cause.getMessage() + " " + context, cause);
+            reason = cause.reason;
+        }
+        SurfaceFailure at(String context) { return new SurfaceFailure(this, context); }
+    }
+
+    private static double finiteBalance(DoubleUnaryOperator balance, double t) {
+        double q = balance.applyAsDouble(t);
+        if (!Double.isFinite(q)) throw new SurfaceFailure("NONFINITE", t, q);
+        return q;
+    }
+
+    // Balance is positive into the skin. A positive upper endpoint is melt,
+    // not a missing root. A negative lower endpoint is an unbracketed solve.
+    static double[] checkedSurface(DoubleUnaryOperator balance, double melt, double tol,
+                                   double conductance) {
+        double lo = 180.0, hi = melt;
+        if (!Double.isFinite(hi) || hi < lo || !(tol > 0) || !Double.isFinite(tol))
+            throw new SurfaceFailure("INVALID_DOMAIN", hi, Double.NaN);
+        double qHi = finiteBalance(balance, hi);
+        if (qHi >= 0) return new double[]{hi, qHi, 0};
+        double qLo = finiteBalance(balance, lo);
+        if (qLo < 0) throw new SurfaceFailure("UNBRACKETED", lo, qLo);
+        if (qLo == 0) return new double[]{lo, 0, 0};
+        while (Math.nextUp(lo) < hi) {
+            double mid = lo + (hi - lo) * 0.5;
+            double q = finiteBalance(balance, mid);
+            if (q == 0) return new double[]{mid, 0, 0};
+            if (q > 0) { lo = mid; qLo = q; } else { hi = mid; qHi = q; }
+        }
+        double t = qLo < -qHi ? lo : hi;
+        double signed = finiteBalance(balance, t);
+        double error = Math.abs(signed);
+        if (error > tol) {
+            // Diagnostic only: a one-ULP conductive jump can exceed the requested
+            // flux accuracy. Never use this scale to accept a larger residual.
+            double step = conductance * (hi - lo);
+            double jump = qLo - qHi;
+            boolean resolution = Double.isFinite(step) && step > tol && Double.isFinite(jump)
+                    && Math.abs(jump - step) <= Math.ulp(qLo) + Math.ulp(qHi) + Math.ulp(step);
+            throw new SurfaceFailure(resolution ? "TEMPERATURE_RESOLUTION" : "RESIDUAL", t, signed)
+                    .at("lo=" + lo + " hi=" + hi + " qLo=" + qLo + " qHi=" + qHi + " conductiveStep=" + step);
+        }
+        return new double[]{t, 0, error};
+    }
+
     /**
      * 表面温度与融化活动集：返回 {T_sf, q_melt}；q_melt>0 表示在 T_ICE0 处仍有多余能量
      * 进入融化，调用方必须把它用于雪/冰相变（不能丢弃）。T_sf=T_ICE0 即活动。
@@ -30,21 +84,9 @@ public final class BulkIceThermal {
      */
     public static double[] surfaceStateKAndMeltWm2(double tTopK, double gTopWm2K,
                                                      DoubleUnaryOperator atmFluxWm2, double tMeltK) {
-        double lo = 180.0, hi = tMeltK;
-        double flo = atmFluxWm2.applyAsDouble(lo) + gTopWm2K * (tTopK - lo);
-        double fhi = atmFluxWm2.applyAsDouble(hi) + gTopWm2K * (tTopK - hi);
-        if (!Double.isFinite(flo) || !Double.isFinite(fhi)) return new double[]{Double.NaN, 0.0};
-        if (fhi > 0.0) return new double[]{hi, fhi};  // 融化活动集
-        if (flo < 0.0) return new double[]{lo, 0.0};  // 极端冷端无根，交给上层
-        if (flo == 0.0) return new double[]{lo, 0.0};
-        if (fhi == 0.0) return new double[]{hi, 0.0};
-        for (int it = 0; it < 60; it++) {
-            double mid = 0.5 * (lo + hi);
-            double fm = atmFluxWm2.applyAsDouble(mid) + gTopWm2K * (tTopK - mid);
-            if (!Double.isFinite(fm)) return new double[]{Double.NaN, 0.0};
-            if (fm > 0.0) lo = mid; else hi = mid;
-        }
-        return new double[]{0.5 * (lo + hi), 0.0};
+        double[] skin = checkedSurface(t -> atmFluxWm2.applyAsDouble(t) + gTopWm2K * (tTopK - t),
+                tMeltK, 1e-9, gTopWm2K);
+        return new double[]{skin[0], skin[1]};
     }
 
     /** 稳态表面温度；F_atm 正 = 进入表面；T_top 为紧邻表面的节点温度（有雪为雪中点）。 */
